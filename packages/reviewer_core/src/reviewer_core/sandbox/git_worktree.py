@@ -1,0 +1,268 @@
+"""Shared bare Git mirror cache, per-PR git worktree isolation, latest-base merge, and git apply patch verification."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+def _sanitize_key(raw: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]+", "_", raw).strip("_")
+
+
+@dataclass(slots=True)
+class MergePreparationResult:
+    """Result of preparing a PR worktree merged against the latest base branch."""
+
+    mirror_path: Path
+    worktree_path: Path
+    base_branch: str
+    base_sha: str
+    head_sha: str
+    has_conflict: bool
+    conflicted_files: list[str] = field(default_factory=list)
+    diff_against_base: str = ""
+    merge_output: str = ""
+
+
+@dataclass(slots=True)
+class ConflictPatchVerification:
+    """Result of generating and validating a `git apply` patch against a clean checkout."""
+
+    patch_text: str
+    applies_cleanly: bool
+    check_output: str
+
+
+class GitMirrorWorktreeManager:
+    """Manages host-level bare git mirrors and isolated per-PR git worktrees."""
+
+    def __init__(self, mirror_root: Path | str, workspace_root: Path | str) -> None:
+        self.mirror_root = Path(mirror_root)
+        self.workspace_root = Path(workspace_root)
+        self.mirror_root.mkdir(parents=True, exist_ok=True)
+        self.workspace_root.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _run_git(args: list[str], *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+        env = {
+            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_AUTHOR_NAME": "DeepReviewer",
+            "GIT_AUTHOR_EMAIL": "deepreviewer@local.invalid",
+            "GIT_COMMITTER_NAME": "DeepReviewer",
+            "GIT_COMMITTER_EMAIL": "deepreviewer@local.invalid",
+        }
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=check,
+        )
+
+    def ensure_mirror(self, repo_full_name: str, repo_url: str) -> Path:
+        """Clone or fetch the latest bare mirror for a repository (local path or HTTPS URL)."""
+        mirror_path = self.mirror_root / f"{_sanitize_key(repo_full_name)}.git"
+        if not mirror_path.exists():
+            logger.info("Cloning bare mirror for %s from %s", repo_full_name, repo_url)
+            self._run_git(["clone", "--bare", repo_url, str(mirror_path)])
+        else:
+            self._run_git(["remote", "set-url", "origin", repo_url], cwd=mirror_path)
+            self._run_git(["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"], cwd=mirror_path)
+        return mirror_path
+
+    def fetch_pr_ref(
+        self,
+        mirror_path: Path,
+        pr_number: int,
+        pr_ref: str | None = None,
+        fallback_sha: str | None = None,
+    ) -> str:
+        """Fetch a GitHub PR ref (or local branch ref) into the mirror and return its commit SHA."""
+        target_local = f"refs/pr/{pr_number}"
+        src_ref = pr_ref or f"refs/pull/{pr_number}/head"
+        proc = self._run_git(
+            ["fetch", "origin", f"+{src_ref}:{target_local}"], cwd=mirror_path, check=False
+        )
+        if proc.returncode == 0:
+            rev = self._run_git(["rev-parse", "--verify", target_local], cwd=mirror_path)
+            return rev.stdout.strip()
+        if pr_ref:
+            rev = self._run_git(["rev-parse", "--verify", pr_ref], cwd=mirror_path)
+            return rev.stdout.strip()
+        cached_rev = self._run_git(
+            ["rev-parse", "--verify", target_local], cwd=mirror_path, check=False
+        )
+        if cached_rev.returncode == 0:
+            return cached_rev.stdout.strip()
+        if fallback_sha:
+            logger.info(
+                "PR ref %s not found in local mirror origin; using base fallback %s for diff-assisted workspace",
+                src_ref,
+                fallback_sha[:12],
+            )
+            return fallback_sha
+        rev = self._run_git(["rev-parse", "--verify", target_local], cwd=mirror_path)
+        return rev.stdout.strip()
+
+    def prepare_pr_worktree(
+        self,
+        *,
+        workspace_id: str,
+        repo_full_name: str,
+        repo_url: str,
+        base_branch: str,
+        pr_number: int,
+        pr_ref: str | None = None,
+    ) -> MergePreparationResult:
+        """Sync latest base branch, create isolated worktree, and trial-merge PR onto latest base."""
+        mirror_path = self.ensure_mirror(repo_full_name, repo_url)
+        base_sha = self._run_git(["rev-parse", "--verify", f"refs/heads/{base_branch}"], cwd=mirror_path).stdout.strip()
+        head_sha = self.fetch_pr_ref(
+            mirror_path, pr_number, pr_ref=pr_ref, fallback_sha=base_sha
+        )
+
+        worktree_path = self.workspace_root / f"ws-{_sanitize_key(workspace_id)}" / "repo"
+        if worktree_path.exists():
+            self.remove_worktree(mirror_path, worktree_path)
+        worktree_path.parent.mkdir(parents=True, exist_ok=True)
+
+        self._run_git(["worktree", "add", "--force", "--detach", str(worktree_path), base_sha], cwd=mirror_path)
+
+        merge_proc = self._run_git(
+            ["merge", "--no-commit", "--no-ff", head_sha],
+            cwd=worktree_path,
+            check=False,
+        )
+        conflicted_proc = self._run_git(
+            ["diff", "--name-only", "--diff-filter=U"],
+            cwd=worktree_path,
+            check=False,
+        )
+        conflicted_files = [ln.strip() for ln in conflicted_proc.stdout.splitlines() if ln.strip()]
+        has_conflict = bool(conflicted_files) or merge_proc.returncode != 0
+
+        if not has_conflict:
+            diff_text = self._run_git(["diff", "HEAD"], cwd=worktree_path, check=False).stdout
+        else:
+            diff_text = self._run_git(["diff", f"{base_sha}...{head_sha}"], cwd=mirror_path, check=False).stdout
+
+        return MergePreparationResult(
+            mirror_path=mirror_path,
+            worktree_path=worktree_path,
+            base_branch=base_branch,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            has_conflict=has_conflict,
+            conflicted_files=conflicted_files,
+            diff_against_base=diff_text,
+            merge_output=(merge_proc.stdout + "\n" + merge_proc.stderr).strip(),
+        )
+
+    def sync_existing_worktree(
+        self,
+        *,
+        mirror_path: Path,
+        worktree_path: Path,
+        repo_url: str,
+        base_branch: str,
+        pr_number: int,
+        pr_ref: str | None = None,
+    ) -> MergePreparationResult:
+        """Refresh a reactivated worktree with latest base branch and PR head while keeping build caches."""
+        self._run_git(["remote", "set-url", "origin", repo_url], cwd=mirror_path)
+        self._run_git(["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"], cwd=mirror_path)
+        base_sha = self._run_git(["rev-parse", "--verify", f"refs/heads/{base_branch}"], cwd=mirror_path).stdout.strip()
+        head_sha = self.fetch_pr_ref(
+            mirror_path, pr_number, pr_ref=pr_ref, fallback_sha=base_sha
+        )
+
+        self._run_git(["merge", "--abort"], cwd=worktree_path, check=False)
+        self._run_git(["reset", "--hard"], cwd=worktree_path, check=False)
+        self._run_git(["clean", "-fd", "-e", ".review-e2e"], cwd=worktree_path, check=False)
+        self._run_git(["checkout", "--detach", base_sha], cwd=worktree_path)
+
+        merge_proc = self._run_git(["merge", "--no-commit", "--no-ff", head_sha], cwd=worktree_path, check=False)
+        conflicted_proc = self._run_git(["diff", "--name-only", "--diff-filter=U"], cwd=worktree_path, check=False)
+        conflicted_files = [ln.strip() for ln in conflicted_proc.stdout.splitlines() if ln.strip()]
+        has_conflict = bool(conflicted_files) or merge_proc.returncode != 0
+        diff_text = (
+            self._run_git(["diff", "HEAD"], cwd=worktree_path, check=False).stdout
+            if not has_conflict
+            else self._run_git(["diff", f"{base_sha}...{head_sha}"], cwd=mirror_path, check=False).stdout
+        )
+        return MergePreparationResult(
+            mirror_path=mirror_path,
+            worktree_path=worktree_path,
+            base_branch=base_branch,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            has_conflict=has_conflict,
+            conflicted_files=conflicted_files,
+            diff_against_base=diff_text,
+            merge_output=(merge_proc.stdout + "\n" + merge_proc.stderr).strip(),
+        )
+
+    def generate_and_verify_git_apply_patch(
+        self,
+        *,
+        worktree_path: Path,
+        mirror_path: Path,
+        base_sha: str,
+        conflicted_files: list[str],
+    ) -> ConflictPatchVerification:
+        """Generate a clean unified diff from resolved files and verify it with `git apply --check` on a clean base checkout."""
+        # Stage resolved files to produce diff relative to base_sha
+        patch_args = ["diff", base_sha, "--", *conflicted_files] if conflicted_files else ["diff", base_sha]
+        patch_text = self._run_git(patch_args, cwd=worktree_path, check=False).stdout
+        if not patch_text.strip():
+            return ConflictPatchVerification(patch_text="", applies_cleanly=False, check_output="Empty patch generated")
+
+        verify_dir = worktree_path.parent / ".patch-verify"
+        if verify_dir.exists():
+            self.remove_worktree(mirror_path, verify_dir)
+        try:
+            self._run_git(["worktree", "add", "--force", "--detach", str(verify_dir), base_sha], cwd=mirror_path)
+            proc = subprocess.run(
+                ["git", "apply", "--check", "-"],
+                cwd=str(verify_dir),
+                input=patch_text,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return ConflictPatchVerification(
+                patch_text=patch_text,
+                applies_cleanly=proc.returncode == 0,
+                check_output=(proc.stdout + "\n" + proc.stderr).strip() or "git apply --check passed",
+            )
+        finally:
+            self.remove_worktree(mirror_path, verify_dir)
+
+    def remove_worktree(self, mirror_path: Path | None, worktree_path: Path) -> None:
+        if mirror_path and mirror_path.exists():
+            self._run_git(["worktree", "remove", "--force", str(worktree_path)], cwd=mirror_path, check=False)
+            self._run_git(["worktree", "prune"], cwd=mirror_path, check=False)
+        if worktree_path.exists():
+            shutil.rmtree(worktree_path, ignore_errors=True)
+        parent = worktree_path.parent
+        if parent.exists() and parent.name.startswith("ws-") and not any(parent.iterdir()):
+            shutil.rmtree(parent, ignore_errors=True)
+
+    async def aprepare_pr_worktree(self, **kwargs) -> MergePreparationResult:
+        return await asyncio.to_thread(self.prepare_pr_worktree, **kwargs)
+
+    async def async_existing_worktree(self, **kwargs) -> MergePreparationResult:
+        return await asyncio.to_thread(self.sync_existing_worktree, **kwargs)
+
+    async def aremove_worktree(self, mirror_path: Path | None, worktree_path: Path) -> None:
+        await asyncio.to_thread(self.remove_worktree, mirror_path, worktree_path)

@@ -1,0 +1,24 @@
+name: seata-saga-e2e
+description: Apache Seata Server (TC) + MySQL 8.0 topology mirroring saga/e2e/docker-compose.yml for StateMachine forward & compensation E2E tests.
+services:
+  - name: seata-server
+    image: seataio/seata-server:1.6.1
+    env:
+      SEATA_IP: "127.0.0.1"
+      SEATA_PORT: "8091"
+      STORE_MODE: file
+    ports: [8091, 7091]
+    healthcheck_cmd: ["sh", "-c", "curl -sf http://127.0.0.1:7091/ || exit 1"]
+    startup_timeout_seconds: 90
+  - name: saga-mysql
+    image: mysql:8.0
+    env:
+      MYSQL_ROOT_PASSWORD: "secret"
+      MYSQL_DATABASE: seata_saga
+    ports: [3306]
+    healthcheck_cmd: ["mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-psecret"]
+    startup_timeout_seconds: 90
+chaos_actions:
+  - pause_tc
+  - unpause_tc
+  - restart_tc

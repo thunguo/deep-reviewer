@@ -1,0 +1,5 @@
+- Every P0 or P1 finding cites an exact `file:line` path and explains a concrete failure scenario or verified test/command output (no vague nitpicks or speculative slop).
+- The review verifies repository conventions discovered from `CONTRIBUTING.md`, `.github/workflows/`, and linter configurations.
+- Relevant unit or integration tests were executed in the sandbox workspace, or the review explicitly explains why execution was blocked with concrete evidence.
+- If merge conflicts exist against the latest base branch, a verified `git apply`-compatible patch and file-by-file guidance were generated.
+- The final output emits a structured Merge Readiness Verdict (`READY_TO_MERGE`, `READY_WITH_MINOR_NITS`, `NEEDS_AUTHOR_CHANGES`, `CONFLICT_OR_CI_BLOCKED`, or `ARCHITECTURE_HIGH_RISK`) and never attempts or recommends bypassing human merge approval.

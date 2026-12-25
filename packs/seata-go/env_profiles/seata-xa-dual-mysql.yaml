@@ -1,0 +1,38 @@
+name: seata-xa-dual-mysql
+description: Apache Seata Server (TC) + Dual MySQL 8.0.32 instances (ports 3307 & 3308) mirroring xa/bank_transfer for cross-RM 2PC XA testing.
+services:
+  - name: seata-server
+    image: seataio/seata-server:1.6.1
+    env:
+      SEATA_IP: "127.0.0.1"
+      SEATA_PORT: "8091"
+      STORE_MODE: file
+    ports: [8091, 7091]
+    healthcheck_cmd: ["sh", "-c", "curl -sf http://127.0.0.1:7091/ || exit 1"]
+    startup_timeout_seconds: 90
+  - name: mysql-bank-a
+    image: mysql:8.0.32
+    env:
+      MYSQL_ROOT_PASSWORD: "123456"
+      MYSQL_DATABASE: bank_a
+    command:
+      - "--port=3307"
+      - "--default-authentication-plugin=mysql_native_password"
+    ports: [3307]
+    healthcheck_cmd: ["mysqladmin", "ping", "-h", "127.0.0.1", "-P", "3307", "-uroot", "-p123456"]
+    startup_timeout_seconds: 90
+  - name: mysql-bank-b
+    image: mysql:8.0.32
+    env:
+      MYSQL_ROOT_PASSWORD: "123456"
+      MYSQL_DATABASE: bank_b
+    command:
+      - "--port=3308"
+      - "--default-authentication-plugin=mysql_native_password"
+    ports: [3308]
+    healthcheck_cmd: ["mysqladmin", "ping", "-h", "127.0.0.1", "-P", "3308", "-uroot", "-p123456"]
+    startup_timeout_seconds: 90
+chaos_actions:
+  - pause_tc
+  - unpause_tc
+  - restart_tc

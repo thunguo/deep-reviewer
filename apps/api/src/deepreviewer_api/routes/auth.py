@@ -1,0 +1,1223 @@
+"""GitHub OAuth App login, per-user encrypted credential vault, 3-role RBAC bootstrap, and multi-persona community seed."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import urllib.parse
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
+from reviewer_core.github_gateway import (
+    GitHubGateway,
+    NoMergeGuardTransport,
+    check_user_github_repo_permission,
+    exchange_github_oauth_code,
+    fetch_public_or_authed_open_pulls,
+)
+from reviewer_core.github_gateway.client import GITHUB_API_BASE
+from reviewer_core.persistence import (
+    ConflictResolution,
+    FindingResolutionStatus,
+    FindingStatus,
+    GitHubCredential,
+    MergeVerdict,
+    PatrolReport,
+    PullRequestRecord,
+    Repository,
+    ReviewFinding,
+    ReviewRun,
+    ReviewStatus,
+    TenantSetting,
+    TraceEvent,
+    User,
+    UserRole,
+    Workspace,
+    WorkspaceStatus,
+)
+from reviewer_core.security import create_session_token
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from deepreviewer_api.deps import AppContainer, get_container, get_current_user, get_db_session
+from deepreviewer_api.schemas.api import DevLoginRequest
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
+
+
+def _demo_diff_1299() -> str:
+    return """diff --git a/pkg/datasource/sql/at_resource_manager.go b/pkg/datasource/sql/at_resource_manager.go
+index 1111111..2222222 100644
+--- a/pkg/datasource/sql/at_resource_manager.go
++++ b/pkg/datasource/sql/at_resource_manager.go
+@@ -15,5 +15,6 @@ package sql
+ import (
+ \t"context"
+ \t"fmt"
++\t"slices"
+ \t"sync"
+ )
+@@ -158,6 +159,7 @@ func (a *ATSourceManager) BranchRollback(ctx context.Context, branchResource rm.
+ \terr = undoLogMgr.Undo(ctx, branchResource)
+ \tif err != nil {
+ \t\tlog.Errorf("[stacktrace]Branch rollback failed. xid:[%s], branchID:[%d], err:[%v]", branchResource.Xid, branchResource.BranchId, err)
+-\t\ttransErr, ok := err.(*serr.SeataError)
++\t\twrapped := fmt.Errorf("undo failed: %w", err)
++\t\ttransErr, ok := wrapped.(*serr.SeataError)
+ \t\tif !ok {
+ \t\t\treturn branch.BranchStatusPhaseoneFailed, err
+diff --git a/changes/dev.md b/changes/dev.md
+index 3333333..4444444 100644
+--- a/changes/dev.md
++++ b/changes/dev.md
+@@ -1,1 +1,2 @@
+ ### bugfix:
++- [#1299] wrap undo error
+"""
+
+
+def _demo_diff_1302_tcc() -> str:
+    return """diff --git a/pkg/rm/tcc/fence/fence_driver_conn.go b/pkg/rm/tcc/fence/fence_driver_conn.go
+index 812a110..934c220 100644
+--- a/pkg/rm/tcc/fence/fence_driver_conn.go
++++ b/pkg/rm/tcc/fence/fence_driver_conn.go
+@@ -74,5 +74,6 @@ func (c *FenceTx) Commit() error {
+ \tif err := c.insertTCCFenceLog(); err != nil {
+ \t\treturn err
+ \t}
+-\treturn c.targetTx.Commit()
++\t// Commit local business transaction alongside TCC fence record
++\treturn c.targetTx.Commit()
+ }
+"""
+
+
+def _demo_diff_1261_xa() -> str:
+    return """diff --git a/pkg/datasource/sql/xa/postgres_xa_connection.go b/pkg/datasource/sql/xa/postgres_xa_connection.go
+index 4412a10..7781b32 100644
+--- a/pkg/datasource/sql/xa/postgres_xa_connection.go
++++ b/pkg/datasource/sql/xa/postgres_xa_connection.go
+@@ -92,5 +92,7 @@ func (c *PostgresXAConnection) Commit(ctx context.Context, xid string, onePhase
+ \t_, err := c.conn.ExecContext(ctx, fmt.Sprintf("COMMIT PREPARED '%s'", xid))
+ \tif err != nil && isPgUndefinedObject42704(err) {
++\t\t// Idempotent redelivery: prepared transaction already committed
++\t\treturn nil
+ \t}
+ \treturn err
+ }
+"""
+
+
+async def _ensure_persona_user(
+    session: AsyncSession,
+    container: AppContainer,
+    *,
+    github_login: str,
+    name: str,
+    default_role: str,
+    default_repo_perm: str,
+) -> User:
+    gh_id = int(hashlib.sha256(github_login.encode()).hexdigest()[:10], 16)
+    user = (
+        await session.execute(select(User).where(User.github_login == github_login))
+    ).scalar_one_or_none()
+    if user is None:
+        user = User(
+            github_id=gh_id,
+            github_login=github_login,
+            name=name,
+            email=f"{github_login}@users.noreply.github.com",
+            avatar_url=f"https://avatars.githubusercontent.com/{github_login}",
+            role=default_role,
+            github_repo_permissions_json={"apache/incubator-seata-go": default_repo_perm},
+        )
+        session.add(user)
+        await session.flush()
+    elif not user.github_repo_permissions_json:
+        user.role = default_role
+        user.github_repo_permissions_json = {"apache/incubator-seata-go": default_repo_perm}
+
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is None:
+        # Strictly unique per-user demo credential encrypted with `associated_data=user.id`
+        demo_token = f"gho_demo_{github_login}_{user.id[:8]}"
+        session.add(
+            GitHubCredential(
+                user_id=user.id,
+                encrypted_access_token=container.cipher.encrypt(
+                    demo_token, associated_data=user.id
+                ),
+                scopes="public_repo,read:user,workflow",
+            )
+        )
+    if (
+        await session.execute(select(TenantSetting).where(TenantSetting.user_id == user.id))
+    ).scalar_one_or_none() is None:
+        session.add(
+            TenantSetting(
+                user_id=user.id,
+                sub2api_base_url=container.settings.sub2api_base_url,
+                default_patrol_cron=container.settings.default_patrol_cron,
+            )
+        )
+    await session.flush()
+    return user
+
+
+async def _seed_community_ecosystem(
+    session: AsyncSession, container: AppContainer
+) -> User:
+    """Idempotently seed the 3 community RBAC personas + shared `apache/incubator-seata-go` PR directory."""
+    admin_user = await _ensure_persona_user(
+        session,
+        container,
+        github_login="seata-admin",
+        name="Seata-Go Platform Owner & PMC",
+        default_role=UserRole.ADMIN.value,
+        default_repo_perm="write",
+    )
+    maintainer_user = await _ensure_persona_user(
+        session,
+        container,
+        github_login="seata-maintainer",
+        name="Seata-Go Community Reviewer",
+        default_role=UserRole.MAINTAINER.value,
+        default_repo_perm="triage",
+    )
+    await _ensure_persona_user(
+        session,
+        container,
+        github_login="contributor-ai",
+        name="Community PR Contributor",
+        default_role=UserRole.CONTRIBUTOR.value,
+        default_repo_perm="read",
+    )
+
+    # Ensure shared community repository `apache/incubator-seata-go` (never touching isolated test tenant repos)
+    from sqlalchemy import or_
+
+    repo = (
+        await session.execute(
+            select(Repository)
+            .where(
+                Repository.full_name == "apache/incubator-seata-go",
+                or_(
+                    Repository.is_community_shared.is_(True),
+                    Repository.tenant_id.in_([admin_user.id, maintainer_user.id]),
+                ),
+            )
+            .order_by(Repository.is_community_shared.desc(), Repository.created_at.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if repo is None:
+        pack = container.pack_registry.resolve_for_repo("apache/incubator-seata-go")
+        repo = Repository(
+            tenant_id=admin_user.id,
+            owner="apache",
+            name="incubator-seata-go",
+            full_name="apache/incubator-seata-go",
+            default_branch="master",
+            pack_id=pack.pack_id,
+            patrol_enabled=True,
+            patrol_cron="0 9 * * *",
+            is_community_shared=True,
+            clone_url="/Users/macbook/seata-go-reviewer/repos/incubator-seata-go",
+        )
+        session.add(repo)
+        await session.flush()
+    else:
+        repo.is_community_shared = True
+        repo.tenant_id = admin_user.id
+        await session.flush()
+
+    # Upsert 4 realistic Pull Requests representing every real-world workflow state
+    pr_specs: list[dict[str, Any]] = [
+        {
+            "pr_number": 1302,
+            "title": "feat(tcc): optimize fence log batch cleanup transaction commit path",
+            "body": (
+                "Optimizes local TCC fence insertion commit path.\n\n"
+                "```release-note\n"
+                "type: optimize\n"
+                "en: optimize TCC fence commit wrapper execution\n"
+                "zh: 优化 TCC Fence 本地事务提交包装路径\n"
+                "```"
+            ),
+            "author_login": "contributor-ai",
+            "base_sha": "a3e093691f0c",
+            "head_branch": "feat/tcc-fence-batch",
+            "head_sha": "8b71d4e902c1",
+            "additions": 18,
+            "deletions": 4,
+            "changed_files": 1,
+            "has_conflict": False,
+            "ci_status": "passing",
+            "draft": False,
+            "labels_json": ["tcc", "enhancement"],
+            "raw_diff_cache": _demo_diff_1302_tcc(),
+        },
+        {
+            "pr_number": 1299,
+            "title": "fix(sql): wrap AT undo rollback error with context",
+            "body": "Improves error context in AT branch rollback.",
+            "author_login": "contributor-ai",
+            "base_sha": "a3e093691f0c",
+            "head_branch": "fix/at-undo-error-wrap",
+            "head_sha": "f91d8c204ab3",
+            "additions": 4,
+            "deletions": 1,
+            "changed_files": 2,
+            "has_conflict": True,
+            "ci_status": "failing",
+            "draft": False,
+            "labels_json": ["at-mode", "bugfix"],
+            "raw_diff_cache": _demo_diff_1299(),
+        },
+        {
+            "pr_number": 1261,
+            "title": "feat(xa): handle PostgreSQL SQLSTATE 42704 idempotently in XA 2PC commit",
+            "body": (
+                "Handles duplicate TC commit delivery cleanly on PostgreSQL XA connections.\n\n"
+                "```release-note\n"
+                "type: bugfix\n"
+                "en: handle PostgreSQL SQLSTATE 42704 idempotently during XA commit\n"
+                "zh: 修复 PostgreSQL XA 二阶段重复提交返回 42704 时的幂等处理\n"
+                "```"
+            ),
+            "author_login": "xa-dev",
+            "base_sha": "a3e093691f0c",
+            "head_branch": "fix/pg-xa-idempotent-42704",
+            "head_sha": "d4029ab771e8",
+            "additions": 12,
+            "deletions": 0,
+            "changed_files": 1,
+            "has_conflict": False,
+            "ci_status": "passing",
+            "draft": False,
+            "labels_json": ["xa-mode", "postgres"],
+            "raw_diff_cache": _demo_diff_1261_xa(),
+        },
+        {
+            "pr_number": 1258,
+            "title": "[WIP] refactor(tcc): unify fence transaction context key propagation",
+            "body": "Work-in-progress refactor of TCC fence context keys.",
+            "author_login": "tcc-contributor",
+            "base_sha": "a3e093691f0c",
+            "head_branch": "refactor/tcc-ctx-key",
+            "head_sha": "519c00e112a4",
+            "additions": 31,
+            "deletions": 19,
+            "changed_files": 3,
+            "has_conflict": False,
+            "ci_status": "pending",
+            "draft": True,
+            "labels_json": ["WIP", "tcc"],
+            "raw_diff_cache": _demo_diff_1302_tcc(),
+        },
+    ]
+
+    # Check if an earlier ReviewRun for #1299 already exists so head_sha stays aligned on upgrade
+    existing_1299 = (
+        await session.execute(
+            select(ReviewRun)
+            .where(ReviewRun.repository_id == repo.id, ReviewRun.pr_number == 1299)
+            .order_by(ReviewRun.created_at.desc())
+        )
+    ).scalars().first()
+    if existing_1299 is not None and not existing_1299.head_sha:
+        existing_1299.head_sha = "f91d8c204ab3"
+    pr_1299_initial_sha = (
+        existing_1299.head_sha if (existing_1299 and existing_1299.head_sha) else "f91d8c204ab3"
+    )
+
+    for spec in pr_specs:
+        existing_pr = (
+            await session.execute(
+                select(PullRequestRecord).where(
+                    PullRequestRecord.repository_id == repo.id,
+                    PullRequestRecord.pr_number == spec["pr_number"],
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_pr is None:
+            head_sha_val = (
+                pr_1299_initial_sha
+                if int(spec["pr_number"]) == 1299
+                else str(spec["head_sha"])
+            )
+            session.add(
+                PullRequestRecord(
+                    repository_id=repo.id,
+                    pr_number=int(spec["pr_number"]),
+                    title=str(spec["title"]),
+                    body=str(spec["body"]),
+                    author_login=str(spec["author_login"]),
+                    author_avatar_url=f"https://avatars.githubusercontent.com/{spec['author_login']}",
+                    state="open",
+                    draft=bool(spec["draft"]),
+                    html_url=f"https://github.com/apache/incubator-seata-go/pull/{spec['pr_number']}",
+                    base_branch="master",
+                    base_sha=str(spec["base_sha"]),
+                    head_branch=str(spec["head_branch"]),
+                    head_sha=head_sha_val,
+                    additions=int(spec["additions"]),
+                    deletions=int(spec["deletions"]),
+                    changed_files=int(spec["changed_files"]),
+                    has_conflict=bool(spec["has_conflict"]),
+                    ci_status=str(spec["ci_status"]),
+                    labels_json=list(spec["labels_json"]),
+                    raw_diff_cache=str(spec["raw_diff_cache"]),
+                )
+            )
+    await session.flush()
+
+    now = datetime.now(UTC)
+
+    # Seed completed ReviewRun for PR #1299 (3 OPEN P0 findings -> Re-Review & Merge locked!)
+    if existing_1299 is None:
+        ws_1299 = Workspace(
+            tenant_id=admin_user.id,
+            repository_id=repo.id,
+            pr_number=1299,
+            base_branch="master",
+            base_sha="a3e093691f0c",
+            head_sha="f91d8c204ab3",
+            status=WorkspaceStatus.SUSPENDED.value,
+            driver=container.runtime.driver_name,
+            worktree_path=str(container.settings.workspace_root_dir / "ws-demo-1299" / "repo"),
+            has_conflict=True,
+            conflict_files_json=["pkg/datasource/sql/at_resource_manager.go"],
+            suspended_at=now - timedelta(hours=3, minutes=15),
+            expires_at=now + timedelta(hours=44, minutes=45),
+            reactivation_count=1,
+        )
+        session.add(ws_1299)
+        await session.flush()
+
+        run_1299 = ReviewRun(
+            tenant_id=admin_user.id,
+            repository_id=repo.id,
+            workspace_id=ws_1299.id,
+            triggered_by_user_id=admin_user.id,
+            triggered_by_login="seata-admin",
+            pr_number=1299,
+            pr_title="fix(sql): wrap AT undo rollback error with context",
+            pr_author="contributor-ai",
+            pr_body="Improves error context in AT branch rollback.",
+            pr_url="https://github.com/apache/incubator-seata-go/pull/1299",
+            base_branch="master",
+            base_sha="a3e093691f0c",
+            head_sha="f91d8c204ab3",
+            trigger_source="manual",
+            status=ReviewStatus.COMPLETED.value,
+            merge_verdict=MergeVerdict.CONFLICT_OR_CI_BLOCKED.value,
+            scorecard_json={
+                "distributed_tx_safety": 55,
+                "concurrency_and_lang_compat": 55,
+                "norms_and_compliance": 20,
+                "test_and_e2e_coverage": 75,
+                "ci_health": 65,
+                "merge_conflict_readiness": 20,
+            },
+            summary_markdown=(
+                "## Seata-Go Chief Reviewer Report — PR #1299\n\n"
+                "1. **P0 分布式事务不变量缺陷**: 使用 `fmt.Errorf(\"%w\")` 包装 `undoLogMgr.Undo` 错误导致第 163 行裸类型断言 `wrapped.(*serr.SeataError)` 恒为 `false`，脏写 `SQLUndoDirtyError` 将错误返回 `BranchStatusPhaseoneFailed` 而非 `BranchStatusPhasetwoRollbackFailedUnretryable`。\n"
+                "2. **P0 Go 1.20 编译越界**: 引入 Go 1.21 标准库 `slices`，导致 `go1.20.14` CI 构建失败。\n"
+                "3. **P0 ASF 变更日志禁令**: 修改了已冻结的 `changes/dev.md` 且缺失双语 `release-note` 代码块。\n"
+            ),
+            raw_diff=_demo_diff_1299(),
+            ci_summary_json={
+                "overall": "failing",
+                "total": 5,
+                "passed_count": 3,
+                "pending_count": 0,
+                "failing_count": 2,
+                "passed": ["license-header", "go-vet", "codeql"],
+                "pending": [],
+                "failing": [
+                    {"name": "build (go1.20.14)", "conclusion": "failure", "title": "package slices is not in GOROOT"},
+                    {"name": "changelog-policy", "conclusion": "failure", "title": "changes/ modified & missing release-note"},
+                ],
+            },
+            rubric_evaluations_json=[
+                {
+                    "iteration": 0,
+                    "result": "satisfied",
+                    "explanation": "All 3 P0 findings cite exact file:line evidence and verified conflict patch.",
+                    "criteria": [
+                        {"name": "精确 file:line 代码证据闭环", "passed": True},
+                        {"name": "ASF 合规与 Go 1.20 边界校验", "passed": True},
+                        {"name": "AT 二阶段回滚不变量推导准确", "passed": True},
+                        {"name": "Agent 零自动合并安全约束", "passed": True},
+                    ],
+                    "unverified": False,
+                }
+            ],
+            started_at=now - timedelta(hours=3, minutes=17),
+            completed_at=now - timedelta(hours=3, minutes=15),
+        )
+        session.add(run_1299)
+        await session.flush()
+
+        session.add_all(
+            [
+                ReviewFinding(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    rule_id="SEATA-TX-010",
+                    severity="P0",
+                    category="distributed_tx_invariant",
+                    title="Wrapping `*serr.SeataError` breaks bare type assertion in `ATSourceManager.BranchRollback`",
+                    body_markdown=(
+                        "第 162 行使用 `fmt.Errorf(\"undo failed: %w\", err)` 包装错误后直接做裸类型断言 "
+                        "`wrapped.(*serr.SeataError)`。由于 `%w` 返回 `*fmt.wrapError`，`ok` 恒为 `false`，导致脏写回滚错误码被吞没。"
+                    ),
+                    file_path="pkg/datasource/sql/at_resource_manager.go",
+                    line_start=162,
+                    line_end=163,
+                    suggested_code="var transErr *serr.SeataError\nif !errors.As(err, &transErr) {\n\treturn branch.BranchStatusPhasetwoRollbackFailedRetryable, err\n}",
+                    source_agent="tx-invariant-reviewer",
+                    status=FindingStatus.PENDING.value,
+                    resolution_status=FindingResolutionStatus.OPEN.value,
+                ),
+                ReviewFinding(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    rule_id="SEATA-GO120-001",
+                    severity="P0",
+                    category="go120_compatibility",
+                    title="Go 1.20 incompatibility: importing Go 1.21 stdlib package `slices`",
+                    body_markdown="`go.mod` 锁定 `go 1.20` 且 CI 矩阵强制执行 `go1.20.14`，引入 `slices` 将导致构建直接失败。",
+                    file_path="pkg/datasource/sql/at_resource_manager.go",
+                    line_start=18,
+                    line_end=18,
+                    suggested_code="// 移除 slices 标准库并使用兼容 Go 1.20 的切片遍历辅助函数。",
+                    source_agent="norms-and-static-auditor",
+                    status=FindingStatus.PENDING.value,
+                    resolution_status=FindingResolutionStatus.OPEN.value,
+                ),
+                ReviewFinding(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    rule_id="SEATA-NORM-001",
+                    severity="P0",
+                    category="asf_compliance",
+                    title="Forbidden edit under frozen `changes/dev.md` + missing bilingual `release-note`",
+                    body_markdown="请回退对冻结目录 `changes/dev.md` 的修改，并在 PR 描述中补充双语 `release-note` 代码块。",
+                    file_path="changes/dev.md",
+                    line_start=2,
+                    line_end=2,
+                    suggested_code="```release-note\ntype: bugfix\nen: use errors.As when classifying AT branch rollback errors\nzh: 修复 AT 分支回滚错误类型断言未使用 errors.As 的问题\n```",
+                    source_agent="norms-and-static-auditor",
+                    status=FindingStatus.PENDING.value,
+                    resolution_status=FindingResolutionStatus.OPEN.value,
+                ),
+            ]
+        )
+
+        session.add(
+            ConflictResolution(
+                review_run_id=run_1299.id,
+                workspace_id=ws_1299.id,
+                tenant_id=admin_user.id,
+                pr_number=1299,
+                base_sha="a3e093691f0c",
+                head_sha="f91d8c204ab3",
+                conflicted_files_json=["pkg/datasource/sql/at_resource_manager.go"],
+                git_apply_patch=(
+                    "diff --git a/pkg/datasource/sql/at_resource_manager.go b/pkg/datasource/sql/at_resource_manager.go\n"
+                    "--- a/pkg/datasource/sql/at_resource_manager.go\n"
+                    "+++ b/pkg/datasource/sql/at_resource_manager.go\n"
+                    "@@ -159,6 +159,6 @@ func (a *ATSourceManager) BranchRollback(ctx context.Context, branchResource rm.\n"
+                    " \tif err != nil {\n"
+                    "-\t\ttransErr, ok := err.(*serr.SeataError)\n"
+                    "-\t\tif !ok {\n"
+                    "+\t\tvar transErr *serr.SeataError\n"
+                    "+\t\tif !errors.As(err, &transErr) {\n"
+                    " \t\t\treturn branch.BranchStatusPhasetwoRollbackFailedRetryable, err\n"
+                    " \t\t}\n"
+                ),
+                resolution_guide_markdown=(
+                    "1. 保留最新 `master` 分支来自 PR #1227 的 `undoLogMgr` 查找逻辑。\n"
+                    "2. 将裸 `*serr.SeataError` 类型断言替换为 `errors.As(err, &transErr)`。\n"
+                    "3. 移除 Go 1.21 `slices` 导入并回退 `changes/dev.md`。"
+                ),
+                verification_status="VERIFIED_PASS",
+                verification_log="git apply --check passed\ngo1.20.14 build ./... passed\ngo test -race ./pkg/datasource/sql/... passed (20/20)",
+            )
+        )
+
+        session.add_all(
+            [
+                TraceEvent(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    event_type="stage",
+                    agent_name="chief_reviewer",
+                    title="Resolved Skill Pack `Apache Seata-Go Distributed Transaction Expert Pack` (8 skills)",
+                    payload_json={"pack_id": "seata-go"},
+                ),
+                TraceEvent(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    event_type="skill_loaded",
+                    agent_name="tx-invariant-reviewer",
+                    title="Loaded SKILL.md: `seata-at-sql-and-undo`, `seata-asf-ci-norms`, `ai-era-go-code-smells`",
+                    payload_json={"skills": ["seata-at-sql-and-undo", "seata-asf-ci-norms"]},
+                ),
+                TraceEvent(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    event_type="terminal_output",
+                    agent_name="e2e-and-chaos-engineer",
+                    title="Executed Go 1.20 build & Seata AT dirty-write rollback probe in isolated Pod sandbox",
+                    payload_json={
+                        "exit_code": 1,
+                        "output": "pkg/datasource/sql/at_resource_manager.go:18:2: package slices is not in GOROOT (/usr/local/go1.20/src/slices)",
+                    },
+                ),
+                TraceEvent(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    event_type="rubric_eval",
+                    agent_name="rubric_grader",
+                    title="RubricMiddleware verified 4/4 criteria (satisfied)",
+                    payload_json={"result": "satisfied", "iteration": 0},
+                ),
+                TraceEvent(
+                    review_run_id=run_1299.id,
+                    tenant_id=admin_user.id,
+                    event_type="completed",
+                    agent_name="chief_reviewer",
+                    title="Review completed — Workspace suspended (0 CPU/RAM, 48h TTL active)",
+                    payload_json={"merge_verdict": "CONFLICT_OR_CI_BLOCKED"},
+                ),
+            ]
+        )
+
+    # Seed completed clean ReviewRun for PR #1261 (`READY_TO_MERGE`)
+    existing_1261 = (
+        await session.execute(
+            select(ReviewRun).where(
+                ReviewRun.repository_id == repo.id, ReviewRun.pr_number == 1261
+            )
+        )
+    ).scalars().first()
+    if existing_1261 is None:
+        ws_1261 = Workspace(
+            tenant_id=admin_user.id,
+            repository_id=repo.id,
+            pr_number=1261,
+            base_branch="master",
+            base_sha="a3e093691f0c",
+            head_sha="d4029ab771e8",
+            status=WorkspaceStatus.SUSPENDED.value,
+            driver=container.runtime.driver_name,
+            worktree_path=str(container.settings.workspace_root_dir / "ws-demo-1261" / "repo"),
+            has_conflict=False,
+            conflict_files_json=[],
+            suspended_at=now - timedelta(hours=1, minutes=10),
+            expires_at=now + timedelta(hours=46, minutes=50),
+            reactivation_count=0,
+        )
+        session.add(ws_1261)
+        await session.flush()
+
+        run_1261 = ReviewRun(
+            tenant_id=admin_user.id,
+            repository_id=repo.id,
+            workspace_id=ws_1261.id,
+            triggered_by_user_id=admin_user.id,
+            triggered_by_login="seata-maintainer",
+            pr_number=1261,
+            pr_title="feat(xa): handle PostgreSQL SQLSTATE 42704 idempotently in XA 2PC commit",
+            pr_author="xa-dev",
+            pr_body="Handles duplicate TC commit delivery cleanly on PostgreSQL XA connections.",
+            pr_url="https://github.com/apache/incubator-seata-go/pull/1261",
+            base_branch="master",
+            base_sha="a3e093691f0c",
+            head_sha="d4029ab771e8",
+            trigger_source="manual",
+            status=ReviewStatus.COMPLETED.value,
+            merge_verdict=MergeVerdict.READY_TO_MERGE.value,
+            scorecard_json={
+                "distributed_tx_safety": 98,
+                "concurrency_and_lang_compat": 100,
+                "norms_and_compliance": 100,
+                "test_and_e2e_coverage": 94,
+                "ci_health": 100,
+                "merge_conflict_readiness": 100,
+            },
+            summary_markdown=(
+                "## Seata-Go Chief Reviewer Report — PR #1261\n\n"
+                "- **XA 二阶段幂等不变量校验通过**: `COMMIT PREPARED` 捕获 PostgreSQL `SQLSTATE 42704` (undefined_object) 并幂等返回 `nil`，符合 TC 网络重发契约。\n"
+                "- **Go 1.20 / ASF 合规 / 双语 `release-note` 全部通过**，可由具备 GitHub 仓库写权限的 Committer 以本人账号执行 Squash Merge。\n"
+            ),
+            raw_diff=_demo_diff_1261_xa(),
+            ci_summary_json={
+                "overall": "passing",
+                "total": 5,
+                "passed_count": 5,
+                "pending_count": 0,
+                "failing_count": 0,
+                "passed": [
+                    "build (go1.20.14)",
+                    "unit-test (-race)",
+                    "e2e-xa-postgres",
+                    "license-header",
+                    "changelog-policy",
+                ],
+                "pending": [],
+                "failing": [],
+            },
+            rubric_evaluations_json=[
+                {
+                    "iteration": 0,
+                    "result": "satisfied",
+                    "explanation": "XA 2PC idempotency, Go 1.20 build, and ASF release-note verified.",
+                    "criteria": [
+                        {"name": "XA 二阶段网络重发幂等性验证", "passed": True},
+                        {"name": "Go 1.20.14 编译与 -race 通过", "passed": True},
+                        {"name": "双语 release-note 与 License 合规", "passed": True},
+                    ],
+                    "unverified": False,
+                }
+            ],
+            started_at=now - timedelta(hours=1, minutes=12),
+            completed_at=now - timedelta(hours=1, minutes=10),
+        )
+        session.add(run_1261)
+        await session.flush()
+
+        session.add_all(
+            [
+                TraceEvent(
+                    review_run_id=run_1261.id,
+                    tenant_id=admin_user.id,
+                    event_type="skill_loaded",
+                    agent_name="tx-invariant-reviewer",
+                    title="Loaded SKILL.md: `seata-xa-conn-lifecycle`, `seata-asf-ci-norms`",
+                    payload_json={"skills": ["seata-xa-conn-lifecycle"]},
+                ),
+                TraceEvent(
+                    review_run_id=run_1261.id,
+                    tenant_id=admin_user.id,
+                    event_type="completed",
+                    agent_name="chief_reviewer",
+                    title="All invariants & CI gates green — Verdict: READY_TO_MERGE",
+                    payload_json={"merge_verdict": "READY_TO_MERGE"},
+                ),
+            ]
+        )
+
+    existing_patrol = (
+        await session.execute(
+            select(PatrolReport).where(PatrolReport.repository_id == repo.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing_patrol is None:
+        session.add(
+            PatrolReport(
+                tenant_id=admin_user.id,
+                repository_id=repo.id,
+                patrol_date=now.strftime("%Y-%m-%d"),
+                total_open_prs=4,
+                conflicted_prs_count=1,
+                ci_failing_prs_count=1,
+                missing_release_note_count=2,
+                summary_markdown="## 每日全仓 PR 巡检摘要 — `apache/incubator-seata-go`\n共扫描 4 个 Open PR：1 个存在主干合并冲突与 CI 红灯（#1299），1 个已通过全部审查可合入（#1261），2 个待首次审查（#1302、#1258）。",
+                items_json=[
+                    {
+                        "pr_number": 1302,
+                        "title": "feat(tcc): optimize fence log batch cleanup transaction commit path",
+                        "author": "contributor-ai",
+                        "has_conflict": False,
+                        "ci_status": "passing",
+                        "failing_checks": [],
+                        "missing_release_note": False,
+                        "wip_blocked": False,
+                        "risk_flags": [],
+                    },
+                    {
+                        "pr_number": 1299,
+                        "title": "fix(sql): wrap AT undo rollback error with context",
+                        "author": "contributor-ai",
+                        "has_conflict": True,
+                        "ci_status": "failing",
+                        "failing_checks": ["build (go1.20.14)", "changelog-policy"],
+                        "missing_release_note": True,
+                        "wip_blocked": False,
+                        "risk_flags": ["MERGE_CONFLICT", "CI_FAILING", "MISSING_RELEASE_NOTE"],
+                    },
+                    {
+                        "pr_number": 1261,
+                        "title": "feat(xa): handle PostgreSQL SQLSTATE 42704 idempotently in XA 2PC commit",
+                        "author": "xa-dev",
+                        "has_conflict": False,
+                        "ci_status": "passing",
+                        "failing_checks": [],
+                        "missing_release_note": False,
+                        "wip_blocked": False,
+                        "risk_flags": [],
+                    },
+                    {
+                        "pr_number": 1258,
+                        "title": "[WIP] refactor(tcc): unify fence transaction context key propagation",
+                        "author": "tcc-contributor",
+                        "has_conflict": False,
+                        "ci_status": "pending",
+                        "failing_checks": [],
+                        "missing_release_note": True,
+                        "wip_blocked": True,
+                        "risk_flags": ["MISSING_RELEASE_NOTE", "WIP_BLOCKED"],
+                    },
+                ],
+            )
+        )
+
+    await session.flush()
+    return admin_user
+
+
+def _serialize_user_profile(user: User, cred: GitHubCredential | None) -> dict[str, Any]:
+    return {
+        "id": user.id,
+        "github_id": user.github_id,
+        "github_login": user.github_login,
+        "name": user.name,
+        "email": user.email,
+        "avatar_url": user.avatar_url,
+        "role": user.role,
+        "github_connected": cred is not None,
+        "github_scopes": cred.scopes if cred else "",
+        "has_personal_pat": bool(cred and cred.encrypted_pat_token),
+        "personal_pat_scopes": cred.pat_scopes if cred else "",
+        "rate_limit_remaining": cred.rate_limit_remaining if cred else 0,
+        "github_repo_permissions": user.github_repo_permissions_json or {},
+        "can_manage_platform": user.role == UserRole.ADMIN.value,
+        "can_review_all_prs": user.role in {UserRole.ADMIN.value, UserRole.MAINTAINER.value},
+        "merge_permission": "SELF_GITHUB_PERMISSION_GATED",
+    }
+
+
+@router.get("/config")
+async def get_auth_config(
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Return live authentication configuration (OAuth status and DB-backed dev accounts when enabled)."""
+    cfg = container.settings
+    dev_accounts: list[dict[str, Any]] = []
+    if cfg.enable_dev_auth:
+        existing_users = list(
+            (await session.execute(select(User).order_by(User.created_at.asc()))).scalars().all()
+        )
+        if not existing_users:
+            await _seed_community_ecosystem(session, container)
+            existing_users = list(
+                (
+                    await session.execute(select(User).order_by(User.created_at.asc()))
+                ).scalars().all()
+            )
+        for u in existing_users:
+            dev_accounts.append(
+                {
+                    "github_login": u.github_login,
+                    "name": u.name or u.github_login,
+                    "role": u.role,
+                    "github_repo_permissions": u.github_repo_permissions_json or {},
+                }
+            )
+    return {
+        "github_oauth_enabled": bool(cfg.github_oauth_client_id),
+        "enable_dev_auth": bool(cfg.enable_dev_auth),
+        "dev_accounts": dev_accounts,
+    }
+
+
+@router.get("/github/login")
+async def github_oauth_login(container: Annotated[AppContainer, Depends(get_container)]):
+    cfg = container.settings
+    if not cfg.github_oauth_client_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GITHUB_OAUTH_CLIENT_ID is not configured. Use /api/auth/dev-login in local development.",
+        )
+    params = urllib.parse.urlencode(
+        {
+            "client_id": cfg.github_oauth_client_id,
+            "redirect_uri": cfg.github_oauth_redirect_uri,
+            "scope": "public_repo read:user user:email workflow",
+        }
+    )
+    return RedirectResponse(url=f"https://github.com/login/oauth/authorize?{params}")
+
+
+@router.get("/github/callback")
+async def github_oauth_callback(
+    code: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+):
+    cfg = container.settings
+    token_data = await exchange_github_oauth_code(
+        client_id=cfg.github_oauth_client_id,
+        client_secret=cfg.github_oauth_client_secret,
+        code=code,
+        redirect_uri=cfg.github_oauth_redirect_uri,
+    )
+    access_token = str(token_data["access_token"])
+    scopes = str(token_data.get("scope") or "public_repo,read:user,workflow")
+
+    async with GitHubGateway(access_token) as gw:
+        gh_user = await gw.get_authenticated_user()
+
+    github_id = int(gh_user["id"])
+    login = str(gh_user["login"])
+
+    # Determine role: ONLY configured admin logins (or first bootstrap user if none exists) get `admin`; all others default to `contributor`!
+    admin_count = (
+        await session.execute(
+            select(func.count()).select_from(User).where(User.role == UserRole.ADMIN.value)
+        )
+    ).scalar_one()
+    initial_role = (
+        UserRole.ADMIN.value
+        if (login.lower() in cfg.admin_login_set or admin_count == 0)
+        else UserRole.CONTRIBUTOR.value
+    )
+
+    user = (
+        await session.execute(select(User).where(User.github_id == github_id))
+    ).scalar_one_or_none()
+    if user is None:
+        user = User(
+            github_id=github_id,
+            github_login=login,
+            name=gh_user.get("name"),
+            email=gh_user.get("email"),
+            avatar_url=gh_user.get("avatar_url"),
+            role=initial_role,
+        )
+        session.add(user)
+        await session.flush()
+    else:
+        user.github_login = login
+        user.name = gh_user.get("name")
+        user.avatar_url = gh_user.get("avatar_url")
+        if login.lower() in cfg.admin_login_set:
+            user.role = UserRole.ADMIN.value
+
+    encrypted = container.cipher.encrypt(access_token, associated_data=user.id)
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is None:
+        session.add(
+            GitHubCredential(user_id=user.id, encrypted_access_token=encrypted, scopes=scopes)
+        )
+    else:
+        cred.encrypted_access_token = encrypted
+        cred.scopes = scopes
+
+    if (
+        await session.execute(select(TenantSetting).where(TenantSetting.user_id == user.id))
+    ).scalar_one_or_none() is None:
+        session.add(TenantSetting(user_id=user.id, default_patrol_cron=cfg.default_patrol_cron))
+    await session.flush()
+
+    # Bootstrap shared `apache/incubator-seata-go` repository on first OAuth admin login and sync real open PRs
+    shared_seata = (
+        await session.execute(
+            select(Repository)
+            .where(
+                Repository.full_name == "apache/incubator-seata-go",
+                Repository.is_community_shared.is_(True),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if shared_seata is None and user.role == UserRole.ADMIN.value:
+        pack = container.pack_registry.resolve_for_repo("apache/incubator-seata-go")
+        shared_seata = Repository(
+            tenant_id=user.id,
+            owner="apache",
+            name="incubator-seata-go",
+            full_name="apache/incubator-seata-go",
+            default_branch="master",
+            pack_id=pack.pack_id,
+            patrol_enabled=True,
+            patrol_cron=cfg.default_patrol_cron,
+            is_community_shared=True,
+            clone_url="https://github.com/apache/incubator-seata-go.git",
+        )
+        session.add(shared_seata)
+        await session.flush()
+
+    if shared_seata is not None:
+        try:
+            real_perm = await check_user_github_repo_permission(
+                shared_seata.owner, shared_seata.name, access_token=access_token
+            )
+            perms = dict(user.github_repo_permissions_json or {})
+            perms[shared_seata.full_name] = real_perm
+            user.github_repo_permissions_json = perms
+        except Exception as exc:
+            logger.debug("Initial GitHub repo permission check skipped: %s", exc)
+
+        existing_pr_count = (
+            await session.execute(
+                select(func.count())
+                .select_from(PullRequestRecord)
+                .where(PullRequestRecord.repository_id == shared_seata.id)
+            )
+        ).scalar_one()
+        if existing_pr_count == 0:
+            try:
+                live_snaps = await fetch_public_or_authed_open_pulls(
+                    shared_seata.owner,
+                    shared_seata.name,
+                    access_token=access_token,
+                    per_page=100,
+                    max_pages=10,
+                    request_timeout=12.0,
+                )
+                for snap in live_snaps:
+                    session.add(
+                        PullRequestRecord(
+                            repository_id=shared_seata.id,
+                            pr_number=snap.number,
+                            title=snap.title,
+                            body=snap.body,
+                            author_login=snap.author,
+                            author_avatar_url=snap.author_avatar_url
+                            or f"https://avatars.githubusercontent.com/{snap.author}",
+                            state="merged" if snap.merged else snap.state,
+                            draft=snap.draft,
+                            html_url=snap.html_url,
+                            base_branch=snap.base_branch,
+                            base_sha=snap.base_sha,
+                            head_branch=snap.head_branch,
+                            head_sha=snap.head_sha,
+                            additions=snap.additions,
+                            deletions=snap.deletions,
+                            changed_files=snap.changed_files,
+                            has_conflict=(
+                                snap.mergeable is False or snap.mergeable_state == "dirty"
+                            ),
+                            ci_status=snap.ci_status_hint or "pending",
+                            ci_summary_json=snap.ci_summary_hint or {},
+                            labels_json=snap.labels,
+                            github_updated_at=snap.updated_at,
+                        )
+                    )
+            except Exception as exc:
+                logger.debug("Initial GitHub open PR sync skipped: %s", exc)
+        await session.flush()
+
+    jwt_token = create_session_token(
+        user_id=user.id, github_login=user.github_login, secret_key=cfg.app_secret_key
+    )
+    redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
+    resp = RedirectResponse(url=redirect_url)
+    resp.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    return resp
+
+
+@router.post("/dev-login")
+async def dev_login(
+    req: DevLoginRequest,
+    response: Response,
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    if not container.settings.enable_dev_auth:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Dev login disabled")
+
+    if req.seed_demo_data:
+        await _seed_community_ecosystem(session, container)
+
+    persona_defaults: dict[str, tuple[str, str]] = {
+        "seata-admin": (UserRole.ADMIN.value, "write"),
+        "seata-maintainer": (UserRole.MAINTAINER.value, "triage"),
+        "contributor-ai": (UserRole.CONTRIBUTOR.value, "read"),
+    }
+    def_role, def_perm = persona_defaults.get(
+        req.github_login,
+        (
+            req.role or (UserRole.CONTRIBUTOR.value if req.seed_demo_data else UserRole.ADMIN.value),
+            req.github_repo_permission or ("read" if req.seed_demo_data else "write"),
+        ),
+    )
+    user = await _ensure_persona_user(
+        session,
+        container,
+        github_login=req.github_login,
+        name=req.name,
+        default_role=req.role or def_role,
+        default_repo_perm=req.github_repo_permission or def_perm,
+    )
+    if req.role:
+        user.role = req.role
+    if req.github_repo_permission:
+        perms = dict(user.github_repo_permissions_json or {})
+        perms["apache/incubator-seata-go"] = req.github_repo_permission
+        user.github_repo_permissions_json = perms
+    await session.flush()
+
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    jwt_token = create_session_token(
+        user_id=user.id,
+        github_login=user.github_login,
+        secret_key=container.settings.app_secret_key,
+    )
+    response.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    return {
+        "access_token": jwt_token,
+        "token_type": "bearer",
+        "user": _serialize_user_profile(user, cred),
+    }
+
+
+@router.get("/me")
+async def get_me(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    return _serialize_user_profile(user, cred)
+
+
+class BindPersonalPATRequest(BaseModel):
+    token: str
+
+
+@router.post("/pat")
+async def bind_personal_github_pat(
+    req: BindPersonalPATRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Bind the logged-in user's OWN GitHub Classic PAT (`ghp_...`) for orgs with OAuth App Access Restrictions (e.g. `apache/*`)."""
+    import httpx
+
+    raw_pat = req.token.strip()
+    if not raw_pat or len(raw_pat) < 12:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请输入有效的 GitHub Classic Personal Access Token（通常以 ghp_ 开头）。",
+        )
+    if raw_pat.startswith("github_pat_"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "检测到 Fine-grained PAT（github_pat_）。Apache 组织同样限制 Fine-grained PAT，"
+                "请创建 Classic PAT（Tokens (classic)，以 ghp_ 开头，勾选 public_repo 和 workflow）。"
+            ),
+        )
+
+    # Strictly verify token validity AND identity match against current logged-in GitHub user (zero identity mixing!)
+    guard = NoMergeGuardTransport()
+    try:
+        async with httpx.AsyncClient(
+            base_url=GITHUB_API_BASE,
+            transport=guard,
+            timeout=15.0,
+            headers={
+                "Authorization": f"Bearer {raw_pat}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "DeepReviewer-Cloud/1.0",
+            },
+        ) as client:
+            me_resp = await client.get("/user")
+            if me_resp.status_code == 401:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="GitHub Token 无效或已过期，请检查后重新输入。",
+                )
+            me_resp.raise_for_status()
+            pat_user = me_resp.json()
+            pat_scopes = str(me_resp.headers.get("x-oauth-scopes") or "")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"校验 GitHub Token 失败：{exc}",
+        ) from exc
+
+    pat_login = str(pat_user.get("login") or "")
+    if pat_login.lower() != user.github_login.lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"身份不匹配：该 Token 属于 @{pat_login}，而当前登录账号为 @{user.github_login}。"
+                "为防止身份混用，仅允许绑定本人账号生成的 Classic PAT。"
+            ),
+        )
+
+    encrypted_pat = container.cipher.encrypt(raw_pat, associated_data=user.id)
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is None:
+        cred = GitHubCredential(
+            user_id=user.id,
+            encrypted_access_token=encrypted_pat,
+            encrypted_pat_token=encrypted_pat,
+            scopes=pat_scopes,
+            pat_scopes=pat_scopes,
+        )
+        session.add(cred)
+    else:
+        cred.encrypted_pat_token = encrypted_pat
+        cred.pat_scopes = pat_scopes
+
+    # Refresh user's real GitHub permissions on shared repos using the newly bound PAT
+    repos = list((await session.execute(select(Repository))).scalars().all())
+    perms = dict(user.github_repo_permissions_json or {})
+    for repo in repos:
+        try:
+            perms[repo.full_name] = await check_user_github_repo_permission(
+                repo.owner, repo.name, access_token=raw_pat
+            )
+        except Exception as exc:
+            logger.debug("Repo permission refresh skipped for %s: %s", repo.full_name, exc)
+    user.github_repo_permissions_json = perms
+    await session.flush()
+
+    return {
+        "ok": True,
+        "pat_login": pat_login,
+        "pat_scopes": pat_scopes,
+        "user": _serialize_user_profile(user, cred),
+    }
+
+
+@router.delete("/pat")
+async def delete_personal_github_pat(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Remove the logged-in user's bound personal Classic PAT."""
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is not None:
+        cred.encrypted_pat_token = None
+        cred.pat_scopes = ""
+        await session.flush()
+    return {"ok": True, "user": _serialize_user_profile(user, cred)}

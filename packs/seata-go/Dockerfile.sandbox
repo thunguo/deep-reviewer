@@ -1,0 +1,36 @@
+# Multi-toolchain isolated sandbox image for Apache Seata-Go reviews
+# Includes Go 1.20.14 (core SDK CI parity), Go 1.25.0 (seata-go-samples E2E parity),
+# golangci-lint v1.51.0, goimports, skywalking-eyes license-eye, mysql/psql clients, and Python 3 (for DeepAgents BaseSandbox).
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GOPATH=/go \
+    GOMODCACHE=/go/pkg/mod \
+    GOCACHE=/tmp/go-build-cache \
+    GO_PRIMARY_BIN=/usr/local/go1.20/bin/go \
+    GO_E2E_BIN=/usr/local/go1.25/bin/go \
+    PATH="/usr/local/go1.20/bin:/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl git gcc libc6-dev make perl python3 ripgrep \
+    default-mysql-client postgresql-client jq \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+RUN ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && curl --retry 5 --retry-all-errors -fsSL "https://dl.google.com/go/go1.20.14.linux-${ARCH}.tar.gz" | tar -C /usr/local -xz \
+    && mv /usr/local/go /usr/local/go1.20 \
+    && curl --retry 5 --retry-all-errors -fsSL "https://dl.google.com/go/go1.25.0.linux-${ARCH}.tar.gz" | tar -C /usr/local -xz \
+    && mv /usr/local/go /usr/local/go1.25
+
+RUN mkdir -p /go/bin /go/pkg/mod /tmp/go-build-cache /workspace /samples \
+    && /usr/local/go1.20/bin/go install golang.org/x/tools/cmd/goimports@v0.12.0 \
+    && /usr/local/go1.20/bin/go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.51.0 \
+    && /usr/local/go1.20/bin/go install github.com/apache/skywalking-eyes/cmd/license-eye@v0.6.0
+
+RUN /usr/sbin/useradd -m -u 10001 reviewer \
+    && chown -R reviewer:reviewer /go /tmp/go-build-cache /workspace
+
+USER reviewer
+WORKDIR /workspace
+CMD ["sleep", "infinity"]

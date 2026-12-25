@@ -1,0 +1,89 @@
+"""Agent orchestration public exports."""
+
+from reviewer_core.agent.auto_reviewer import (
+    run_proactive_auto_review_batch,
+    sync_open_prs_for_repository,
+)
+from reviewer_core.agent.ci_diagnoser import (
+    compute_ci_failure_fingerprint,
+    diagnose_pr_ci_and_persist,
+    is_ci_diagnosis_fresh,
+    preserve_fresh_diagnosis,
+)
+from reviewer_core.agent.conflict_resolver import (
+    SemanticConflictDraftResult,
+    generate_semantic_conflict_draft,
+    push_conflict_draft_to_pr_branch,
+)
+from reviewer_core.agent.deep_reviewer import (
+    MemoryFeedbackService,
+    ReviewPipelineOrchestrator,
+    build_composite_backend,
+    build_deep_reviewer_agent,
+    compute_verdict_and_scorecard,
+    run_deterministic_pack_audit,
+)
+from reviewer_core.agent.model_router import (
+    AgentRole,
+    ModelRouterConfig,
+    ModelRouterFactory,
+    parse_model_spec,
+    parse_model_spec_with_effort,
+)
+from reviewer_core.agent.pr_digest import (
+    build_deterministic_pr_digest,
+    extract_pr_digest_from_llm_markdown,
+    generate_pr_digest_and_persist,
+    generate_pr_semantic_digest,
+    is_pr_digest_fresh,
+    normalize_pr_digest,
+)
+from reviewer_core.agent.review_planner import (
+    PRReviewPlan,
+    ReviewTier,
+    build_pr_review_plan,
+    format_preflight_facts_block,
+    is_hard_deterministic_finding,
+)
+from reviewer_core.agent.schemas import (
+    FindingItem,
+    ReviewReportOutput,
+    SixDimensionScorecard,
+)
+
+__all__ = [
+    "AgentRole",
+    "FindingItem",
+    "MemoryFeedbackService",
+    "ModelRouterConfig",
+    "ModelRouterFactory",
+    "PRReviewPlan",
+    "ReviewPipelineOrchestrator",
+    "ReviewReportOutput",
+    "ReviewTier",
+    "SemanticConflictDraftResult",
+    "SixDimensionScorecard",
+    "build_composite_backend",
+    "build_deep_reviewer_agent",
+    "build_deterministic_pr_digest",
+    "build_pr_review_plan",
+    "compute_ci_failure_fingerprint",
+    "compute_verdict_and_scorecard",
+    "diagnose_pr_ci_and_persist",
+    "extract_pr_digest_from_llm_markdown",
+    "format_preflight_facts_block",
+    "generate_pr_digest_and_persist",
+    "generate_pr_semantic_digest",
+    "generate_semantic_conflict_draft",
+    "is_ci_diagnosis_fresh",
+    "is_hard_deterministic_finding",
+    "is_pr_digest_fresh",
+    "normalize_pr_digest",
+    "parse_model_spec",
+    "parse_model_spec_with_effort",
+    "preserve_fresh_diagnosis",
+    "push_conflict_draft_to_pr_branch",
+    "run_deterministic_pack_audit",
+    "run_proactive_auto_review_batch",
+    "sync_open_prs_for_repository",
+]

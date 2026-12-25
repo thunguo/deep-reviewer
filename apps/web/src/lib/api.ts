@@ -1,0 +1,309 @@
+import type {
+  AdminUserItem,
+  AuthConfigData,
+  ConflictItem,
+  FindingResolutionStatus,
+  PatrolReportItem,
+  PullRequestDetailResponse,
+  PullRequestItem,
+  RepositoryItem,
+  ReviewFindingItem,
+  ReviewRunDetail,
+  ReviewRunSummary,
+  SkillPackItem,
+  TenantSettingsData,
+  UserProfile,
+  UserRole,
+  WorkspaceItem,
+} from "./types";
+
+export const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") || "http://localhost:8000";
+
+const TOKEN_STORAGE_KEY = "deepreviewer_jwt";
+
+export function getStoredToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } else {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    if (res.status === 401 && typeof window !== "undefined") {
+      setStoredToken(null);
+      window.dispatchEvent(new Event("deepreviewer:unauthorized"));
+    }
+    let detail = "";
+    try {
+      const parsed = (await res.json()) as { detail?: string };
+      detail = parsed.detail || "";
+    } catch {
+      detail = await res.text();
+    }
+    throw new Error(detail || `API ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  getAuthConfig: () => apiFetch<AuthConfigData>("/api/auth/config"),
+
+  devLogin: (github_login = "seata-admin", name = "Seata-Go Platform Owner") =>
+    apiFetch<{ access_token: string; user: UserProfile }>("/api/auth/dev-login", {
+      method: "POST",
+      body: JSON.stringify({ github_login, name, seed_demo_data: true }),
+    }),
+
+  getMe: () => apiFetch<UserProfile>("/api/auth/me"),
+  bindPersonalPAT: (token: string) =>
+    apiFetch<{
+      ok: boolean;
+      pat_login: string;
+      pat_scopes: string;
+      user: UserProfile;
+    }>("/api/auth/pat", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  deletePersonalPAT: () =>
+    apiFetch<{ ok: boolean; user: UserProfile }>("/api/auth/pat", {
+      method: "DELETE",
+    }),
+
+  // Admin-only routes
+  getPacks: () => apiFetch<{ packs: SkillPackItem[] }>("/api/packs"),
+  getSettings: () => apiFetch<TenantSettingsData>("/api/settings"),
+  updateSettings: (payload: Record<string, unknown>) =>
+    apiFetch<TenantSettingsData>("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  listAdminUsers: () => apiFetch<{ users: AdminUserItem[] }>("/api/admin/users"),
+  updateUserRole: (
+    userId: string,
+    role: UserRole,
+    github_repo_permissions?: Record<string, string>
+  ) =>
+    apiFetch<{ ok: boolean; updated_by: string; user: AdminUserItem }>(
+      `/api/admin/users/${userId}/role`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ role, github_repo_permissions }),
+      }
+    ),
+
+  syncUserPermissions: (userId: string) =>
+    apiFetch<{ ok: boolean; source: string; user: AdminUserItem }>(
+      `/api/admin/users/${userId}/sync-permissions`,
+      { method: "POST" }
+    ),
+
+  listRepos: () => apiFetch<{ repositories: RepositoryItem[] }>("/api/repos"),
+  createRepo: (payload: {
+    full_name: string;
+    default_branch?: string;
+    pack_id?: string;
+    clone_url?: string;
+  }) =>
+    apiFetch<{ repository: RepositoryItem }>("/api/repos", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteRepo: (repoId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/repos/${repoId}`, { method: "DELETE" }),
+
+  // Repository Pull Request Directory & Stateful Review Lifecycle
+  listPullRequests: (repositoryId?: string) =>
+    apiFetch<{ prs: PullRequestItem[]; viewer_role: UserRole; viewer_login: string }>(
+      `/api/prs${repositoryId ? `?repository_id=${encodeURIComponent(repositoryId)}` : ""}`
+    ),
+  syncPullRequests: (repositoryId?: string) =>
+    apiFetch<{ ok: boolean; source: string; synced_count: number }>("/api/prs/sync", {
+      method: "POST",
+      body: JSON.stringify({ repository_id: repositoryId || null }),
+    }),
+  triggerAutoReviewScan: (repositoryId?: string, maxPrs = 2) => {
+    const qs = new URLSearchParams();
+    if (repositoryId) qs.set("repository_id", repositoryId);
+    qs.set("max_prs", String(maxPrs));
+    return apiFetch<{ ok: boolean; queued: boolean; message: string }>(
+      `/api/prs/auto-review-scan?${qs.toString()}`,
+      { method: "POST" }
+    );
+  },
+  regeneratePRDigest: (prId: string) =>
+    apiFetch<{ ok: boolean; pr_digest: import("./types").PRSemanticDigest | null }>(
+      `/api/prs/${prId}/digest`,
+      { method: "POST" }
+    ),
+  getPullRequest: (prId: string, runId?: string | null) =>
+    apiFetch<PullRequestDetailResponse>(
+      `/api/prs/${prId}${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`
+    ),
+  reviewPullRequest: (prId: string, runAsync = true) =>
+    apiFetch<PullRequestDetailResponse>(
+      `/api/prs/${prId}/review${runAsync ? "?run_async=true" : ""}`,
+      {
+        method: "POST",
+      }
+    ),
+  resolveFinding: (
+    prId: string,
+    findingId: string,
+    resolution_status: FindingResolutionStatus,
+    note = ""
+  ) =>
+    apiFetch<{ ok: boolean; memory_updated: boolean; finding: ReviewFindingItem }>(
+      `/api/prs/${prId}/findings/${findingId}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify({ resolution_status, note }),
+      }
+    ),
+  refreshPullRequest: (prId: string) =>
+    apiFetch<PullRequestDetailResponse>(`/api/prs/${prId}/refresh`, {
+      method: "POST",
+    }),
+  approvePullRequestCI: (prId: string) =>
+    apiFetch<
+      PullRequestDetailResponse & {
+        ok: boolean;
+        acted_as_github_login: string;
+        approved_count: number;
+      }
+    >(`/api/prs/${prId}/ci/approve`, {
+      method: "POST",
+    }),
+  diagnosePullRequestCI: (prId: string) =>
+    apiFetch<{
+      ok: boolean;
+      ai_diagnosis: import("./types").CIAIDiagnosis | null;
+    }>(`/api/prs/${prId}/ci/diagnose`, {
+      method: "POST",
+    }),
+  generateConflictDraft: (prId: string) =>
+    apiFetch<{
+      ok: boolean;
+      no_conflict: boolean;
+      message?: string;
+      conflict: ConflictItem | null;
+    }>(`/api/prs/${prId}/conflicts/resolve`, {
+      method: "POST",
+    }),
+  pushConflictDraftToBranch: (prId: string, conflictId: string) =>
+    apiFetch<{
+      ok: boolean;
+      acted_as_github_login: string;
+      pushed_commit_sha: string;
+      target_branch: string;
+      conflict: ConflictItem;
+    }>(`/api/prs/${prId}/conflicts/${conflictId}/push-branch`, {
+      method: "POST",
+    }),
+  discardConflictDraft: (prId: string, conflictId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/prs/${prId}/conflicts/${conflictId}`, {
+      method: "DELETE",
+    }),
+  askPullRequestQuestion: (prId: string, question: string, runId?: string | null) =>
+    apiFetch<{
+      ok: boolean;
+      model: string;
+      answer_markdown: string;
+      question_event: import("./types").TraceEventItem | null;
+      reply_event: import("./types").TraceEventItem | null;
+    }>(`/api/prs/${prId}/ask`, {
+      method: "POST",
+      body: JSON.stringify({ question, run_id: runId || null }),
+    }),
+  simulatePush: (prId: string) =>
+    apiFetch<PullRequestDetailResponse>(`/api/prs/${prId}/simulate-push`, {
+      method: "POST",
+    }),
+  mergePullRequest: (
+    prId: string,
+    merge_method: "squash" | "merge" | "rebase" = "squash",
+    commit_title = ""
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      mode: string;
+      merged_by_login: string;
+      merge_method: string;
+      merge_sha?: string | null;
+      destroyed_workspace_ids: string[];
+    }>(`/api/prs/${prId}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ merge_method, commit_title }),
+    }),
+
+  listReviews: () => apiFetch<{ reviews: ReviewRunSummary[] }>("/api/reviews"),
+  getReview: (id: string) => apiFetch<{ review: ReviewRunDetail }>(`/api/reviews/${id}`),
+  publishReview: (runId: string, findingIds: string[], event: "COMMENT" | "REQUEST_CHANGES") =>
+    apiFetch<{
+      ok: boolean;
+      mode: string;
+      acted_as_github_login: string;
+      published_count: number;
+      merge_blocked: boolean;
+    }>(`/api/reviews/${runId}/publish`, {
+      method: "POST",
+      body: JSON.stringify({ finding_ids: findingIds, event, include_summary: true }),
+    }),
+  submitFindingFeedback: (runId: string, findingId: string, status: string, note: string) =>
+    apiFetch<{ ok: boolean; memory_updated: boolean }>(
+      `/api/reviews/${runId}/findings/${findingId}/feedback`,
+      {
+        method: "POST",
+        body: JSON.stringify({ status, note }),
+      }
+    ),
+
+  listWorkspaces: () => apiFetch<{ workspaces: WorkspaceItem[] }>("/api/workspaces"),
+  suspendWorkspace: (wsId: string) =>
+    apiFetch<{ workspace: WorkspaceItem }>(`/api/workspaces/${wsId}/suspend`, { method: "POST" }),
+  destroyWorkspace: (wsId: string) =>
+    apiFetch<{ workspace: WorkspaceItem }>(`/api/workspaces/${wsId}/destroy`, { method: "POST" }),
+  reapExpiredWorkspaces: () =>
+    apiFetch<{ ok: boolean; count: number; destroyed_workspace_ids: string[] }>(
+      "/api/workspaces/reap-expired",
+      { method: "POST" }
+    ),
+
+  listConflicts: () => apiFetch<{ conflicts: ConflictItem[] }>("/api/conflicts"),
+  publishConflict: (conflictId: string, dryRun = false) =>
+    apiFetch<{
+      ok: boolean;
+      mode: string;
+      acted_as_github_login?: string;
+      comment_markdown: string;
+    }>(`/api/conflicts/${conflictId}/publish`, {
+      method: "POST",
+      body: JSON.stringify({ dry_run: dryRun }),
+    }),
+
+  listPatrolReports: () => apiFetch<{ reports: PatrolReportItem[] }>("/api/patrol/reports"),
+  runPatrolNow: (repoId: string) =>
+    apiFetch<{ report: PatrolReportItem }>(`/api/patrol/run/${repoId}`, { method: "POST" }),
+};

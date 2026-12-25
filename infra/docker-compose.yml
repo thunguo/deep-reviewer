@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: deepreviewer-postgres
+    environment:
+      POSTGRES_USER: deepreviewer
+      POSTGRES_PASSWORD: deepreviewer
+      POSTGRES_DB: deepreviewer
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deepreviewer -d deepreviewer"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
+    container_name: deepreviewer-api
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://deepreviewer:deepreviewer@postgres:5432/deepreviewer
+      LANGGRAPH_PG_URI: postgresql://deepreviewer:deepreviewer@postgres:5432/deepreviewer
+      DBOS_DATABASE_URL: postgresql://deepreviewer:deepreviewer@postgres:5432/deepreviewer
+      PACKS_DIR: /app/packs
+    ports:
+      - "8000:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - workspace_data:/app/.data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["uv", "run", "uvicorn", "deepreviewer_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.backend
+    container_name: deepreviewer-worker
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://deepreviewer:deepreviewer@postgres:5432/deepreviewer
+      LANGGRAPH_PG_URI: postgresql://deepreviewer:deepreviewer@postgres:5432/deepreviewer
+      DBOS_DATABASE_URL: postgresql://deepreviewer:deepreviewer@postgres:5432/deepreviewer
+      PACKS_DIR: /app/packs
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - workspace_data:/app/.data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["uv", "run", "python", "-m", "deepreviewer_worker.main"]
+
+  web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.web
+    container_name: deepreviewer-web
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+
+  langfuse:
+    profiles: ["observability"]
+    image: langfuse/langfuse:2
+    container_name: deepreviewer-langfuse
+    environment:
+      DATABASE_URL: postgresql://deepreviewer:deepreviewer@postgres:5432/deepreviewer
+      NEXTAUTH_SECRET: change-me-langfuse-secret
+      SALT: change-me-langfuse-salt
+      NEXTAUTH_URL: http://localhost:3100
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "3100:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  workspace_data:

@@ -1,0 +1,72 @@
+id: seata-go
+name: Apache Seata-Go Distributed Transaction Expert Pack
+version: 2.2.0
+description: Chief Infrastructure Expert Skill Pack for apache/incubator-seata-go covering AT/XA/TCC/Saga distributed transactions, Java Seata TC v1 wire protocol, Go 1.20/1.25 dual-toolchain gates, ASF governance, and incubator-seata-go-samples E2E & chaos testing.
+repo_patterns:
+  - "apache/incubator-seata-go"
+  - "*/incubator-seata-go"
+  - "*/seata-go"
+  - "*/seata-go-*"
+languages:
+  - go
+default_base_branch: master
+companion_repos:
+  - name: seata-go-samples
+    repo_url: https://github.com/apache/incubator-seata-go-samples.git
+    default_branch: main
+    mount_path: /samples
+    read_only: true
+sandbox:
+  image_tag: deepreviewer/sandbox-seata-go:go1.20-go1.25
+  dockerfile: Dockerfile.sandbox
+  primary_toolchain: go1.20.14
+  e2e_toolchain: go1.25.0
+  default_timeout_seconds: 600
+  env_vars:
+    GO_PRIMARY_BIN: /usr/local/go1.20/bin/go
+    GO_E2E_BIN: /usr/local/go1.25/bin/go
+    SEATA_MODULE_PATH: seata.apache.org/seata-go/v2
+    GOPROXY: https://proxy.golang.org,direct
+  shared_cache_dirs:
+    - /go/pkg/mod
+skills_dir: skills
+rubric_file: rubric.md
+sidecar_profiles_dir: env_profiles
+protected_branches:
+  - master
+  - main
+  - "1.*"
+  - "2.*"
+norm_rules:
+  - id: SEATA-NORM-001
+    name: Frozen changes/ Directory Policy
+    description: PRs must never modify files under changes/ (enforced by changelog-policy.yml).
+    severity: P0
+    rule_type: forbidden_paths
+    params:
+      prefixes: ["changes/"]
+  - id: SEATA-NORM-002
+    name: Bilingual Release-Note Fence Policy
+    description: PR body must contain exactly one ```release-note block (NONE or type/en/zh).
+    severity: P0
+    rule_type: release_note_block
+  - id: SEATA-NORM-003
+    name: WIP Title / Label Blocker
+    description: Titles starting with [WIP] or WIP or carrying do-not-merge/wip fail labeler.yml.
+    severity: P1
+    rule_type: wip_title_block
+  - id: SEATA-NORM-004
+    name: ASF Apache-2.0 License Headers & BSD Exceptions
+    description: Go files require SlashAsterisk ASF header; 3 Go-stdlib files retain BSD-3-Clause.
+    severity: P0
+    rule_type: license_header
+  - id: SEATA-GO120-001
+    name: Go 1.20.14 Compatibility Guard
+    description: Core SDK go.mod pins go 1.20; reject Go 1.21+ stdlib imports and Go 1.22+ range-int syntax.
+    severity: P0
+    rule_type: go_version_guard
+  - id: SEATA-NORM-005
+    name: 3-Group goimports Formatting
+    description: Imports must follow stdlib / 3rd-party / seata.apache.org/seata-go/v2 grouping via goimports.sh.
+    severity: P1
+    rule_type: import_grouping

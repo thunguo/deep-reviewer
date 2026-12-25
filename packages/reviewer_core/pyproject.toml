@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "reviewer-core"
+version = "0.1.0"
+description = "Core DeepAgents review engine, No-Merge GitHub gateway, isolated sandbox runtime, and persistence layer"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pack-sdk",
+    "deepagents>=0.7.56",
+    "langgraph>=1.3.6",
+    "langgraph-checkpoint-postgres>=3.0.0",
+    "langchain-anthropic>=1.0.0",
+    "langchain-openai>=1.0.0",
+    "langchain-google-genai>=4.0.0",
+    "dbos>=1.0.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "alembic>=1.14.0",
+    "psycopg[binary,pool]>=3.2.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+    "pyyaml>=6.0.2",
+    "cryptography>=44.0.0",
+    "pyjwt>=2.10.0",
+    "githubkit>=0.12.0",
+    "httpx>=0.28.0",
+    "unidiff>=0.7.5",
+    "tree-sitter>=0.23.0",
+    "tree-sitter-go>=0.23.0",
+    "docker>=7.1.0",
+    "opentelemetry-api>=1.28.0",
+    "opentelemetry-sdk>=1.28.0",
+    "langfuse>=2.50.0",
+    "croniter>=5.0.0",
+]
+
+[tool.uv.sources]
+pack-sdk = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reviewer_core"]

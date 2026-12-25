@@ -1,0 +1,205 @@
+"use client";
+
+import { useState } from "react";
+import { ArrowRight, CheckCircle2, Clock, RefreshCw, XCircle } from "lucide-react";
+import type { PatrolReportItem, RepositoryItem } from "@/lib/types";
+import { QuietBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { SpringTabs } from "@/components/ui/spotlight";
+
+interface PatrolDashboardProps {
+  reports: PatrolReportItem[];
+  repositories: RepositoryItem[];
+  busyAction: string | null;
+  onRunPatrol: (repoId: string) => void;
+  onOpenPrByNumber: (prNumber: number) => void;
+}
+
+type RiskFilter = "ALL" | "RISK" | "CONFLICT" | "CI" | "RELEASE_NOTE";
+
+const FLAG_LABELS: Record<string, { label: string; tone: "scarlet" | "amber" }> = {
+  MERGE_CONFLICT: { label: "合并冲突", tone: "scarlet" },
+  CI_FAILING: { label: "CI 失败", tone: "scarlet" },
+  MISSING_RELEASE_NOTE: { label: "缺 release-note", tone: "amber" },
+  WIP_BLOCKED: { label: "WIP", tone: "amber" },
+};
+
+export function PatrolDashboard({
+  reports,
+  repositories,
+  busyAction,
+  onRunPatrol,
+  onOpenPrByNumber,
+}: PatrolDashboardProps) {
+  const [riskFilter, setRiskFilter] = useState<RiskFilter>("ALL");
+  const latestReport = reports[0] || null;
+  const primaryRepo = repositories[0] || null;
+
+  const items = (latestReport?.items || []).filter((it) => {
+    if (riskFilter === "ALL") return true;
+    if (riskFilter === "RISK") return it.risk_flags.length > 0;
+    if (riskFilter === "CONFLICT") return it.has_conflict;
+    if (riskFilter === "CI")
+      return ["failure", "failing", "failed", "error"].includes(
+        (it.ci_status || "").toLowerCase()
+      );
+    return it.missing_release_note;
+  });
+
+  return (
+    <div className="mx-auto max-w-[1160px] space-y-6 px-7 py-7">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
+            每日巡检
+          </h1>
+          {latestReport && (
+            <span className="font-mono-code text-xs text-muted-foreground">
+              {latestReport.repository_full_name} · {latestReport.patrol_date}
+            </span>
+          )}
+        </div>
+
+        {primaryRepo && (
+          <Button
+            type="button"
+            variant="default"
+            size="default"
+            onClick={() => onRunPatrol(primaryRepo.id)}
+            disabled={busyAction === `patrol-${primaryRepo.id}`}
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${
+                busyAction === `patrol-${primaryRepo.id}` ? "animate-spin" : ""
+              }`}
+            />
+            <span>立即巡检</span>
+          </Button>
+        )}
+      </div>
+
+      {latestReport && (
+        <SpringTabs<RiskFilter>
+          layoutId="patrol-risk-filter"
+          value={riskFilter}
+          onChange={setRiskFilter}
+          options={[
+            { id: "ALL", label: "全部 Open PR", count: latestReport.total_open_prs },
+            {
+              id: "RISK",
+              label: "需处理",
+              count: latestReport.items.filter((i) => i.risk_flags.length > 0).length,
+            },
+            { id: "CONFLICT", label: "合并冲突", count: latestReport.conflicted_prs_count },
+            { id: "CI", label: "CI 失败", count: latestReport.ci_failing_prs_count },
+            {
+              id: "RELEASE_NOTE",
+              label: "缺 release-note",
+              count: latestReport.missing_release_note_count,
+            },
+          ]}
+        />
+      )}
+
+      {!latestReport ? (
+        <div className="surface-card rounded-xl py-16 text-center text-sm text-muted-foreground">
+          暂无巡检记录，点击右上角「立即巡检」扫描当前所有 Open PR。
+        </div>
+      ) : (
+        <section className="surface-card overflow-hidden rounded-xl">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-border bg-rail/60 text-xs font-medium text-muted-foreground">
+                  <th className="w-24 px-5 py-3">PR</th>
+                  <th className="px-4 py-3">标题</th>
+                  <th className="w-36 px-4 py-3">作者</th>
+                  <th className="w-24 px-4 py-3">CI</th>
+                  <th className="px-4 py-3">巡检状态</th>
+                  <th className="w-28 px-5 py-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {items.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-5 py-12 text-center text-sm text-muted-foreground"
+                    >
+                      当前筛选下无匹配 PR
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((item) => {
+                    const ciLower = (item.ci_status || "").toLowerCase();
+                    return (
+                      <tr
+                        key={item.pr_number}
+                        onClick={() => onOpenPrByNumber(item.pr_number)}
+                        className="transition-colors hover:bg-accent/35 cursor-pointer"
+                      >
+                        <td className="px-5 py-3.5 font-mono-code font-medium text-foreground">
+                          #{item.pr_number}
+                        </td>
+                        <td className="px-4 py-3.5 font-medium text-foreground">
+                          {item.title}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3.5 font-mono-code text-[13px] text-muted-foreground">
+                          @{item.author}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          {["passing", "success", "passed"].includes(ciLower) ? (
+                            <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
+                          ) : ["failing", "failure", "failed"].includes(ciLower) ? (
+                            <XCircle className="h-4 w-4 text-[var(--tone-rose-fg)]" />
+                          ) : (
+                            <Clock className="h-4 w-4 text-[var(--tone-amber-fg)]" />
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {item.risk_flags.length === 0 ? (
+                              <QuietBadge tone="emerald" dot>
+                                正常
+                              </QuietBadge>
+                            ) : (
+                              item.risk_flags.map((flag) => {
+                                const fm = FLAG_LABELS[flag] || {
+                                  label: flag,
+                                  tone: "amber" as const,
+                                };
+                                return (
+                                  <QuietBadge key={flag} tone={fm.tone}>
+                                    {fm.label}
+                                  </QuietBadge>
+                                );
+                              })
+                            )}
+                          </div>
+                        </td>
+                        <td
+                          className="px-5 py-3.5 text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => onOpenPrByNumber(item.pr_number)}
+                          >
+                            <span>查看</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

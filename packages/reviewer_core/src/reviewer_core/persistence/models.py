@@ -1,0 +1,377 @@
+"""Multi-tenant & Community RBAC SQLAlchemy 2.0 ORM schema for DeepReviewer."""
+
+from __future__ import annotations
+
+import enum
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _uuid_str() -> str:
+    return str(uuid.uuid4())
+
+
+class Base(DeclarativeBase):
+    """Declarative base for all DeepReviewer tables."""
+
+
+class UserRole(enum.StrEnum):
+    ADMIN = "admin"
+    MAINTAINER = "maintainer"
+    CONTRIBUTOR = "contributor"
+
+
+class WorkspaceStatus(enum.StrEnum):
+    PROVISIONING = "PROVISIONING"
+    ACTIVE = "ACTIVE"
+    SUSPENDED = "SUSPENDED"
+    REACTIVATING = "REACTIVATING"
+    DESTROYING = "DESTROYING"
+    DESTROYED = "DESTROYED"
+    ERROR = "ERROR"
+
+
+class ReviewStatus(enum.StrEnum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class MergeVerdict(enum.StrEnum):
+    PENDING = "PENDING"
+    READY_TO_MERGE = "READY_TO_MERGE"
+    READY_WITH_MINOR_NITS = "READY_WITH_MINOR_NITS"
+    NEEDS_AUTHOR_CHANGES = "NEEDS_AUTHOR_CHANGES"
+    CONFLICT_OR_CI_BLOCKED = "CONFLICT_OR_CI_BLOCKED"
+    ARCHITECTURE_HIGH_RISK = "ARCHITECTURE_HIGH_RISK"
+
+
+class FindingStatus(enum.StrEnum):
+    PENDING = "PENDING"
+    PUBLISHED = "PUBLISHED"
+    FALSE_POSITIVE = "FALSE_POSITIVE"
+    DISMISSED = "DISMISSED"
+
+
+class FindingResolutionStatus(enum.StrEnum):
+    OPEN = "OPEN"
+    ADDRESSED = "ADDRESSED"
+    WONT_FIX = "WONT_FIX"
+    FALSE_POSITIVE = "FALSE_POSITIVE"
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    github_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
+    github_login: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    role: Mapped[str] = mapped_column(String(32), default=UserRole.CONTRIBUTOR.value)
+    github_repo_permissions_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    credential: Mapped[GitHubCredential | None] = relationship(
+        back_populates="user", uselist=False, cascade="all, delete-orphan"
+    )
+    settings: Mapped[TenantSetting | None] = relationship(
+        back_populates="user", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class GitHubCredential(Base):
+    __tablename__ = "github_credentials"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    encrypted_access_token: Mapped[str] = mapped_column(Text)
+    scopes: Mapped[str] = mapped_column(String(500), default="public_repo,read:user,workflow")
+    encrypted_pat_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pat_scopes: Mapped[str] = mapped_column(String(500), default="")
+    token_type: Mapped[str] = mapped_column(String(32), default="bearer")
+    rate_limit_remaining: Mapped[int] = mapped_column(Integer, default=5000)
+    rate_limit_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    user: Mapped[User] = relationship(back_populates="credential")
+
+
+class TenantSetting(Base):
+    __tablename__ = "tenant_settings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    sub2api_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    encrypted_sub2api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model_overrides_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    default_patrol_cron: Mapped[str] = mapped_column(String(64), default="0 9 * * *")
+    auto_publish_patrol_comments: Mapped[bool] = mapped_column(Boolean, default=False)
+    langfuse_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    langsmith_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    user: Mapped[User] = relationship(back_populates="settings")
+
+
+class Repository(Base):
+    __tablename__ = "repositories"
+    __table_args__ = (UniqueConstraint("tenant_id", "full_name", name="uq_tenant_repo_full_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    owner: Mapped[str] = mapped_column(String(120))
+    name: Mapped[str] = mapped_column(String(200))
+    full_name: Mapped[str] = mapped_column(String(320), index=True)
+    default_branch: Mapped[str] = mapped_column(String(120), default="master")
+    pack_id: Mapped[str] = mapped_column(String(64), default="generic")
+    patrol_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    patrol_cron: Mapped[str] = mapped_column(String(64), default="0 9 * * *")
+    auto_publish_reviews: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_community_shared: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    clone_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class PullRequestRecord(Base):
+    """Synced GitHub Pull Request catalog for repository-driven review discovery."""
+
+    __tablename__ = "pull_requests"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "pr_number", name="uq_repo_pr_number"),
+        Index("ix_pull_requests_repo_author", "repository_id", "author_login"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True
+    )
+    pr_number: Mapped[int] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(500), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    author_login: Mapped[str] = mapped_column(String(120), index=True)
+    author_avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    state: Mapped[str] = mapped_column(String(24), default="open", index=True)
+    draft: Mapped[bool] = mapped_column(Boolean, default=False)
+    html_url: Mapped[str] = mapped_column(String(600), default="")
+    base_branch: Mapped[str] = mapped_column(String(120), default="master")
+    base_sha: Mapped[str] = mapped_column(String(64), default="")
+    head_branch: Mapped[str] = mapped_column(String(160), default="")
+    head_sha: Mapped[str] = mapped_column(String(64), default="")
+    head_repo_full_name: Mapped[str] = mapped_column(String(255), default="")
+    maintainer_can_modify: Mapped[bool] = mapped_column(Boolean, default=False)
+    additions: Mapped[int] = mapped_column(Integer, default=0)
+    deletions: Mapped[int] = mapped_column(Integer, default=0)
+    changed_files: Mapped[int] = mapped_column(Integer, default=0)
+    has_conflict: Mapped[bool] = mapped_column(Boolean, default=False)
+    ci_status: Mapped[str] = mapped_column(String(32), default="pending")
+    ci_summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    timeline_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    pr_digest_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    labels_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    raw_diff_cache: Mapped[str] = mapped_column(Text, default="")
+    merged_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    merged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_review_eligible_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    github_updated_at: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    __table_args__ = (
+        Index("ix_workspaces_tenant_repo_pr", "tenant_id", "repository_id", "pr_number"),
+        Index("ix_workspaces_status_expires", "status", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    pr_number: Mapped[int] = mapped_column(Integer, index=True)
+    base_branch: Mapped[str] = mapped_column(String(120), default="master")
+    base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    head_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default=WorkspaceStatus.PROVISIONING.value, index=True)
+    driver: Mapped[str] = mapped_column(String(48), default="docker_isolated_pod")
+    worktree_path: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    container_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    pause_container_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    active_sidecars_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    has_conflict: Mapped[bool] = mapped_column(Boolean, default=False)
+    conflict_files_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    langgraph_thread_id: Mapped[str] = mapped_column(String(128), default=_uuid_str)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    destroyed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    destroy_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reactivation_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class ReviewRun(Base):
+    __tablename__ = "review_runs"
+    __table_args__ = (Index("ix_review_runs_tenant_repo_pr", "tenant_id", "repository_id", "pr_number"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[str | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    triggered_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    triggered_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    pr_number: Mapped[int] = mapped_column(Integer, index=True)
+    pr_title: Mapped[str] = mapped_column(String(500), default="")
+    pr_author: Mapped[str] = mapped_column(String(120), default="")
+    pr_body: Mapped[str] = mapped_column(Text, default="")
+    pr_url: Mapped[str] = mapped_column(String(600), default="")
+    base_branch: Mapped[str] = mapped_column(String(120), default="master")
+    base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    head_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trigger_source: Mapped[str] = mapped_column(String(32), default="manual")
+    status: Mapped[str] = mapped_column(String(32), default=ReviewStatus.QUEUED.value, index=True)
+    merge_verdict: Mapped[str] = mapped_column(String(48), default=MergeVerdict.PENDING.value)
+    scorecard_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    pr_digest_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    summary_markdown: Mapped[str] = mapped_column(Text, default="")
+    raw_diff: Mapped[str] = mapped_column(Text, default="")
+    ci_summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    e2e_summary_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    rubric_evaluations_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    trace_url: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    token_usage_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    published_review_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    published_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    findings: Mapped[list[ReviewFinding]] = relationship(
+        back_populates="review_run", cascade="all, delete-orphan"
+    )
+
+
+class ReviewFinding(Base):
+    __tablename__ = "review_findings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    review_run_id: Mapped[str] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"), index=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    rule_id: Mapped[str] = mapped_column(String(64), default="AGENT-REVIEW")
+    severity: Mapped[str] = mapped_column(String(16), default="P1")
+    category: Mapped[str] = mapped_column(String(64), default="correctness")
+    title: Mapped[str] = mapped_column(String(500))
+    body_markdown: Mapped[str] = mapped_column(Text)
+    file_path: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    line_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    line_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    side: Mapped[str] = mapped_column(String(16), default="RIGHT")
+    suggested_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_agent: Mapped[str] = mapped_column(String(64), default="chief_reviewer")
+    status: Mapped[str] = mapped_column(String(32), default=FindingStatus.PENDING.value)
+    resolution_status: Mapped[str] = mapped_column(
+        String(32), default=FindingResolutionStatus.OPEN.value
+    )
+    resolution_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    published_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    github_comment_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    review_run: Mapped[ReviewRun] = relationship(back_populates="findings")
+
+
+class ConflictResolution(Base):
+    __tablename__ = "conflict_resolutions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    review_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("review_runs.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    repository_id: Mapped[str | None] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    workspace_id: Mapped[str | None] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True
+    )
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    pr_number: Mapped[int] = mapped_column(Integer, index=True)
+    base_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    head_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    conflicted_files_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    git_apply_patch: Mapped[str] = mapped_column(Text, default="")
+    resolution_guide_markdown: Mapped[str] = mapped_column(Text, default="")
+    verification_status: Mapped[str] = mapped_column(String(32), default="PENDING")
+    verification_log: Mapped[str] = mapped_column(Text, default="")
+    published_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    published_comment_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pushed_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pushed_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    pushed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class PatrolReport(Base):
+    __tablename__ = "patrol_reports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    repository_id: Mapped[str] = mapped_column(ForeignKey("repositories.id", ondelete="CASCADE"), index=True)
+    patrol_date: Mapped[str] = mapped_column(String(32), index=True)
+    total_open_prs: Mapped[int] = mapped_column(Integer, default=0)
+    conflicted_prs_count: Mapped[int] = mapped_column(Integer, default=0)
+    ci_failing_prs_count: Mapped[int] = mapped_column(Integer, default=0)
+    missing_release_note_count: Mapped[int] = mapped_column(Integer, default=0)
+    summary_markdown: Mapped[str] = mapped_column(Text, default="")
+    items_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class TraceEvent(Base):
+    __tablename__ = "trace_events"
+    __table_args__ = (Index("ix_trace_events_run_id", "review_run_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    review_run_id: Mapped[str] = mapped_column(ForeignKey("review_runs.id", ondelete="CASCADE"), index=True)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    event_type: Mapped[str] = mapped_column(String(48))
+    agent_name: Mapped[str] = mapped_column(String(64), default="chief_reviewer")
+    title: Mapped[str] = mapped_column(String(300), default="")
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

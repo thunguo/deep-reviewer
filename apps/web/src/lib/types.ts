@@ -1,0 +1,478 @@
+export type UserRole = "admin" | "maintainer" | "contributor";
+
+export interface DevAccountItem {
+  github_login: string;
+  name: string;
+  role: UserRole;
+  github_repo_permissions: Record<string, string>;
+}
+
+export interface AuthConfigData {
+  github_oauth_enabled: boolean;
+  enable_dev_auth: boolean;
+  dev_accounts: DevAccountItem[];
+}
+
+export type FindingResolutionStatus =
+  | "OPEN"
+  | "ADDRESSED"
+  | "WONT_FIX"
+  | "FALSE_POSITIVE";
+
+export type PullRequestStage =
+  | "UNREVIEWED"
+  | "REVIEWING"
+  | "REVIEW_FAILED"
+  | "AWAITING_RESOLUTION"
+  | "READY_FOR_REREVIEW"
+  | "READY_TO_MERGE"
+  | "MERGED"
+  | "CLOSED";
+
+export interface UserProfile {
+  id: string;
+  github_id?: number;
+  github_login: string;
+  name?: string | null;
+  email?: string | null;
+  avatar_url?: string | null;
+  role: UserRole;
+  github_connected?: boolean;
+  github_scopes?: string;
+  has_personal_pat?: boolean;
+  personal_pat_scopes?: string;
+  rate_limit_remaining?: number;
+  github_repo_permissions: Record<string, string>;
+  can_manage_platform: boolean;
+  can_review_all_prs: boolean;
+  merge_permission: string;
+}
+
+export interface AdminUserItem {
+  id: string;
+  github_id: number;
+  github_login: string;
+  name?: string | null;
+  email?: string | null;
+  avatar_url?: string | null;
+  role: UserRole;
+  github_connected: boolean;
+  github_repo_permissions: Record<string, string>;
+  created_at: string;
+}
+
+export interface RepositoryItem {
+  id: string;
+  owner: string;
+  name: string;
+  full_name: string;
+  default_branch: string;
+  pack_id: string;
+  patrol_enabled: boolean;
+  patrol_cron: string;
+  auto_publish_reviews: boolean;
+  is_community_shared?: boolean;
+  clone_url?: string | null;
+  created_at: string;
+}
+
+export interface SkillPackItem {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  repo_patterns: string[];
+  languages: string[];
+  default_base_branch: string;
+  sandbox_image: string;
+  primary_toolchain: string;
+  e2e_toolchain?: string | null;
+  skills: { name: string; description: string; triggers: string[] }[];
+  sidecar_profiles: string[];
+  norm_rules_count: number;
+  has_rubric: boolean;
+}
+
+export interface WorkspaceItem {
+  id: string;
+  repository_id: string;
+  repository_full_name?: string;
+  pr_number: number;
+  base_branch: string;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  status: string;
+  driver: string;
+  has_conflict: boolean;
+  conflict_files: string[];
+  suspended_at?: string | null;
+  expires_at?: string | null;
+  remaining_ttl_seconds?: number | null;
+  destroyed_at?: string | null;
+  destroy_reason?: string | null;
+  reactivation_count: number;
+}
+
+export interface ReviewFindingItem {
+  id: string;
+  rule_id: string;
+  severity: "P0" | "P1" | "P2" | "INFO";
+  category: string;
+  title: string;
+  body_markdown: string;
+  file_path?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+  side: "RIGHT" | "LEFT";
+  suggested_code?: string | null;
+  evidence?: string | null;
+  source_agent: string;
+  status: "PENDING" | "PUBLISHED" | "FALSE_POSITIVE" | "DISMISSED";
+  resolution_status: FindingResolutionStatus;
+  resolution_note?: string | null;
+  resolved_by_login?: string | null;
+  resolved_at?: string | null;
+  published_by_login?: string | null;
+  github_comment_id?: number | null;
+  published_at?: string | null;
+}
+
+export interface TraceEventItem {
+  id?: number | null;
+  review_run_id?: string;
+  event_type: string;
+  agent_name?: string;
+  title: string;
+  payload: Record<string, unknown>;
+  created_at?: string;
+}
+
+export interface ConflictItem {
+  id: string;
+  review_run_id?: string | null;
+  workspace_id?: string | null;
+  repository_full_name?: string;
+  pr_number?: number;
+  base_branch?: string;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  conflicted_files: string[];
+  git_apply_patch: string;
+  resolution_guide_markdown: string;
+  verification_status: string;
+  verification_log: string;
+  published_by_login?: string | null;
+  published_comment_id?: number | null;
+  published_at?: string | null;
+  pushed_commit_sha?: string | null;
+  pushed_by_login?: string | null;
+  pushed_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface RubricEvaluationItem {
+  iteration: number;
+  result: string;
+  explanation: string;
+  criteria: { name: string; passed: boolean; gap?: string }[];
+  unverified: boolean;
+}
+
+export interface CICheckItem {
+  name: string;
+  run_id?: number | null;
+  status?: string;
+  conclusion?: string;
+  html_url?: string;
+  title?: string;
+  summary?: string;
+  bucket?: "passed" | "failing" | "pending";
+}
+
+export interface CIAIDiagnosis {
+  status: "RUNNING" | "COMPLETED" | "FAILED";
+  head_sha?: string;
+  failing_fingerprint?: string;
+  markdown?: string;
+  model?: string;
+  updated_at?: string;
+}
+
+export interface CISummary {
+  overall?: string;
+  total?: number;
+  passed_count?: number;
+  pending_count?: number;
+  failing_count?: number;
+  action_required_count?: number;
+  source?: string;
+  passed?: string[];
+  pending?: string[];
+  failing?: {
+    name: string;
+    conclusion?: string;
+    html_url?: string;
+    title?: string;
+    summary?: string;
+  }[];
+  checks?: CICheckItem[];
+  ai_diagnosis?: CIAIDiagnosis | null;
+}
+
+export interface PRTimelineEvent {
+  kind?: "commit" | "review" | "comment";
+  type?: "commit" | "review" | "comment";
+  id?: string;
+  sha?: string;
+  author: string;
+  avatar_url?: string | null;
+  state?: string;
+  title?: string;
+  body?: string;
+  url?: string;
+  created_at?: string;
+}
+
+export interface PRReviewThreadComment {
+  author: string;
+  avatar_url?: string | null;
+  body: string;
+  url?: string;
+  created_at?: string;
+}
+
+export interface PRReviewThread {
+  path: string;
+  line?: number | null;
+  is_resolved: boolean;
+  is_outdated?: boolean;
+  comments: PRReviewThreadComment[];
+}
+
+export interface PRSemanticChangeItem {
+  area: string;
+  summary: string;
+  files: string[];
+}
+
+export interface PRSemanticDigest {
+  status?: "RUNNING" | "COMPLETED" | "FAILED";
+  head_sha?: string;
+  scope_tag?:
+    | "bugfix"
+    | "feature"
+    | "refactor"
+    | "perf"
+    | "benchmark"
+    | "test"
+    | "docs"
+    | "ci"
+    | "chore"
+    | string;
+  intent?: string;
+  changes?: PRSemanticChangeItem[];
+  impact_note?: string;
+  model?: string;
+  updated_at?: string;
+}
+
+export interface PRTimelineData {
+  events?: PRTimelineEvent[];
+  review_threads?: PRReviewThread[];
+  counts?: {
+    commits?: number;
+    reviews?: number;
+    comments?: number;
+    threads?: number;
+    unresolved_threads?: number;
+  };
+}
+
+export interface TokenUsageBucket {
+  calls: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  uncached_input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  cache_hit_rate?: number;
+  estimated_cost_usd: number;
+  estimated_cost_cny?: number;
+}
+
+export interface TokenUsageSummary {
+  total_calls?: number;
+  input_tokens?: number;
+  cached_input_tokens?: number;
+  uncached_input_tokens?: number;
+  output_tokens?: number;
+  reasoning_tokens?: number;
+  total_tokens?: number;
+  cache_hit_rate?: number;
+  estimated_cost_usd?: number;
+  estimated_cost_cny?: number;
+  cost_multiplier?: number;
+  usd_to_cny?: number;
+  by_model?: Record<string, TokenUsageBucket>;
+  by_agent?: Record<string, TokenUsageBucket>;
+}
+
+export interface ReviewRunSummary {
+  id: string;
+  repository_id: string;
+  repository_full_name: string;
+  pack_id: string;
+  workspace_id?: string | null;
+  workspace?: WorkspaceItem | null;
+  triggered_by_login?: string | null;
+  pr_number: number;
+  pr_title: string;
+  pr_author: string;
+  pr_url: string;
+  base_branch: string;
+  base_sha?: string | null;
+  head_sha?: string | null;
+  trigger_source: string;
+  status: string;
+  merge_verdict: string;
+  scorecard: Record<string, number>;
+  token_usage?: TokenUsageSummary;
+  ci_summary: CISummary;
+  published_review_id?: number | null;
+  published_by_login?: string | null;
+  published_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+}
+
+export interface ReviewRunDetail extends ReviewRunSummary {
+  pr_body: string;
+  pr_digest?: PRSemanticDigest | null;
+  summary_markdown: string;
+  raw_diff: string;
+  e2e_summary: Record<string, unknown>;
+  rubric_evaluations: RubricEvaluationItem[];
+  trace_url?: string | null;
+  error_message?: string | null;
+  findings: ReviewFindingItem[];
+  conflicts: ConflictItem[];
+  traces: TraceEventItem[];
+}
+
+export interface PullRequestRunHistoryItem {
+  id: string;
+  head_sha?: string | null;
+  merge_verdict: string;
+  status: string;
+  trigger_source: string;
+  triggered_by_login?: string | null;
+  token_usage?: TokenUsageSummary;
+  created_at: string;
+}
+
+export interface PullRequestItem {
+  id: string;
+  repository_id: string;
+  repository_full_name: string;
+  pack_id: string;
+  pr_number: number;
+  title: string;
+  body: string;
+  author_login: string;
+  author_avatar_url?: string | null;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  html_url: string;
+  base_branch: string;
+  base_sha: string;
+  head_branch: string;
+  head_sha: string;
+  head_repo_full_name?: string;
+  maintainer_can_modify?: boolean;
+  additions: number;
+  deletions: number;
+  changed_files: number;
+  has_conflict: boolean;
+  ci_status: string;
+  ci_summary?: CISummary;
+  timeline?: PRTimelineData;
+  pr_digest?: PRSemanticDigest | null;
+  labels: string[];
+  merged_by_login?: string | null;
+  merged_at?: string | null;
+  updated_at: string;
+  runs_count: number;
+  latest_run_id?: string | null;
+  latest_verdict?: string | null;
+  latest_scorecard: Record<string, number>;
+  latest_token_usage?: TokenUsageSummary;
+  latest_reviewed_at?: string | null;
+  latest_triggered_by?: string | null;
+  latest_trigger_source?: string | null;
+  latest_published_by_login?: string | null;
+  has_unpublished_review_draft?: boolean;
+  workspace?: WorkspaceItem | null;
+  review_stage: PullRequestStage;
+  total_findings_count: number;
+  open_findings_count: number;
+  open_blocking_count: number;
+  addressed_findings_count: number;
+  wont_fix_findings_count: number;
+  false_positive_findings_count: number;
+  has_new_commits_since_review: boolean;
+  can_start_review: boolean;
+  can_re_review: boolean;
+  re_review_gate_reason: string;
+  user_github_repo_permission: string;
+  user_has_github_merge_permission: boolean;
+  can_push_conflict_resolution?: boolean;
+  can_merge: boolean;
+  merge_gate_reason: string;
+  conflicts?: ConflictItem[];
+  raw_diff_preview?: string;
+  run_history?: PullRequestRunHistoryItem[];
+}
+
+export interface PullRequestDetailResponse {
+  pr: PullRequestItem;
+  active_review: ReviewRunDetail | null;
+}
+
+export interface PatrolReportItem {
+  id: string;
+  repository_id: string;
+  repository_full_name: string;
+  patrol_date: string;
+  total_open_prs: number;
+  conflicted_prs_count: number;
+  ci_failing_prs_count: number;
+  missing_release_note_count: number;
+  summary_markdown: string;
+  items: {
+    pr_number: number;
+    title: string;
+    author: string;
+    has_conflict: boolean;
+    ci_status: string;
+    failing_checks: string[];
+    missing_release_note: boolean;
+    wip_blocked: boolean;
+    risk_flags: string[];
+  }[];
+}
+
+export interface TenantSettingsData {
+  sub2api_base_url: string;
+  has_custom_sub2api_key: boolean;
+  has_platform_sub2api_key: boolean;
+  model_overrides: Record<string, string>;
+  default_patrol_cron: string;
+  auto_publish_patrol_comments: boolean;
+  langfuse_enabled: boolean;
+  langsmith_enabled: boolean;
+  sandbox_driver: string;
+  workspace_suspend_ttl_hours: number;
+  zero_trust_no_merge: boolean;
+}

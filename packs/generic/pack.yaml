@@ -1,0 +1,30 @@
+id: generic
+name: Generic Multi-Language Reviewer Pack
+version: 1.0.0
+description: Universal fallback Domain Skill Pack for any GitHub repository (Go, Python, TypeScript, Rust, Java). Auto-discovers repo conventions, CI workflows, linters, and test suites.
+repo_patterns:
+  - "*/*"
+languages:
+  - go
+  - python
+  - typescript
+  - rust
+  - java
+default_base_branch: main
+sandbox:
+  image_tag: deepreviewer/sandbox-generic:latest
+  primary_toolchain: auto
+  default_timeout_seconds: 300
+skills_dir: skills
+rubric_file: rubric.md
+sidecar_profiles_dir: env_profiles
+protected_branches:
+  - main
+  - master
+  - release/*
+norm_rules:
+  - id: GEN-NORM-001
+    name: Repository Contribution & CI Parity
+    description: Discover CONTRIBUTING.md, .github/workflows/*, and linter configs before reviewing.
+    severity: P1
+    rule_type: custom

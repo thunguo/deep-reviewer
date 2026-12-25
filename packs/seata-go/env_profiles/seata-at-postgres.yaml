@@ -1,0 +1,28 @@
+name: seata-at-postgres
+description: Apache Seata Server (TC) + PostgreSQL 16 topology for PostgreSQL AT mode and RETURNING/undo_log E2E tests.
+services:
+  - name: seata-server
+    image: seataio/seata-server:1.6.1
+    env:
+      SEATA_IP: "127.0.0.1"
+      SEATA_PORT: "8091"
+      STORE_MODE: file
+    ports: [8091, 7091]
+    healthcheck_cmd: ["sh", "-c", "curl -sf http://127.0.0.1:7091/ || exit 1"]
+    startup_timeout_seconds: 90
+  - name: postgres
+    image: postgres:16-alpine
+    env:
+      POSTGRES_USER: seata
+      POSTGRES_PASSWORD: seata_password
+      POSTGRES_DB: seata_client
+    command:
+      - "-c"
+      - "max_prepared_transactions=64"
+    ports: [5432]
+    healthcheck_cmd: ["pg_isready", "-h", "127.0.0.1", "-U", "seata"]
+    startup_timeout_seconds: 60
+chaos_actions:
+  - pause_tc
+  - unpause_tc
+  - restart_tc

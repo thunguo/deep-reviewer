@@ -1,0 +1,2568 @@
+"""Repository-synced Pull Request directory, Finding Resolution Loop, Stateful Re-Review Gate, and Per-User GitHub Merge."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import UTC, datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from reviewer_core.agent import (
+    ModelRouterFactory,
+    diagnose_pr_ci_and_persist,
+    generate_pr_digest_and_persist,
+    generate_semantic_conflict_draft,
+    is_ci_diagnosis_fresh,
+    is_pr_digest_fresh,
+    preserve_fresh_diagnosis,
+    push_conflict_draft_to_pr_branch,
+    run_proactive_auto_review_batch,
+)
+from reviewer_core.github_gateway import (
+    GitHubGateway,
+    approve_pr_workflow_runs,
+    execute_human_github_merge,
+    fetch_public_or_authed_open_pulls,
+    fetch_pull_request_full_context,
+    parse_unified_diff,
+)
+from reviewer_core.persistence import (
+    ConflictResolution,
+    FindingResolutionStatus,
+    FindingStatus,
+    MergeVerdict,
+    PullRequestRecord,
+    Repository,
+    ReviewFinding,
+    ReviewRun,
+    ReviewStatus,
+    TenantSetting,
+    TraceEvent,
+    User,
+    Workspace,
+    WorkspaceStatus,
+)
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from deepreviewer_api.deps import (
+    AppContainer,
+    can_access_pr_for_user,
+    can_view_repository,
+    get_container,
+    get_current_user,
+    get_db_session,
+    get_optional_github_gateway,
+    get_user_own_decrypted_github_token,
+    is_admin_user,
+    is_maintainer_or_admin_user,
+    resolve_user_own_github_repo_permission,
+)
+from deepreviewer_api.publish_arbiter import PUBLISH_ARBITER
+from deepreviewer_api.routes.reviews import _serialize_finding, _serialize_workspace
+from deepreviewer_api.schemas.api import (
+    AskPullRequestQuestionPayload,
+    MergePullRequestPayload,
+    ResolveFindingRequest,
+    SyncPullRequestsPayload,
+)
+
+router = APIRouter(prefix="/api/prs", tags=["pull-requests"])
+logger = logging.getLogger(__name__)
+_BACKGROUND_REVIEW_TASKS: set[asyncio.Task[Any]] = set()
+_ACTIVE_CI_DIAGNOSIS_PR_IDS: set[str] = set()
+_ACTIVE_PR_DIGEST_PR_IDS: set[str] = set()
+_AUTO_REVIEW_SCAN_LOCK = asyncio.Lock()
+
+GITHUB_WRITE_PERMISSIONS = {"admin", "maintain", "write"}
+
+
+def _schedule_proactive_pr_digest(
+    container: AppContainer,
+    pr_id: str,
+    run_id: str | None = None,
+    *,
+    force: bool = False,
+) -> bool:
+    """Launch background internal-only PR semantic digest generation (deduplicated per PR)."""
+    if pr_id in _ACTIVE_PR_DIGEST_PR_IDS and not force:
+        return False
+    _ACTIVE_PR_DIGEST_PR_IDS.add(pr_id)
+
+    async def _runner() -> None:
+        try:
+            await generate_pr_digest_and_persist(
+                db=container.db,
+                settings=container.settings,
+                cipher=container.cipher,
+                pr_id=pr_id,
+                run_id=run_id,
+                force=force,
+            )
+        except Exception as exc:
+            logger.warning("Proactive PR semantic digest failed for %s: %s", pr_id, exc)
+        finally:
+            _ACTIVE_PR_DIGEST_PR_IDS.discard(pr_id)
+
+    task = asyncio.create_task(_runner())
+    _BACKGROUND_REVIEW_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_REVIEW_TASKS.discard)
+    return True
+
+
+def _schedule_proactive_ci_diagnosis(
+    container: AppContainer,
+    pr_id: str,
+    access_token: str | None,
+    *,
+    force: bool = False,
+) -> bool:
+    """Launch background persisted CI failure diagnosis for `pr_id` (deduplicated per PR)."""
+    if pr_id in _ACTIVE_CI_DIAGNOSIS_PR_IDS and not force:
+        return False
+    _ACTIVE_CI_DIAGNOSIS_PR_IDS.add(pr_id)
+
+    async def _runner() -> None:
+        try:
+            await diagnose_pr_ci_and_persist(
+                db=container.db,
+                settings=container.settings,
+                cipher=container.cipher,
+                pack_registry=container.pack_registry,
+                pr_id=pr_id,
+                access_token=access_token,
+                force=force,
+            )
+        except Exception as exc:
+            logger.warning("Proactive CI diagnosis background task failed for %s: %s", pr_id, exc)
+        finally:
+            _ACTIVE_CI_DIAGNOSIS_PR_IDS.discard(pr_id)
+
+    task = asyncio.create_task(_runner())
+    _BACKGROUND_REVIEW_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_REVIEW_TASKS.discard)
+    return True
+
+
+def _schedule_staggered_repo_enrichment(
+    container: AppContainer,
+    repo_id: str,
+    access_token: str | None,
+) -> None:
+    """Staggered background pre-enrichment of open PRs (CI workflow runs, timeline, diff, and proactive CI diagnosis)."""
+    if not access_token or access_token.startswith("gho_demo_"):
+        return
+
+    async def _worker() -> None:
+        try:
+            async with container.db.session() as sess:
+                repo = await sess.get(Repository, repo_id)
+                if repo is None:
+                    return
+                prs = list(
+                    (
+                        await sess.execute(
+                            select(PullRequestRecord)
+                            .where(
+                                PullRequestRecord.repository_id == repo.id,
+                                PullRequestRecord.state == "open",
+                            )
+                            .order_by(PullRequestRecord.pr_number.desc())
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                targets = [
+                    (p.id, p.pr_number, p.head_sha, p.ci_summary_json or {}, p.timeline_json or {}, bool(p.raw_diff_cache))
+                    for p in prs
+                ]
+                owner, name = repo.owner, repo.name
+
+            for idx, (pid, pr_num, head_sha, old_ci, old_tl, has_diff) in enumerate(targets):
+                needs_context = (
+                    not has_diff
+                    or not old_tl
+                    or int(old_ci.get("total") or 0) == 0
+                )
+                if needs_context:
+                    if idx > 0:
+                        await asyncio.sleep(1.5)
+                    try:
+                        snap, ci_sum, tl_data, fetched_diff = await fetch_pull_request_full_context(
+                            owner,
+                            name,
+                            pr_num,
+                            access_token=access_token,
+                            include_diff=not has_diff,
+                            request_timeout=12.0,
+                        )
+                        merged_ci = preserve_fresh_diagnosis(
+                            ci_sum, old_ci, head_sha=snap.head_sha or head_sha
+                        )
+                        async with container.db.session() as up_sess:
+                            pr_row = await up_sess.get(PullRequestRecord, pid)
+                            if pr_row is not None:
+                                pr_row.ci_status = str(merged_ci.get("overall") or pr_row.ci_status)
+                                pr_row.ci_summary_json = merged_ci
+                                pr_row.timeline_json = tl_data
+                                if fetched_diff and not pr_row.raw_diff_cache:
+                                    pr_row.raw_diff_cache = fetched_diff
+                                await up_sess.flush()
+                        old_ci = merged_ci
+                        head_sha = snap.head_sha or head_sha
+                    except Exception as exc:
+                        logger.debug("Staggered pre-enrichment skipped for %s/%s#%d: %s", owner, name, pr_num, exc)
+
+                if int(old_ci.get("failing_count") or 0) > 0 and not is_ci_diagnosis_fresh(
+                    old_ci, head_sha=head_sha
+                ):
+                    await diagnose_pr_ci_and_persist(
+                        db=container.db,
+                        settings=container.settings,
+                        cipher=container.cipher,
+                        pack_registry=container.pack_registry,
+                        pr_id=pid,
+                        access_token=access_token,
+                    )
+                    await asyncio.sleep(1.0)
+        except Exception as exc:
+            logger.debug("Staggered repo enrichment ended with error: %s", exc)
+
+    task = asyncio.create_task(_worker())
+    _BACKGROUND_REVIEW_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_REVIEW_TASKS.discard)
+
+
+def _clean_fixed_diff_for_1299() -> str:
+    return """diff --git a/pkg/datasource/sql/at_resource_manager.go b/pkg/datasource/sql/at_resource_manager.go
+index 1111111..5555555 100644
+--- a/pkg/datasource/sql/at_resource_manager.go
++++ b/pkg/datasource/sql/at_resource_manager.go
+@@ -15,5 +15,6 @@ package sql
+ import (
+ \t"context"
++\t"errors"
+ \t"fmt"
+ \t"sync"
+ )
+@@ -158,7 +159,7 @@ func (a *ATSourceManager) BranchRollback(ctx context.Context, branchResource rm.
+ \terr = undoLogMgr.Undo(ctx, branchResource)
+ \tif err != nil {
+ \t\tlog.Errorf("[stacktrace]Branch rollback failed. xid:[%s], branchID:[%d], err:[%v]", branchResource.Xid, branchResource.BranchId, err)
+-\t\ttransErr, ok := err.(*serr.SeataError)
+-\t\tif !ok {
++\t\tvar transErr *serr.SeataError
++\t\tif !errors.As(err, &transErr) {
+ \t\t\treturn branch.BranchStatusPhasetwoRollbackFailedRetryable, err
+ \t\t}
+"""
+
+
+def _compute_pr_gates(
+    *,
+    pr: PullRequestRecord,
+    latest_run: ReviewRun | None,
+    findings: list[ReviewFinding],
+    user: User,
+    user_github_perm: str,
+) -> dict[str, Any]:
+    total_count = len(findings)
+    open_count = sum(
+        1
+        for f in findings
+        if (f.resolution_status or FindingResolutionStatus.OPEN.value)
+        == FindingResolutionStatus.OPEN.value
+    )
+    open_blocking_count = sum(
+        1
+        for f in findings
+        if (f.resolution_status or FindingResolutionStatus.OPEN.value)
+        == FindingResolutionStatus.OPEN.value
+        and f.severity in {"P0", "P1"}
+    )
+    addressed_count = sum(
+        1 for f in findings if f.resolution_status == FindingResolutionStatus.ADDRESSED.value
+    )
+    wont_fix_count = sum(
+        1 for f in findings if f.resolution_status == FindingResolutionStatus.WONT_FIX.value
+    )
+    fp_count = sum(
+        1
+        for f in findings
+        if f.resolution_status == FindingResolutionStatus.FALSE_POSITIVE.value
+        or f.status == FindingStatus.FALSE_POSITIVE.value
+    )
+
+    has_new_commits = bool(
+        latest_run
+        and pr.head_sha
+        and latest_run.head_sha
+        and pr.head_sha != latest_run.head_sha
+    )
+    has_new_timeline_feedback = False
+    if latest_run and latest_run.completed_at and isinstance(pr.timeline_json, dict):
+        completed_ts = (
+            latest_run.completed_at
+            if latest_run.completed_at.tzinfo
+            else latest_run.completed_at.replace(tzinfo=UTC)
+        )
+        for ev in pr.timeline_json.get("events") or []:
+            ev_kind = ev.get("kind") or ev.get("type")
+            if ev_kind not in {"review", "comment", "commit"}:
+                continue
+            raw_ts = ev.get("created_at")
+            if not isinstance(raw_ts, str) or not raw_ts:
+                continue
+            try:
+                ev_dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                if ev_dt > completed_ts:
+                    has_new_timeline_feedback = True
+                    break
+            except ValueError:
+                continue
+
+    is_open_pr = pr.state == "open"
+    can_start_review = is_open_pr and not pr.draft and latest_run is None
+    ci_summary_obj = pr.ci_summary_json if isinstance(pr.ci_summary_json, dict) else {}
+    ci_failing = (
+        pr.ci_status in {"failing", "failure", "error"}
+        or int(ci_summary_obj.get("failing_count") or 0) > 0
+    )
+    ci_action_required = (
+        pr.ci_status == "action_required"
+        or int(ci_summary_obj.get("action_required_count") or 0) > 0
+    )
+
+    # Re-review gate: unlocked ONLY on failed run, new commits pushed, OR all findings handled/feedbacked
+    can_re_review = False
+    re_review_reason = ""
+    if not is_open_pr:
+        re_review_reason = f"PR 当前状态为 {pr.state}，无需重新审查。"
+    elif pr.draft:
+        can_re_review = False
+        re_review_reason = "当前 PR 处于草稿 (Draft) 状态，需作者转为 Ready for review 后方可发起审查。"
+    elif latest_run is None:
+        re_review_reason = "该 PR 尚未执行首次审查，请点击「开始 AI 深度审查」。"
+    elif latest_run.status in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
+        can_re_review = False
+        re_review_reason = "当前 PR 正在执行 AI 深度审查，请等待本轮完成。"
+    elif latest_run.status == ReviewStatus.FAILED.value:
+        can_re_review = True
+        re_review_reason = "上一轮审查执行失败，可立即重新发起审查。"
+    elif has_new_commits:
+        can_re_review = True
+        re_review_reason = f"检测到新提交 ({pr.head_sha[:7]})，可唤醒沙箱执行增量复审。"
+    elif open_count > 0:
+        can_re_review = False
+        re_review_reason = (
+            f"上次审查仍有 {open_count}/{total_count} 条意见未处理或未给反馈，且分支无新提交，暂不可重新审查。"
+        )
+    elif total_count > 0 and open_count == 0:
+        can_re_review = True
+        re_review_reason = "全部历史审查意见已完成修复标记或豁免反馈，可执行重新审查确认。"
+    elif pr.has_conflict or ci_failing:
+        can_re_review = True
+        re_review_reason = "冲突或 CI 状态更新后可执行重新审查。"
+    elif has_new_timeline_feedback:
+        can_re_review = False
+        re_review_reason = "上次审查无待处理意见且分支无新提交，无需重复消耗算力审查。"
+    else:
+        can_re_review = False
+        re_review_reason = "上次审查已全部通过且分支无新提交，无需重复消耗算力审查。"
+
+    # Human Merge Gate: strictly checks current_user's OWN GitHub repo permission + completed passing review + clean CI/conflict state
+    has_gh_merge_perm = user_github_perm in GITHUB_WRITE_PERMISSIONS
+    verdict_allows_merge = bool(
+        latest_run
+        and latest_run.merge_verdict
+        in {MergeVerdict.READY_TO_MERGE.value, MergeVerdict.READY_WITH_MINOR_NITS.value}
+    )
+    can_merge = False
+    merge_reason = ""
+    if pr.state == "merged":
+        merge_reason = f"已由 @{pr.merged_by_login or 'maintainer'} 合并。"
+    elif not is_open_pr:
+        merge_reason = "该 PR 已关闭。"
+    elif pr.draft:
+        merge_reason = "当前 PR 处于草稿 (Draft) 状态，需作者转为 Ready for review 后方可合并。"
+    elif not has_gh_merge_perm:
+        merge_reason = (
+            f"当前登录的 GitHub 账号 @{user.github_login} 对该仓库权限为 {user_github_perm}，"
+            "无 GitHub 仓库合并权限（合并操作必须使用拥有仓库写权限的本人账号）。"
+        )
+    elif latest_run is None:
+        merge_reason = "合并前需先完成至少一次 AI 深度审查。"
+    elif latest_run.status in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
+        merge_reason = "AI 深度审查正在执行中，完成后方可评估合并。"
+    elif latest_run.status != ReviewStatus.COMPLETED.value:
+        merge_reason = "上一轮 AI 审查未成功完成（已失败或中断），请先重新发起审查。"
+    elif pr.has_conflict:
+        merge_reason = "当前分支与目标主干存在合并冲突，请先消解冲突。"
+    elif ci_failing:
+        merge_reason = "当前 PR 存在失败的 CI 检查，请先修复 CI 红灯后再合并。"
+    elif ci_action_required:
+        merge_reason = "首次贡献者 CI 工作流尚未审批运行，请先批准并等待 CI 通过后再合并。"
+    elif has_new_commits:
+        merge_reason = f"分支有未审查的新提交 ({pr.head_sha[:7]})，请先执行重新审查。"
+    elif open_blocking_count > 0:
+        merge_reason = f"仍有 {open_blocking_count} 条 P0/P1 阻断项尚未修复复审或确认豁免。"
+    elif not verdict_allows_merge:
+        merge_reason = "当前轮次审查结论尚未达到可合并标准，请处理意见后重新审查确认。"
+    else:
+        can_merge = True
+        merge_reason = f"审查门禁已通过，将以你的 GitHub 账号 @{user.github_login} 执行合并。"
+
+    # High-level lifecycle stage label
+    if pr.state == "merged":
+        review_stage = "MERGED"
+    elif pr.state == "closed":
+        review_stage = "CLOSED"
+    elif latest_run is None:
+        review_stage = "UNREVIEWED"
+    elif latest_run.status in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
+        review_stage = "REVIEWING"
+    elif latest_run.status == ReviewStatus.FAILED.value:
+        review_stage = "REVIEW_FAILED"
+    elif has_new_commits or (
+        total_count > 0
+        and open_count == 0
+        and not verdict_allows_merge
+    ):
+        review_stage = "READY_FOR_REREVIEW"
+    elif (
+        verdict_allows_merge
+        and open_blocking_count == 0
+        and not pr.has_conflict
+        and not ci_failing
+        and not ci_action_required
+        and not pr.draft
+    ):
+        review_stage = "READY_TO_MERGE"
+    else:
+        review_stage = "AWAITING_RESOLUTION"
+
+    can_push_conflict_resolution = bool(
+        is_open_pr
+        and pr.has_conflict
+        and bool(pr.head_repo_full_name and pr.head_branch)
+        and (
+            (has_gh_merge_perm and pr.maintainer_can_modify)
+            or pr.author_login.strip().lower() == user.github_login.strip().lower()
+        )
+    )
+
+    return {
+        "review_stage": review_stage,
+        "total_findings_count": total_count,
+        "open_findings_count": open_count,
+        "open_blocking_count": open_blocking_count,
+        "addressed_findings_count": addressed_count,
+        "wont_fix_findings_count": wont_fix_count,
+        "false_positive_findings_count": fp_count,
+        "has_new_commits_since_review": has_new_commits,
+        "can_start_review": can_start_review,
+        "can_re_review": can_re_review,
+        "re_review_gate_reason": re_review_reason,
+        "user_github_repo_permission": user_github_perm,
+        "user_has_github_merge_permission": has_gh_merge_perm,
+        "can_push_conflict_resolution": can_push_conflict_resolution,
+        "can_merge": can_merge,
+        "merge_gate_reason": merge_reason,
+    }
+
+
+def _serialize_conflict_item(
+    c: ConflictResolution, *, repo_full_name: str, base_branch: str
+) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "review_run_id": c.review_run_id,
+        "workspace_id": c.workspace_id,
+        "repository_full_name": repo_full_name,
+        "pr_number": c.pr_number,
+        "base_branch": base_branch,
+        "base_sha": c.base_sha,
+        "head_sha": c.head_sha,
+        "conflicted_files": c.conflicted_files_json or [],
+        "git_apply_patch": c.git_apply_patch,
+        "resolution_guide_markdown": c.resolution_guide_markdown,
+        "verification_status": c.verification_status,
+        "verification_log": c.verification_log,
+        "published_by_login": c.published_by_login,
+        "published_comment_id": c.published_comment_id,
+        "published_at": c.published_at.isoformat() if c.published_at else None,
+        "pushed_commit_sha": c.pushed_commit_sha,
+        "pushed_by_login": c.pushed_by_login,
+        "pushed_at": c.pushed_at.isoformat() if c.pushed_at else None,
+        "created_at": c.created_at.isoformat(),
+    }
+
+
+def _serialize_pr_item(
+    *,
+    pr: PullRequestRecord,
+    repo: Repository,
+    runs: list[ReviewRun],
+    latest_findings: list[ReviewFinding],
+    ws: Workspace | None,
+    user: User,
+    user_github_perm: str,
+) -> dict[str, Any]:
+    latest_run = runs[0] if runs else None
+    gates = _compute_pr_gates(
+        pr=pr,
+        latest_run=latest_run,
+        findings=latest_findings,
+        user=user,
+        user_github_perm=user_github_perm,
+    )
+    latest_published_by = (
+        latest_run.published_by_login
+        if latest_run and latest_run.published_by_login
+        else next(
+            (f.published_by_login for f in latest_findings if f.published_by_login),
+            None,
+        )
+    )
+    has_unpublished_review_draft = bool(
+        latest_run
+        and latest_run.status == ReviewStatus.COMPLETED.value
+        and latest_run.published_at is None
+        and not any(f.status == FindingStatus.PUBLISHED.value for f in latest_findings)
+    )
+    effective_digest = (
+        (latest_run.pr_digest_json if latest_run and latest_run.pr_digest_json else None)
+        or (pr.pr_digest_json if pr.pr_digest_json else None)
+        or {}
+    )
+    return {
+        "id": pr.id,
+        "repository_id": repo.id,
+        "repository_full_name": repo.full_name,
+        "pack_id": repo.pack_id,
+        "pr_number": pr.pr_number,
+        "title": pr.title,
+        "body": pr.body,
+        "author_login": pr.author_login,
+        "author_avatar_url": pr.author_avatar_url,
+        "state": pr.state,
+        "draft": pr.draft,
+        "html_url": pr.html_url,
+        "base_branch": pr.base_branch,
+        "base_sha": pr.base_sha,
+        "head_branch": pr.head_branch,
+        "head_sha": pr.head_sha,
+        "head_repo_full_name": pr.head_repo_full_name,
+        "maintainer_can_modify": pr.maintainer_can_modify,
+        "additions": pr.additions,
+        "deletions": pr.deletions,
+        "changed_files": pr.changed_files,
+        "has_conflict": pr.has_conflict,
+        "ci_status": pr.ci_status,
+        "ci_summary": pr.ci_summary_json or {},
+        "timeline": pr.timeline_json or {},
+        "pr_digest": effective_digest,
+        "labels": pr.labels_json or [],
+        "merged_by_login": pr.merged_by_login,
+        "merged_at": pr.merged_at.isoformat() if pr.merged_at else None,
+        "updated_at": pr.updated_at.isoformat(),
+        "runs_count": len(runs),
+        "latest_run_id": latest_run.id if latest_run else None,
+        "latest_verdict": latest_run.merge_verdict if latest_run else None,
+        "latest_scorecard": (latest_run.scorecard_json or {}) if latest_run else {},
+        "latest_token_usage": (latest_run.token_usage_json or {}) if latest_run else {},
+        "latest_reviewed_at": (
+            latest_run.completed_at.isoformat()
+            if latest_run and latest_run.completed_at
+            else None
+        ),
+        "latest_triggered_by": latest_run.triggered_by_login if latest_run else None,
+        "latest_trigger_source": latest_run.trigger_source if latest_run else None,
+        "latest_published_by_login": latest_published_by,
+        "has_unpublished_review_draft": has_unpublished_review_draft,
+        "workspace": _serialize_workspace(ws),
+        **gates,
+    }
+
+
+async def _load_accessible_repos(user: User, session: AsyncSession) -> list[Repository]:
+    stmt = select(Repository).where(
+        or_(Repository.is_community_shared.is_(True), Repository.tenant_id == user.id)
+    ).order_by(Repository.created_at.asc())
+    return list((await session.execute(stmt)).scalars().all())
+
+
+@router.get("")
+async def list_pull_requests(
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    repository_id: str | None = Query(default=None),
+    page: int | None = Query(default=None, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    repos = await _load_accessible_repos(user, session)
+    repo_map = {r.id: r for r in repos if (not repository_id or r.id == repository_id)}
+    if not repo_map:
+        return {"prs": [], "viewer_role": user.role, "viewer_login": user.github_login}
+
+    perm_by_repo: dict[str, str] = {}
+    for r in repo_map.values():
+        perm_by_repo[r.id] = await resolve_user_own_github_repo_permission(
+            user, r, container, session
+        )
+
+    stmt = (
+        select(PullRequestRecord)
+        .where(PullRequestRecord.repository_id.in_(list(repo_map.keys())))
+        .order_by(PullRequestRecord.pr_number.desc())
+    )
+    all_prs = list((await session.execute(stmt)).scalars().all())
+
+    items: list[dict[str, Any]] = []
+    for pr in all_prs:
+        repo = repo_map[pr.repository_id]
+        if not can_access_pr_for_user(user, repo, pr.author_login):
+            continue
+
+        runs = list(
+            (
+                await session.execute(
+                    select(ReviewRun)
+                    .where(
+                        ReviewRun.repository_id == repo.id,
+                        ReviewRun.pr_number == pr.pr_number,
+                    )
+                    .order_by(ReviewRun.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        latest_run = runs[0] if runs else None
+        latest_findings: list[ReviewFinding] = []
+        ws: Workspace | None = None
+        if latest_run is not None:
+            latest_findings = list(
+                (
+                    await session.execute(
+                        select(ReviewFinding).where(ReviewFinding.review_run_id == latest_run.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if latest_run.workspace_id:
+                ws = await session.get(Workspace, latest_run.workspace_id)
+
+        items.append(
+            _serialize_pr_item(
+                pr=pr,
+                repo=repo,
+                runs=runs,
+                latest_findings=latest_findings,
+                ws=ws,
+                user=user,
+                user_github_perm=perm_by_repo[repo.id],
+            )
+        )
+
+    total = len(items)
+    if page is not None:
+        start = (page - 1) * page_size
+        paged_items = items[start : start + page_size]
+        total_pages = max(1, (total + page_size - 1) // page_size)
+    else:
+        paged_items = items
+        total_pages = 1
+
+    return {
+        "prs": paged_items,
+        "total": total,
+        "page": page or 1,
+        "page_size": page_size if page is not None else total,
+        "total_pages": total_pages,
+        "viewer_role": user.role,
+        "viewer_login": user.github_login,
+    }
+
+
+@router.post("/sync")
+async def sync_repository_pull_requests(
+    req: SyncPullRequestsPayload,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Pull all live open PRs from GitHub (full pagination) into the PR directory quickly without N+1 throttling."""
+    repos = await _load_accessible_repos(user, session)
+    targets = [r for r in repos if (not req.repository_id or r.id == req.repository_id)]
+    if not targets:
+        raise HTTPException(status_code=404, detail="No accessible repositories to sync")
+
+    user_token = await get_user_own_decrypted_github_token(user, container, session)
+    synced_count = 0
+    source = "cached"
+
+    for repo in targets:
+        try:
+            snapshots = await fetch_public_or_authed_open_pulls(
+                repo.owner,
+                repo.name,
+                access_token=user_token,
+                per_page=100,
+                max_pages=10,
+                request_timeout=12.0,
+            )
+            source = "github_live"
+        except Exception as exc:
+            logger.warning("GitHub open PR sync failed for %s: %s", repo.full_name, exc)
+            snapshots = []
+
+        existing_repo_pr_count = int(
+            (
+                await session.execute(
+                    select(func.count(PullRequestRecord.id)).where(
+                        PullRequestRecord.repository_id == repo.id
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        repo_has_baseline = existing_repo_pr_count > 0
+
+        for snap in snapshots:
+            existing = (
+                await session.execute(
+                    select(PullRequestRecord).where(
+                        PullRequestRecord.repository_id == repo.id,
+                        PullRequestRecord.pr_number == snap.number,
+                    )
+                )
+            ).scalar_one_or_none()
+            is_open_ready = (not snap.merged) and snap.state == "open" and (not snap.draft)
+
+            if existing is None:
+                rec = PullRequestRecord(
+                    repository_id=repo.id,
+                    pr_number=snap.number,
+                    title=snap.title,
+                    body=snap.body,
+                    author_login=snap.author,
+                    author_avatar_url=snap.author_avatar_url
+                    or f"https://avatars.githubusercontent.com/{snap.author}",
+                    state="merged" if snap.merged else snap.state,
+                    draft=snap.draft,
+                    html_url=snap.html_url,
+                    base_branch=snap.base_branch,
+                    base_sha=snap.base_sha,
+                    head_branch=snap.head_branch,
+                    head_sha=snap.head_sha,
+                    head_repo_full_name=snap.head_repo_full_name,
+                    maintainer_can_modify=snap.maintainer_can_modify,
+                    additions=snap.additions,
+                    deletions=snap.deletions,
+                    changed_files=snap.changed_files,
+                    has_conflict=(
+                        snap.mergeable is False or snap.mergeable_state == "dirty"
+                    ),
+                    ci_status=snap.ci_status_hint or "pending",
+                    ci_summary_json=snap.ci_summary_hint or {},
+                    labels_json=snap.labels,
+                    auto_review_eligible_reason=(
+                        "auto_new_pr" if (repo_has_baseline and is_open_ready) else None
+                    ),
+                    github_updated_at=snap.updated_at,
+                )
+                session.add(rec)
+                synced_count += 1
+            else:
+                was_draft = bool(existing.draft)
+                head_changed = bool(
+                    snap.head_sha and existing.head_sha and existing.head_sha != snap.head_sha
+                )
+                existing.title = snap.title or existing.title
+                existing.body = snap.body or existing.body
+                existing.state = "merged" if snap.merged else snap.state
+                if head_changed:
+                    existing.head_sha = snap.head_sha
+                    # Invalidate cached diff/CI/timeline so opening the PR fetches fresh context on demand
+                    existing.raw_diff_cache = ""
+                    existing.ci_summary_json = {}
+                    existing.timeline_json = {}
+                elif snap.head_sha and not existing.head_sha:
+                    existing.head_sha = snap.head_sha
+                if not is_open_ready:
+                    existing.auto_review_eligible_reason = None
+                elif head_changed:
+                    existing.auto_review_eligible_reason = "auto_new_commit"
+                elif was_draft and not snap.draft:
+                    existing.auto_review_eligible_reason = "auto_ready_for_review"
+                if snap.base_sha:
+                    existing.base_sha = snap.base_sha
+                if snap.head_repo_full_name:
+                    existing.head_repo_full_name = snap.head_repo_full_name
+                existing.maintainer_can_modify = snap.maintainer_can_modify
+                if snap.additions or snap.deletions or snap.changed_files:
+                    existing.additions = snap.additions
+                    existing.deletions = snap.deletions
+                    existing.changed_files = snap.changed_files
+                if snap.mergeable is not None:
+                    existing.has_conflict = (
+                        snap.mergeable is False or snap.mergeable_state == "dirty"
+                    )
+                if snap.ci_status_hint:
+                    existing.ci_status = snap.ci_status_hint
+                if snap.ci_summary_hint:
+                    existing.ci_summary_json = preserve_fresh_diagnosis(
+                        snap.ci_summary_hint,
+                        existing.ci_summary_json,
+                        head_sha=snap.head_sha or existing.head_sha,
+                    )
+                existing.draft = snap.draft
+                existing.labels_json = snap.labels or existing.labels_json
+                existing.github_updated_at = snap.updated_at
+                synced_count += 1
+
+    await session.flush()
+    if source == "github_live" and user_token and not user_token.startswith("gho_demo_"):
+        for repo in targets:
+            _schedule_staggered_repo_enrichment(container, repo.id, user_token)
+    return {"ok": True, "source": source, "synced_count": synced_count}
+
+
+@router.post("/auto-review-scan")
+async def trigger_proactive_auto_review_scan(
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    repository_id: str | None = Query(default=None),
+    max_prs: int = Query(default=2, ge=1, le=6),
+) -> dict[str, Any]:
+    """Manually kick off a staggered background draft-only auto-review scan for unreviewed/updated open PRs."""
+    if not is_maintainer_or_admin_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="仅社区维护者或管理员可手动触发全仓自动预审扫描。",
+        )
+    if _AUTO_REVIEW_SCAN_LOCK.locked():
+        return {"ok": True, "queued": False, "message": "已有自动预审任务正在后台执行中。"}
+
+    async def _runner() -> None:
+        async with _AUTO_REVIEW_SCAN_LOCK:
+            try:
+                await run_proactive_auto_review_batch(
+                    db=container.db,
+                    settings=container.settings,
+                    cipher=container.cipher,
+                    orchestrator=container.orchestrator,
+                    max_prs=max_prs,
+                    repository_id=repository_id,
+                )
+            except Exception as exc:
+                logger.warning("On-demand auto-review scan failed: %s", exc)
+
+    task = asyncio.create_task(_runner())
+    _BACKGROUND_REVIEW_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_REVIEW_TASKS.discard)
+    return {
+        "ok": True,
+        "queued": True,
+        "message": f"已在后台启动自动预审（单批最多 {max_prs} 个 PR，仅生成待确认草稿，绝不自动提交至 GitHub）。",
+    }
+
+
+@router.get("/{pr_id}")
+async def get_pull_request_detail(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    run_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="社区贡献者 (contributor) 仅可查看并自检本人提交的 Pull Request。",
+        )
+
+    # On-demand enrichment: immediately load real diff, +/- stats, full CI CheckRuns/WorkflowRuns & Activity Timeline when opening a PR
+    user_token = await get_user_own_decrypted_github_token(user, container, session)
+    is_demo_token = bool(user_token and user_token.startswith("gho_demo_"))
+    ci_cached_total = int((pr.ci_summary_json or {}).get("total") or 0)
+    if (
+        (
+            not pr.raw_diff_cache
+            or pr.changed_files == 0
+            or not pr.timeline_json
+            or not pr.ci_summary_json
+            or ci_cached_total == 0
+        )
+        and pr.html_url.startswith("https://github.com/")
+        and pr.state == "open"
+        and not is_demo_token
+    ):
+        try:
+            snap, ci_summary, timeline_data, fetched_diff = await fetch_pull_request_full_context(
+                repo.owner,
+                repo.name,
+                pr.pr_number,
+                access_token=user_token,
+                include_diff=not bool(pr.raw_diff_cache),
+                request_timeout=12.0,
+            )
+            if snap.additions or snap.deletions or snap.changed_files:
+                pr.additions = snap.additions
+                pr.deletions = snap.deletions
+                pr.changed_files = snap.changed_files
+            if snap.head_repo_full_name:
+                pr.head_repo_full_name = snap.head_repo_full_name
+            pr.maintainer_can_modify = snap.maintainer_can_modify
+            if snap.mergeable is not None:
+                pr.has_conflict = snap.mergeable is False or snap.mergeable_state == "dirty"
+            merged_ci = preserve_fresh_diagnosis(
+                ci_summary, pr.ci_summary_json, head_sha=snap.head_sha or pr.head_sha
+            )
+            pr.ci_status = str(merged_ci.get("overall") or pr.ci_status)
+            pr.ci_summary_json = merged_ci
+            pr.timeline_json = timeline_data
+            if fetched_diff:
+                pr.raw_diff_cache = fetched_diff
+            await session.flush()
+        except Exception as exc:
+            logger.debug("On-demand full PR context skipped for %s#%d: %s", repo.full_name, pr.pr_number, exc)
+
+    # Proactive CI Failure Auto-Diagnosis: if PR has failing CI checks and no fresh diagnosis yet, start immediately in background!
+    if (
+        not is_demo_token
+        and pr.state == "open"
+        and int((pr.ci_summary_json or {}).get("failing_count") or 0) > 0
+        and not is_ci_diagnosis_fresh(pr.ci_summary_json, head_sha=pr.head_sha)
+    ):
+        ci_mut = dict(pr.ci_summary_json or {})
+        ci_mut["ai_diagnosis"] = {
+            "status": "RUNNING",
+            "head_sha": pr.head_sha,
+            "failing_fingerprint": "|".join(
+                sorted(
+                    f"{f.get('name', '')}:{f.get('conclusion', '')}"
+                    for f in (ci_mut.get("failing") or [])
+                    if isinstance(f, dict)
+                )
+            ),
+            "markdown": "",
+            "model": "",
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        pr.ci_summary_json = ci_mut
+        await session.flush()
+        _schedule_proactive_ci_diagnosis(container, pr.id, user_token, force=False)
+
+    user_perm = await resolve_user_own_github_repo_permission(user, repo, container, session)
+    runs = list(
+        (
+            await session.execute(
+                select(ReviewRun)
+                .where(
+                    ReviewRun.repository_id == repo.id,
+                    ReviewRun.pr_number == pr.pr_number,
+                )
+                .order_by(ReviewRun.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    latest_run = runs[0] if runs else None
+    selected_run = (
+        next((r for r in runs if r.id == run_id), latest_run) if run_id else latest_run
+    )
+
+    # Proactive Internal-Only PR Semantic Digest: auto-generate "Why & What Changed" once diff is available
+    existing_digest = (
+        (selected_run.pr_digest_json if selected_run and selected_run.pr_digest_json else None)
+        or (pr.pr_digest_json if pr.pr_digest_json else None)
+    )
+    has_diff_for_digest = bool(
+        pr.raw_diff_cache or (selected_run and selected_run.raw_diff)
+    )
+    if (
+        has_diff_for_digest
+        and not is_pr_digest_fresh(existing_digest, head_sha=pr.head_sha)
+        and (
+            selected_run is None
+            or selected_run.status not in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}
+        )
+    ):
+        pr.pr_digest_json = {
+            "status": "RUNNING",
+            "head_sha": pr.head_sha,
+            "scope_tag": "chore",
+            "intent": "",
+            "changes": [],
+            "impact_note": "",
+            "model": "",
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        await session.flush()
+        _schedule_proactive_pr_digest(
+            container,
+            pr.id,
+            run_id=selected_run.id if selected_run else None,
+            force=False,
+        )
+
+    latest_findings: list[ReviewFinding] = []
+    if latest_run is not None:
+        latest_findings = list(
+            (
+                await session.execute(
+                    select(ReviewFinding)
+                    .where(ReviewFinding.review_run_id == latest_run.id)
+                    .order_by(ReviewFinding.severity.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    ws: Workspace | None = None
+    active_review_detail: dict[str, Any] | None = None
+    if selected_run is not None:
+        ws = (
+            await session.get(Workspace, selected_run.workspace_id)
+            if selected_run.workspace_id
+            else None
+        )
+        sel_findings = (
+            latest_findings
+            if (latest_run and selected_run.id == latest_run.id)
+            else list(
+                (
+                    await session.execute(
+                        select(ReviewFinding)
+                        .where(ReviewFinding.review_run_id == selected_run.id)
+                        .order_by(ReviewFinding.severity.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        )
+        sel_conflicts = list(
+            (
+                await session.execute(
+                    select(ConflictResolution)
+                    .where(
+                        or_(
+                            ConflictResolution.review_run_id == selected_run.id,
+                            (
+                                (ConflictResolution.repository_id == repo.id)
+                                & (ConflictResolution.pr_number == pr.pr_number)
+                            ),
+                        )
+                    )
+                    .order_by(ConflictResolution.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        traces = list(
+            (
+                await session.execute(
+                    select(TraceEvent)
+                    .where(TraceEvent.review_run_id == selected_run.id)
+                    .order_by(TraceEvent.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        active_review_detail = {
+            "id": selected_run.id,
+            "repository_id": repo.id,
+            "repository_full_name": repo.full_name,
+            "pack_id": repo.pack_id,
+            "workspace_id": selected_run.workspace_id,
+            "workspace": _serialize_workspace(ws),
+            "triggered_by_login": selected_run.triggered_by_login,
+            "pr_number": selected_run.pr_number,
+            "pr_title": selected_run.pr_title,
+            "pr_author": selected_run.pr_author,
+            "pr_url": selected_run.pr_url,
+            "pr_body": selected_run.pr_body,
+            "base_branch": selected_run.base_branch,
+            "base_sha": selected_run.base_sha,
+            "head_sha": selected_run.head_sha,
+            "trigger_source": selected_run.trigger_source,
+            "status": selected_run.status,
+            "merge_verdict": selected_run.merge_verdict,
+            "scorecard": selected_run.scorecard_json or {},
+            "token_usage": selected_run.token_usage_json or {},
+            "pr_digest": selected_run.pr_digest_json or pr.pr_digest_json or {},
+            "ci_summary": selected_run.ci_summary_json or {},
+            "summary_markdown": selected_run.summary_markdown,
+            "raw_diff": selected_run.raw_diff or pr.raw_diff_cache,
+            "e2e_summary": selected_run.e2e_summary_json or {},
+            "rubric_evaluations": selected_run.rubric_evaluations_json or [],
+            "trace_url": selected_run.trace_url,
+            "error_message": selected_run.error_message,
+            "published_review_id": selected_run.published_review_id,
+            "published_by_login": selected_run.published_by_login,
+            "published_at": (
+                selected_run.published_at.isoformat() if selected_run.published_at else None
+            ),
+            "started_at": (
+                selected_run.started_at.isoformat() if selected_run.started_at else None
+            ),
+            "completed_at": (
+                selected_run.completed_at.isoformat() if selected_run.completed_at else None
+            ),
+            "created_at": selected_run.created_at.isoformat(),
+            "findings": [_serialize_finding(f) for f in sel_findings],
+            "conflicts": [
+                _serialize_conflict_item(
+                    c, repo_full_name=repo.full_name, base_branch=selected_run.base_branch
+                )
+                for c in sel_conflicts
+            ],
+            "traces": [
+                {
+                    "id": t.id,
+                    "review_run_id": t.review_run_id,
+                    "event_type": t.event_type,
+                    "agent_name": t.agent_name,
+                    "title": t.title,
+                    "payload": t.payload_json or {},
+                    "created_at": t.created_at.isoformat(),
+                }
+                for t in traces
+            ],
+        }
+
+    pr_data = _serialize_pr_item(
+        pr=pr,
+        repo=repo,
+        runs=runs,
+        latest_findings=latest_findings,
+        ws=ws,
+        user=user,
+        user_github_perm=user_perm,
+    )
+    pr_data["raw_diff_preview"] = pr.raw_diff_cache
+    pr_data["run_history"] = [
+        {
+            "id": r.id,
+            "head_sha": r.head_sha,
+            "merge_verdict": r.merge_verdict,
+            "status": r.status,
+            "trigger_source": r.trigger_source,
+            "triggered_by_login": r.triggered_by_login,
+            "token_usage": r.token_usage_json or {},
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in runs
+    ]
+    run_ids = [r.id for r in runs]
+    conflict_filter = (
+        or_(
+            ConflictResolution.repository_id == repo.id,
+            ConflictResolution.review_run_id.in_(run_ids),
+        )
+        if run_ids
+        else (ConflictResolution.repository_id == repo.id)
+    )
+    pr_conflicts_rows = list(
+        (
+            await session.execute(
+                select(ConflictResolution)
+                .where(ConflictResolution.pr_number == pr.pr_number, conflict_filter)
+                .order_by(ConflictResolution.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    pr_data["conflicts"] = [
+        _serialize_conflict_item(c, repo_full_name=repo.full_name, base_branch=pr.base_branch)
+        for c in pr_conflicts_rows
+    ]
+    return {
+        "pr": pr_data,
+        "active_review": active_review_detail,
+    }
+
+
+async def _execute_review_in_background(
+    *,
+    container: AppContainer,
+    run_id: str,
+    pr_id: str,
+    repo_id: str,
+    triggered_by_login: str,
+    user_github_token: str | None,
+    waived_rule_ids: set[str],
+) -> None:
+    try:
+        async with container.db.session() as bg_session:
+            run = await bg_session.get(ReviewRun, run_id)
+            pr = await bg_session.get(PullRequestRecord, pr_id)
+            repo = await bg_session.get(Repository, repo_id)
+            if run is None or pr is None or repo is None:
+                return
+
+            # Refresh full CI & PR timeline context before running DeepAgents
+            if pr.html_url.startswith("https://github.com/"):
+                try:
+                    snap, ci_summary, timeline_data, fetched_diff = (
+                        await fetch_pull_request_full_context(
+                            repo.owner,
+                            repo.name,
+                            pr.pr_number,
+                            access_token=user_github_token,
+                            include_diff=not bool(run.raw_diff),
+                            request_timeout=12.0,
+                        )
+                    )
+                    pr.ci_status = str(ci_summary.get("overall") or pr.ci_status)
+                    pr.ci_summary_json = ci_summary
+                    pr.timeline_json = timeline_data
+                    run.ci_summary_json = ci_summary
+                    if fetched_diff and not run.raw_diff:
+                        run.raw_diff = fetched_diff
+                        pr.raw_diff_cache = fetched_diff
+                    if snap.head_sha:
+                        pr.head_sha = snap.head_sha
+                except Exception as ctx_exc:
+                    logger.debug("Pre-review full context refresh skipped: %s", ctx_exc)
+
+            t_setting = (
+                await bg_session.execute(
+                    select(TenantSetting).where(TenantSetting.user_id == repo.tenant_id)
+                )
+            ).scalar_one_or_none()
+            custom_key = (
+                container.cipher.decrypt(
+                    t_setting.encrypted_sub2api_key, associated_data=repo.tenant_id
+                )
+                if t_setting and t_setting.encrypted_sub2api_key
+                else None
+            )
+            gw = (
+                GitHubGateway(user_github_token)
+                if (user_github_token and not user_github_token.startswith("gho_demo_"))
+                else None
+            )
+            try:
+                await container.orchestrator.execute_review_run(
+                    bg_session,
+                    review_run=run,
+                    repository=repo,
+                    repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+                    pr_ref=None,
+                    pr_labels=pr.labels_json or [],
+                    github_gateway=gw,
+                    pr_timeline=pr.timeline_json or {},
+                    tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
+                    tenant_sub2api_key=custom_key,
+                    model_overrides=t_setting.model_overrides_json if t_setting else None,
+                )
+            finally:
+                if gw is not None:
+                    await gw.aclose()
+            if pr.head_sha:
+                run.head_sha = pr.head_sha
+            if waived_rule_ids:
+                new_findings = list(
+                    (
+                        await bg_session.execute(
+                            select(ReviewFinding).where(ReviewFinding.review_run_id == run.id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for nf in new_findings:
+                    if nf.rule_id in waived_rule_ids:
+                        nf.resolution_status = FindingResolutionStatus.WONT_FIX.value
+                        nf.resolution_note = "已在上一轮审查中确认豁免 / 处理完毕"
+                        nf.resolved_by_login = triggered_by_login
+                        nf.resolved_at = datetime.now(UTC)
+                remaining_blocking = [
+                    nf
+                    for nf in new_findings
+                    if nf.resolution_status == FindingResolutionStatus.OPEN.value
+                    and nf.severity in {"P0", "P1"}
+                ]
+                if not remaining_blocking and not pr.has_conflict:
+                    run.merge_verdict = MergeVerdict.READY_WITH_MINOR_NITS.value
+            await bg_session.flush()
+    except Exception as exc:
+        logger.exception("Background review run %s failed: %s", run_id, exc)
+        try:
+            async with container.db.session() as err_session:
+                failed_run = await err_session.get(ReviewRun, run_id)
+                if failed_run is not None and failed_run.status != ReviewStatus.FAILED.value:
+                    failed_run.status = ReviewStatus.FAILED.value
+                    failed_run.error_message = str(exc)[:2000]
+                    failed_run.completed_at = datetime.now(UTC)
+                    await err_session.flush()
+        except Exception as inner_exc:
+            logger.error("Failed to persist background review error for %s: %s", run_id, inner_exc)
+
+
+@router.post("/{pr_id}/review")
+async def start_or_rereview_pull_request(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    run_async: bool = Query(default=False),
+) -> dict[str, Any]:
+    """Start initial AI review on an unreviewed PR, or run gated Re-Review when findings were handled or new commits exist."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="社区贡献者 (contributor) 不可对他人提交的 Pull Request 发起审查。",
+        )
+
+    runs = list(
+        (
+            await session.execute(
+                select(ReviewRun)
+                .where(
+                    ReviewRun.repository_id == repo.id,
+                    ReviewRun.pr_number == pr.pr_number,
+                )
+                .order_by(ReviewRun.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest_run = runs[0] if runs else None
+    latest_findings: list[ReviewFinding] = []
+    if latest_run is not None:
+        latest_findings = list(
+            (
+                await session.execute(
+                    select(ReviewFinding).where(ReviewFinding.review_run_id == latest_run.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    user_perm = await resolve_user_own_github_repo_permission(user, repo, container, session)
+    gates = _compute_pr_gates(
+        pr=pr,
+        latest_run=latest_run,
+        findings=latest_findings,
+        user=user,
+        user_github_perm=user_perm,
+    )
+
+    if pr.draft:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前 PR 处于草稿 (Draft) 状态，需作者转为 Ready for review 后方可发起 AI 审查。",
+        )
+
+    if latest_run is not None and not gates["can_re_review"]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=gates["re_review_gate_reason"],
+        )
+
+    # Fetch live diff from GitHub using user's own token (or public diff URL) if not cached yet
+    raw_diff = pr.raw_diff_cache
+    if not raw_diff:
+        gw = await get_optional_github_gateway(user, container, session)
+        if gw is not None:
+            try:
+                async with gw:
+                    raw_diff = await gw.get_pull_diff(repo.owner, repo.name, pr.pr_number)
+                    pr.raw_diff_cache = raw_diff
+            except Exception as exc:
+                logger.debug("GitHub gateway diff fetch skipped for #%s: %s", pr.pr_number, exc)
+        if not raw_diff and pr.html_url.startswith("https://github.com/"):
+            import httpx
+
+            try:
+                async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as hc:
+                    d_resp = await hc.get(f"{pr.html_url}.diff")
+                    if d_resp.status_code == 200:
+                        raw_diff = d_resp.text[:150_000]
+                        pr.raw_diff_cache = raw_diff
+            except Exception as exc:
+                logger.debug("Public diff fallback skipped for #%s: %s", pr.pr_number, exc)
+
+    # collects waived/false-positive rule IDs from prior run when re-reviewing at same commit
+    waived_rule_ids: set[str] = set()
+    if latest_run is not None and not gates["has_new_commits_since_review"]:
+        waived_rule_ids = {
+            f.rule_id
+            for f in latest_findings
+            if f.resolution_status
+            in {
+                FindingResolutionStatus.WONT_FIX.value,
+                FindingResolutionStatus.FALSE_POSITIVE.value,
+                FindingResolutionStatus.ADDRESSED.value,
+            }
+        }
+
+    run = ReviewRun(
+        tenant_id=repo.tenant_id,
+        repository_id=repo.id,
+        workspace_id=latest_run.workspace_id if latest_run else None,
+        triggered_by_user_id=user.id,
+        triggered_by_login=user.github_login,
+        pr_number=pr.pr_number,
+        pr_title=pr.title,
+        pr_author=pr.author_login,
+        pr_body=pr.body,
+        pr_url=pr.html_url,
+        base_branch=pr.base_branch,
+        base_sha=pr.base_sha or None,
+        head_sha=pr.head_sha or None,
+        trigger_source="re_review" if latest_run else "manual",
+        status=ReviewStatus.RUNNING.value if run_async else ReviewStatus.QUEUED.value,
+        started_at=datetime.now(UTC) if run_async else None,
+        raw_diff=raw_diff,
+    )
+    session.add(run)
+    pr.auto_review_eligible_reason = None
+    await session.flush()
+
+    if run_async:
+        own_tok = await get_user_own_decrypted_github_token(user, container, session)
+        await session.commit()
+        task = asyncio.create_task(
+            _execute_review_in_background(
+                container=container,
+                run_id=run.id,
+                pr_id=pr.id,
+                repo_id=repo.id,
+                triggered_by_login=user.github_login,
+                user_github_token=own_tok,
+                waived_rule_ids=waived_rule_ids,
+            )
+        )
+        _BACKGROUND_REVIEW_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_REVIEW_TASKS.discard)
+        return await get_pull_request_detail(
+            pr_id=pr.id, user=user, container=container, session=session, run_id=run.id
+        )
+
+    t_setting = (
+        await session.execute(select(TenantSetting).where(TenantSetting.user_id == repo.tenant_id))
+    ).scalar_one_or_none()
+    custom_key = (
+        container.cipher.decrypt(
+            t_setting.encrypted_sub2api_key, associated_data=repo.tenant_id
+        )
+        if t_setting and t_setting.encrypted_sub2api_key
+        else None
+    )
+
+    try:
+        gw = await get_optional_github_gateway(user, container, session)
+        try:
+            await container.orchestrator.execute_review_run(
+                session,
+                review_run=run,
+                repository=repo,
+                repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+                pr_ref=None,
+                pr_labels=pr.labels_json or [],
+                github_gateway=gw,
+                pr_timeline=pr.timeline_json or {},
+                tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
+                tenant_sub2api_key=custom_key,
+                model_overrides=t_setting.model_overrides_json if t_setting else None,
+            )
+        finally:
+            if gw is not None:
+                await gw.aclose()
+    except Exception as exc:
+        logger.exception("Review execution failed for %s#%d", repo.full_name, pr.pr_number)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"深度审查执行失败：{exc}",
+        ) from exc
+
+    # Ensure head_sha reflects the PR's synced head_sha for accurate commit tracking
+    if pr.head_sha:
+        run.head_sha = pr.head_sha
+
+    # Carry over acknowledged waivers if re-reviewed without new commits
+    new_findings = list(
+        (
+            await session.execute(
+                select(ReviewFinding).where(ReviewFinding.review_run_id == run.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if waived_rule_ids:
+        for nf in new_findings:
+            if nf.rule_id in waived_rule_ids:
+                nf.resolution_status = FindingResolutionStatus.WONT_FIX.value
+                nf.resolution_note = "已在上一轮审查中确认豁免 / 处理完毕"
+                nf.resolved_by_login = user.github_login
+                nf.resolved_at = datetime.now(UTC)
+        remaining_blocking = [
+            nf
+            for nf in new_findings
+            if nf.resolution_status == FindingResolutionStatus.OPEN.value
+            and nf.severity in {"P0", "P1"}
+        ]
+        if not remaining_blocking and not pr.has_conflict:
+            run.merge_verdict = MergeVerdict.READY_WITH_MINOR_NITS.value
+
+    await session.flush()
+    return await get_pull_request_detail(
+        pr_id=pr.id, user=user, container=container, session=session, run_id=run.id
+    )
+
+
+@router.post("/{pr_id}/findings/{finding_id}/resolve")
+async def resolve_or_feedback_finding(
+    pr_id: str,
+    finding_id: str,
+    req: ResolveFindingRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Allow PR author (on own PR) or Maintainer/Admin to mark finding ADDRESSED / WONT_FIX / FALSE_POSITIVE / OPEN."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权操作他人 PR 的审查项。")
+
+    finding = await session.get(ReviewFinding, finding_id)
+    if finding is None:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    run = await session.get(ReviewRun, finding.review_run_id)
+    if run is None or run.repository_id != repo.id or run.pr_number != pr.pr_number:
+        raise HTTPException(status_code=404, detail="Finding does not belong to this PR")
+
+    if (
+        req.resolution_status == FindingResolutionStatus.FALSE_POSITIVE.value
+        and not is_maintainer_or_admin_user(user)
+        and not (repo.tenant_id == user.id and is_admin_user(user))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="仅社区维护者 (maintainer) 或管理员可将规则判定为系统误报并写入 AGENTS.md 记忆库；贡献者可使用「已修复」或「无需处理（附说明）」。",
+        )
+
+    finding.resolution_status = req.resolution_status
+    finding.resolution_note = req.note.strip() or None
+    if req.resolution_status == FindingResolutionStatus.OPEN.value:
+        finding.resolved_by_login = None
+        finding.resolved_at = None
+        if finding.status == FindingStatus.FALSE_POSITIVE.value:
+            finding.status = FindingStatus.PENDING.value
+    else:
+        finding.resolved_by_login = user.github_login
+        finding.resolved_at = datetime.now(UTC)
+
+    memory_updated = False
+    if req.resolution_status == FindingResolutionStatus.FALSE_POSITIVE.value:
+        finding.status = FindingStatus.FALSE_POSITIVE.value
+        await container.memory_feedback.record_false_positive_lesson(
+            tenant_id=repo.tenant_id,
+            repo_full_name=repo.full_name,
+            finding=finding,
+            reviewer_note=req.note or f"Marked false positive by @{user.github_login}",
+        )
+        memory_updated = True
+
+    await session.flush()
+    return {
+        "ok": True,
+        "memory_updated": memory_updated,
+        "finding": _serialize_finding(finding),
+    }
+
+
+@router.post("/{pr_id}/simulate-push")
+async def simulate_author_fix_commit(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Dev-mode helper: simulate PR author pushing a new commit resolving conflicts & Go 1.20 / errors.As bugs."""
+    if not container.settings.enable_dev_auth:
+        raise HTTPException(status_code=403, detail="Only available in development mode")
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    new_sha = f"c84e19b{int(datetime.now(UTC).timestamp()) % 100000:05d}"
+    pr.head_sha = new_sha
+    pr.has_conflict = False
+    pr.ci_status = "passing"
+    pr.raw_diff_cache = _clean_fixed_diff_for_1299()
+    if "```release-note" not in (pr.body or ""):
+        pr.body = (
+            (pr.body or "").strip()
+            + "\n\n```release-note\ntype: bugfix\nen: use errors.As when classifying AT branch rollback errors\nzh: 修复 AT 分支回滚错误类型断言未使用 errors.As 的问题\n```\n"
+        )
+    await session.flush()
+    return await get_pull_request_detail(
+        pr_id=pr.id, user=user, container=container, session=session
+    )
+
+
+@router.post("/{pr_id}/merge")
+async def human_merge_pull_request(
+    pr_id: str,
+    req: MergePullRequestPayload,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Execute a human-confirmed PR merge STRICTLY using `user`'s OWN GitHub OAuth account & permission."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    user_perm = await resolve_user_own_github_repo_permission(user, repo, container, session)
+    if user_perm not in GITHUB_WRITE_PERMISSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"拒绝合并：你当前登录的 GitHub 账号 (@{user.github_login}) 对仓库 {repo.full_name} "
+                f"的权限为 `{user_perm}`，没有仓库合并权限。所有 GitHub 操作均严格使用登录者本人身份，绝不借用管理员账号。"
+            ),
+        )
+
+    runs = list(
+        (
+            await session.execute(
+                select(ReviewRun)
+                .where(
+                    ReviewRun.repository_id == repo.id,
+                    ReviewRun.pr_number == pr.pr_number,
+                )
+                .order_by(ReviewRun.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest_run = runs[0] if runs else None
+    latest_findings: list[ReviewFinding] = []
+    if latest_run is not None:
+        latest_findings = list(
+            (
+                await session.execute(
+                    select(ReviewFinding).where(ReviewFinding.review_run_id == latest_run.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    gates = _compute_pr_gates(
+        pr=pr,
+        latest_run=latest_run,
+        findings=latest_findings,
+        user=user,
+        user_github_perm=user_perm,
+    )
+    if not gates["can_merge"]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=gates["merge_gate_reason"],
+        )
+
+    own_token = await get_user_own_decrypted_github_token(
+        user, container, session, prefer_pat=True
+    )
+    if not own_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"当前账号 @{user.github_login} 未绑定有效的本人 GitHub OAuth 凭据。",
+        )
+
+    mode = "demo_authenticated_as_self"
+    merge_sha: str | None = None
+    if not own_token.startswith("gho_demo_"):
+        gh_res = await execute_human_github_merge(
+            repo.owner,
+            repo.name,
+            pr.pr_number,
+            access_token=own_token,
+            merge_method=req.merge_method,
+            commit_title=req.commit_title or f"{pr.title} (#{pr.pr_number})",
+        )
+        mode = "github_live"
+        merge_sha = gh_res.get("sha")
+
+    now = datetime.now(UTC)
+    pr.state = "merged"
+    pr.merged_by_login = user.github_login
+    pr.merged_at = now
+
+    # Automatically destroy any active/suspended 48h workspaces for this merged PR!
+    destroyed_ws_ids: list[str] = []
+    ws_rows = list(
+        (
+            await session.execute(
+                select(Workspace).where(
+                    Workspace.repository_id == repo.id,
+                    Workspace.pr_number == pr.pr_number,
+                    Workspace.status != WorkspaceStatus.DESTROYED.value,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for ws in ws_rows:
+        await container.lifecycle.destroy_workspace(
+            session, ws, reason="PR_MERGED", repo_full_name=repo.full_name
+        )
+        destroyed_ws_ids.append(ws.id)
+
+    await session.flush()
+    return {
+        "ok": True,
+        "mode": mode,
+        "merged_by_login": user.github_login,
+        "merge_method": req.merge_method,
+        "merge_sha": merge_sha,
+        "destroyed_workspace_ids": destroyed_ws_ids,
+    }
+
+
+@router.post("/{pr_id}/refresh")
+async def refresh_pull_request_from_github(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Refresh a single PR's latest commits, mergeability, CI status, and diff directly from GitHub."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问他人 PR。")
+
+    user_token = await get_user_own_decrypted_github_token(user, container, session)
+    try:
+        snap, ci_summary, timeline_data, raw_diff = await fetch_pull_request_full_context(
+            repo.owner,
+            repo.name,
+            pr.pr_number,
+            access_token=user_token,
+            include_diff=True,
+            request_timeout=12.0,
+        )
+        was_draft = bool(pr.draft)
+        head_changed = bool(snap.head_sha and pr.head_sha and snap.head_sha != pr.head_sha)
+        pr.title = snap.title or pr.title
+        pr.body = snap.body or pr.body
+        pr.state = "merged" if snap.merged else snap.state
+        pr.draft = snap.draft
+        if snap.base_sha:
+            pr.base_sha = snap.base_sha
+        if snap.head_sha:
+            pr.head_sha = snap.head_sha
+        if snap.merged or snap.state != "open" or snap.draft:
+            pr.auto_review_eligible_reason = None
+        elif head_changed:
+            pr.auto_review_eligible_reason = "auto_new_commit"
+        elif was_draft and not snap.draft:
+            pr.auto_review_eligible_reason = "auto_ready_for_review"
+        if snap.head_repo_full_name:
+            pr.head_repo_full_name = snap.head_repo_full_name
+        pr.maintainer_can_modify = snap.maintainer_can_modify
+        if snap.additions or snap.deletions or snap.changed_files:
+            pr.additions = snap.additions
+            pr.deletions = snap.deletions
+            pr.changed_files = snap.changed_files
+        if snap.mergeable is not None:
+            pr.has_conflict = snap.mergeable is False or snap.mergeable_state == "dirty"
+        merged_ci = preserve_fresh_diagnosis(
+            ci_summary, pr.ci_summary_json, head_sha=snap.head_sha or pr.head_sha
+        )
+        pr.ci_status = str(merged_ci.get("overall") or pr.ci_status)
+        pr.ci_summary_json = merged_ci
+        pr.timeline_json = timeline_data
+        pr.labels_json = snap.labels or pr.labels_json
+        if raw_diff:
+            pr.raw_diff_cache = raw_diff
+        pr.github_updated_at = snap.updated_at
+        await session.flush()
+    except Exception as exc:
+        logger.debug("Live GitHub single-PR refresh skipped for %s#%d: %s", repo.full_name, pr.pr_number, exc)
+
+    return await get_pull_request_detail(
+        pr_id=pr.id, user=user, container=container, session=session
+    )
+
+
+@router.post("/{pr_id}/ci/approve")
+async def approve_pull_request_ci_workflows(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Approve `action_required` GitHub Actions workflow runs for a first-time contributor PR using the logged-in Committer/PMC's OWN GitHub account."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    user_perm = await resolve_user_own_github_repo_permission(user, repo, container, session)
+    if user_perm not in GITHUB_WRITE_PERMISSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"当前 GitHub 账号 @{user.github_login} 对 {repo.full_name} 的权限为 `{user_perm}`，"
+                "仅具备仓库写权限的 Committer / PMC 可审批运行首次贡献者的 GitHub Actions 工作流。"
+            ),
+        )
+
+    own_token = await get_user_own_decrypted_github_token(
+        user, container, session, prefer_pat=True
+    )
+    if not own_token or own_token.startswith("gho_demo_"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="需要通过 GitHub OAuth 登录本人账号才能在平台内直接审批运行工作流。",
+        )
+
+    if not pr.head_sha:
+        raise HTTPException(status_code=400, detail="当前 PR 缺少 head_sha，请稍后重试。")
+
+    result = await approve_pr_workflow_runs(
+        repo.owner,
+        repo.name,
+        pr.head_sha,
+        access_token=own_token,
+    )
+
+    if result["approved_count"] == 0 and result["failed"]:
+        first_err = result["failed"][0]
+        err_msg = str(first_err.get("message") or "")
+        if "OAuth App access restrictions" in err_msg:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"`{repo.owner}` 组织开启了 GitHub OAuth App 写权限限制。请在左下角个人菜单绑定你本人的 "
+                    "GitHub Classic PAT（ghp_ 开头，勾选 public_repo + workflow）后重试即可在平台内一键审批。"
+                ),
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"GitHub 拒绝了工作流审批（HTTP {first_err.get('status_code')}）：{err_msg}。"
+                "请确认你的 Classic PAT 已勾选 workflow 与 public_repo 权限。"
+            ),
+        )
+
+    # Immediately refresh CI state after approving runs so UI transitions to pending/running right away
+    try:
+        snap, ci_summary, timeline_data, _ = await fetch_pull_request_full_context(
+            repo.owner,
+            repo.name,
+            pr.pr_number,
+            access_token=own_token,
+            include_diff=False,
+            request_timeout=12.0,
+        )
+        pr.ci_status = str(ci_summary.get("overall") or "pending")
+        pr.ci_summary_json = ci_summary
+        pr.timeline_json = timeline_data
+        if snap.head_sha:
+            pr.head_sha = snap.head_sha
+        await session.flush()
+    except Exception as exc:
+        logger.debug("Post-approve CI refresh skipped for %s#%d: %s", repo.full_name, pr.pr_number, exc)
+
+    detail = await get_pull_request_detail(
+        pr_id=pr.id, user=user, container=container, session=session
+    )
+    return {
+        "ok": True,
+        "acted_as_github_login": user.github_login,
+        **result,
+        **detail,
+    }
+
+
+@router.post("/{pr_id}/ci/diagnose")
+async def trigger_ci_diagnosis_for_pr(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Force re-run persisted AI CI failure diagnosis for a PR."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权操作他人 PR。")
+
+    own_token = await get_user_own_decrypted_github_token(user, container, session)
+    diag = await diagnose_pr_ci_and_persist(
+        db=container.db,
+        settings=container.settings,
+        cipher=container.cipher,
+        pack_registry=container.pack_registry,
+        pr_id=pr.id,
+        access_token=own_token,
+        force=True,
+    )
+    return {"ok": True, "ai_diagnosis": diag}
+
+
+@router.post("/{pr_id}/conflicts/resolve")
+async def generate_pr_conflict_resolution_draft(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Generate an intent-preserving AI merge-conflict resolution DRAFT for human preview (NEVER auto-pushes to GitHub)."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权操作他人 PR。")
+    if pr.state != "open":
+        raise HTTPException(status_code=400, detail="仅开放中的 PR 可生成冲突消解草案。")
+
+    t_setting = (
+        await session.execute(select(TenantSetting).where(TenantSetting.user_id == repo.tenant_id))
+    ).scalar_one_or_none()
+    custom_key = (
+        container.cipher.decrypt(t_setting.encrypted_sub2api_key, associated_data=repo.tenant_id)
+        if t_setting and t_setting.encrypted_sub2api_key
+        else None
+    )
+
+    try:
+        draft_res = await generate_semantic_conflict_draft(
+            settings=container.settings,
+            git_manager=container.git_manager,
+            repo_full_name=repo.full_name,
+            repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+            pr_number=pr.pr_number,
+            pr_title=pr.title,
+            pr_body=pr.body or "",
+            base_branch=pr.base_branch or repo.default_branch,
+            tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
+            tenant_sub2api_key=custom_key,
+            model_overrides=t_setting.model_overrides_json if t_setting else None,
+        )
+    except Exception as exc:
+        logger.exception("Conflict draft generation failed for %s#%d", repo.full_name, pr.pr_number)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"AI 冲突消解草案生成失败：{exc}",
+        ) from exc
+
+    if draft_res.verification_status == "NO_CONFLICT":
+        pr.has_conflict = False
+        await session.flush()
+        return {
+            "ok": True,
+            "no_conflict": True,
+            "message": draft_res.resolution_guide_markdown,
+            "conflict": None,
+        }
+
+    # Attach to latest review run if one exists (nullable otherwise)
+    latest_run = (
+        await session.execute(
+            select(ReviewRun)
+            .where(ReviewRun.repository_id == repo.id, ReviewRun.pr_number == pr.pr_number)
+            .order_by(ReviewRun.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    # Replace any previous unpushed & unpublished drafts for this PR so UI stays clean
+    old_drafts = list(
+        (
+            await session.execute(
+                select(ConflictResolution).where(
+                    ConflictResolution.repository_id == repo.id,
+                    ConflictResolution.pr_number == pr.pr_number,
+                    ConflictResolution.published_at.is_(None),
+                    ConflictResolution.pushed_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for old in old_drafts:
+        await session.delete(old)
+
+    row = ConflictResolution(
+        review_run_id=latest_run.id if latest_run else None,
+        repository_id=repo.id,
+        workspace_id=latest_run.workspace_id if latest_run else None,
+        tenant_id=repo.tenant_id,
+        pr_number=pr.pr_number,
+        base_sha=draft_res.base_sha,
+        head_sha=draft_res.head_sha,
+        conflicted_files_json=draft_res.conflicted_files,
+        git_apply_patch=draft_res.git_apply_patch,
+        resolution_guide_markdown=draft_res.resolution_guide_markdown,
+        verification_status=draft_res.verification_status,
+        verification_log=draft_res.verification_log,
+    )
+    session.add(row)
+    await session.flush()
+
+    return {
+        "ok": True,
+        "no_conflict": False,
+        "conflict": _serialize_conflict_item(
+            row, repo_full_name=repo.full_name, base_branch=pr.base_branch
+        ),
+    }
+
+
+@router.post("/{pr_id}/digest")
+async def regenerate_pr_semantic_digest(
+    pr_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Force refresh the internal-only AI semantic digest (intent + semantic changes) for a PR."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权操作他人 PR。")
+
+    latest_run = (
+        await session.execute(
+            select(ReviewRun)
+            .where(ReviewRun.repository_id == repo.id, ReviewRun.pr_number == pr.pr_number)
+            .order_by(ReviewRun.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    digest = await generate_pr_digest_and_persist(
+        db=container.db,
+        settings=container.settings,
+        cipher=container.cipher,
+        pr_id=pr.id,
+        run_id=latest_run.id if latest_run else None,
+        force=True,
+    )
+    return {"ok": True, "pr_digest": digest}
+
+
+@router.post("/{pr_id}/conflicts/{conflict_id}/push-branch")
+async def push_pr_conflict_draft_to_branch(
+    pr_id: str,
+    conflict_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Human-confirmed push of a reviewed conflict-resolution draft commit directly to the PR head branch using user's OWN Classic PAT.
+
+    Protected by permission-priority arbitration + PostgreSQL row lock so concurrent pushes never collide.
+    """
+    pr_preview = await session.get(PullRequestRecord, pr_id)
+    if pr_preview is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr_preview.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    user_perm = await resolve_user_own_github_repo_permission(user, repo, container, session)
+    is_author = pr_preview.author_login.strip().lower() == user.github_login.strip().lower()
+    if not is_author and not (user_perm in GITHUB_WRITE_PERMISSIONS and pr_preview.maintainer_can_modify):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"当前账号 @{user.github_login} 无权推送至该 PR 分支（仓库权限 `{user_perm}`，"
+                f"允许维护者修改=`{pr_preview.maintainer_can_modify}`）。你可以改为「发布补丁评论」供 PR 作者本地应用。"
+            ),
+        )
+
+    own_token = await get_user_own_decrypted_github_token(
+        user, container, session, prefer_pat=True
+    )
+    if not own_token or own_token.startswith("gho_demo_"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="请先在左下角个人菜单绑定你本人的 GitHub Classic PAT（勾选 public_repo）后再推送至 PR 分支。",
+        )
+
+    async with PUBLISH_ARBITER.hold(
+        f"conflict-push:{conflict_id}",
+        github_repo_perm=user_perm,
+        platform_role=user.role,
+    ):
+        conflict = (
+            await session.execute(
+                select(ConflictResolution)
+                .where(ConflictResolution.id == conflict_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        pr = (
+            await session.execute(
+                select(PullRequestRecord)
+                .where(PullRequestRecord.id == pr_id)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if conflict is None or pr is None or conflict.pr_number != pr.pr_number:
+            raise HTTPException(status_code=404, detail="冲突消解草案不存在。")
+        if conflict.pushed_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"该冲突消解草案已由 @{conflict.pushed_by_login or user.github_login} 推送至 PR 分支（{conflict.pushed_commit_sha or ''}），请勿重复提交。",
+            )
+
+        try:
+            new_sha = await push_conflict_draft_to_pr_branch(
+                git_manager=container.git_manager,
+                base_repo_full_name=repo.full_name,
+                base_repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+                head_repo_full_name=pr.head_repo_full_name,
+                head_branch=pr.head_branch,
+                base_branch=pr.base_branch or repo.default_branch,
+                pr_number=pr.pr_number,
+                base_sha=conflict.base_sha or "",
+                head_sha=conflict.head_sha or "",
+                conflicted_files=conflict.conflicted_files_json or [],
+                git_apply_patch=conflict.git_apply_patch,
+                actor_github_login=user.github_login,
+                actor_access_token=own_token,
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if "OAuth App access restrictions" in msg or "403" in msg or "Permission" in msg:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"GitHub 拒绝推送：{msg}（请确认已绑定包含 public_repo 权限的本人 Classic PAT）",
+                ) from exc
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=msg,
+            ) from exc
+
+        now = datetime.now(UTC)
+        conflict.pushed_commit_sha = new_sha
+        conflict.pushed_by_login = user.github_login
+        conflict.pushed_at = now
+        conflict.verification_status = "PUSHED_TO_BRANCH"
+        pr.head_sha = new_sha
+        pr.has_conflict = False
+        pr.raw_diff_cache = ""
+        await session.commit()
+
+        return {
+            "ok": True,
+            "acted_as_github_login": user.github_login,
+            "pushed_commit_sha": new_sha,
+            "target_branch": f"{pr.head_repo_full_name}:{pr.head_branch}",
+            "conflict": _serialize_conflict_item(
+                conflict, repo_full_name=repo.full_name, base_branch=pr.base_branch
+            ),
+        }
+
+
+@router.delete("/{pr_id}/conflicts/{conflict_id}")
+async def discard_pr_conflict_draft(
+    pr_id: str,
+    conflict_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Discard an unsubmitted conflict-resolution draft."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权删除他人 PR 的草案。")
+    conflict = await session.get(ConflictResolution, conflict_id)
+    if conflict is None or conflict.pr_number != pr.pr_number:
+        raise HTTPException(status_code=404, detail="草案不存在。")
+    if conflict.pushed_at or conflict.published_at:
+        raise HTTPException(status_code=400, detail="已提交到 GitHub 的记录不可删除。")
+    await session.delete(conflict)
+    await session.flush()
+    return {"ok": True}
+
+
+def _build_grounded_specialist_answer(
+    *,
+    question: str,
+    pr: PullRequestRecord,
+    repo: Repository,
+    findings: list[ReviewFinding],
+    conflicts: list[ConflictResolution],
+    pack_skills: list[Any],
+    ci_summary: dict[str, Any] | None = None,
+    timeline: dict[str, Any] | None = None,
+) -> str:
+    q_lower = question.lower()
+    diff_files = parse_unified_diff(pr.raw_diff_cache or "")
+    file_names = [df.path for df in diff_files]
+    ci_data = ci_summary or (pr.ci_summary_json or {})
+    tl_data = timeline or (pr.timeline_json or {})
+
+    matched_skills = [
+        s
+        for s in pack_skills
+        if any(tok in q_lower for tok in s.name.lower().split("-"))
+        or any(
+            any(fn.startswith(trig.rstrip("*")) for trig in s.path_triggers)
+            for fn in file_names
+        )
+    ] or list(pack_skills[:2])
+
+    lines: list[str] = [
+        f"针对 **{repo.full_name}#{pr.pr_number}**（分支 `{pr.head_branch} → {pr.base_branch}`，当前 HEAD `{(pr.head_sha or '')[:7]}`）的代码与 CI 诊断分析：",
+    ]
+
+    failing_ci = list(ci_data.get("failing") or [])
+    if failing_ci and (
+        "ci" in q_lower
+        or "失败" in q_lower
+        or "check" in q_lower
+        or "lint" in q_lower
+        or "license" in q_lower
+        or "test" in q_lower
+        or not findings
+    ):
+        lines.append(f"\n### CI 失败项分析（共 {len(failing_ci)} 项失败）")
+        for fc in failing_ci[:6]:
+            name = fc.get("name", "unknown")
+            concl = fc.get("conclusion", "FAILURE")
+            title = fc.get("title") or ""
+            summary = (fc.get("summary") or "")[:360]
+            lines.append(f"- **`{name}`** (`{concl}`){f'：{title}' if title else ''}")
+            if summary:
+                lines.append(f"  - 诊断摘要：{summary}")
+            name_low = name.lower()
+            if "license" in name_low or "header" in name_low:
+                lines.append("  - 修复建议：请确认所有新增 Go/YAML/Markdown 文件顶部包含标准 Apache License 2.0 Header，可在本地运行 `license-eye header fix`。")
+            elif "lint" in name_low or "golangci" in name_low:
+                lines.append("  - 修复建议：请执行 `goimports -w .` 与 `golangci-lint run` 修复格式与静态检查告警，并确认未使用 Go 1.21+ 标准库。")
+            elif "release" in name_low or "changelog" in name_low or "changes" in name_low:
+                lines.append("  - 修复建议：Seata-Go 规范禁止直接修改 `changes/`，请在 PR 描述中补充双语 ````release-note``` 代码块。")
+            elif "test" in name_low or "unit" in name_low or "integration" in name_low:
+                lines.append("  - 修复建议：请结合本次改动文件在本地复现 `go test -race ./...`，重点排查并发竞争、上下文取消或事务状态断言问题。")
+
+    unresolved_threads = [
+        t for t in (tl_data.get("review_threads") or []) if not t.get("is_resolved")
+    ]
+    if unresolved_threads and (
+        "评论" in q_lower or "review" in q_lower or "时间线" in q_lower or "解决" in q_lower
+    ):
+        lines.append(f"\n### 未解决的 GitHub 行内 Review 讨论（{len(unresolved_threads)} 条）")
+        for th in unresolved_threads[:5]:
+            first = (th.get("comments") or [{}])[0]
+            lines.append(
+                f"- `{th.get('path')}:L{th.get('line') or '?'}`（@{first.get('author', 'reviewer')}）：{(first.get('body') or '')[:140]}"
+            )
+
+    if findings:
+        open_items = [
+            f
+            for f in findings
+            if (f.resolution_status or FindingResolutionStatus.OPEN.value)
+            == FindingResolutionStatus.OPEN.value
+        ]
+        lines.append(
+            f"\n### 当前检出问题状态（共 {len(findings)} 项，待处理 {len(open_items)} 项）"
+        )
+        for f in findings:
+            loc = f"`{f.file_path}:L{f.line_start}`" if f.file_path and f.line_start else "PR 全局规范"
+            status_tag = f.resolution_status or "OPEN"
+            lines.append(f"- **[{f.severity}] `{f.rule_id}`** ({loc}, `{status_tag}`)：{f.title}")
+            if f.suggested_code and (
+                "fix" in q_lower
+                or "修复" in q_lower
+                or "怎么改" in q_lower
+                or f.rule_id.lower() in q_lower
+                or (f.file_path and f.file_path.split("/")[-1].lower() in q_lower)
+            ):
+                snippet = f.suggested_code.strip()
+                if snippet.startswith("```"):
+                    lines.append(f"\n{snippet}\n")
+                else:
+                    lines.append(f"\n```go\n{snippet}\n```\n")
+    elif not failing_ci:
+        lines.append(
+            "\n- **静态规范与事务不变量状态**：当前版本暂未检出阻断问题，变更文件："
+            + (", ".join(f"`{fn}`" for fn in file_names[:10]) if file_names else "无变更文件")
+            + "。"
+        )
+
+    if conflicts and ("conflict" in q_lower or "冲突" in q_lower or "patch" in q_lower or pr.has_conflict):
+        c = conflicts[0]
+        c_files = ", ".join(f"`{cf}`" for cf in (c.conflicted_files_json or []))
+        lines.append(
+            f"\n### 主干冲突消解建议\n- 冲突文件：{c_files}（沙箱验证状态：`{c.verification_status}`）。\n- 可在「CI 与冲突」标签页直接复制或一键发布已通过 `git apply --check` 的标准补丁。"
+        )
+
+    if matched_skills:
+        skill_tags = ", ".join(f"`{s.name}`" for s in matched_skills[:3])
+        lines.append(f"\n### 依据领域专家套件规范 ({skill_tags})")
+        for s in matched_skills[:2]:
+            lines.append(f"- **{s.name}**：{s.description}")
+
+    return "\n".join(lines)
+
+
+@router.post("/{pr_id}/ask")
+async def ask_deepagents_on_pull_request(
+    pr_id: str,
+    req: AskPullRequestQuestionPayload,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Ask DeepAgents a follow-up question or CI failure diagnosis grounded in PR diff, CI checks, timeline, and Seata-Go SKILL.md pack."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权追问他人 PR。")
+
+    runs = list(
+        (
+            await session.execute(
+                select(ReviewRun)
+                .where(
+                    ReviewRun.repository_id == repo.id,
+                    ReviewRun.pr_number == pr.pr_number,
+                )
+                .order_by(ReviewRun.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    target_run = (
+        next((r for r in runs if r.id == req.run_id), runs[0] if runs else None)
+        if req.run_id
+        else (runs[0] if runs else None)
+    )
+
+    findings: list[ReviewFinding] = []
+    conflicts: list[ConflictResolution] = []
+    if target_run is not None:
+        findings = list(
+            (
+                await session.execute(
+                    select(ReviewFinding).where(ReviewFinding.review_run_id == target_run.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        conflicts = list(
+            (
+                await session.execute(
+                    select(ConflictResolution).where(
+                        ConflictResolution.review_run_id == target_run.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    pack = container.pack_registry.resolve_for_repo(
+        repo.full_name, preferred_pack_id=repo.pack_id
+    )
+    ci_data = (target_run.ci_summary_json if target_run and target_run.ci_summary_json else None) or (
+        pr.ci_summary_json or {}
+    )
+    timeline_data = pr.timeline_json or {}
+
+    question_text = req.question.strip()
+    q_event: dict[str, Any] | None = None
+    if target_run is not None:
+        q_event = await container.event_bus.emit(
+            session,
+            review_run_id=target_run.id,
+            tenant_id=repo.tenant_id,
+            event_type="user_question",
+            agent_name=f"@{user.github_login}",
+            title=question_text,
+            payload={"asked_by": user.github_login},
+        )
+
+    # Invoke live sub2api LLM if configured, else grounded code & SKILL.md analyzer
+    t_setting = (
+        await session.execute(
+            select(TenantSetting).where(TenantSetting.user_id == repo.tenant_id)
+        )
+    ).scalar_one_or_none()
+    custom_key = (
+        container.cipher.decrypt(
+            t_setting.encrypted_sub2api_key, associated_data=repo.tenant_id
+        )
+        if t_setting and t_setting.encrypted_sub2api_key
+        else None
+    )
+    has_live_key = bool(custom_key or container.settings.has_live_llm_key)
+
+    answer_md = ""
+    model_used = "deterministic-seata-pack"
+    if has_live_key:
+        try:
+            router_factory = ModelRouterFactory.from_settings(
+                container.settings,
+                tenant_base_url=t_setting.sub2api_base_url if t_setting else None,
+                tenant_api_key=custom_key,
+                role_overrides=t_setting.model_overrides_json if t_setting else None,
+            )
+            llm = router_factory.build_model("chief_reviewer", temperature=0.1)
+            model_used = router_factory.spec_for_role("chief_reviewer")
+            findings_ctx = "\n".join(
+                f"- [{f.severity}] {f.rule_id} ({f.file_path}:{f.line_start}): {f.title} | {f.body_markdown}"
+                for f in findings
+            )
+            ci_lines: list[str] = []
+            for fc in (ci_data.get("failing") or [])[:10]:
+                ci_lines.append(
+                    f"- [FAIL] {fc.get('name')} ({fc.get('conclusion')}): {fc.get('title') or ''} {str(fc.get('summary') or '')[:400]}"
+                )
+            for pc in (ci_data.get("pending") or [])[:5]:
+                ci_lines.append(f"- [PENDING] {pc}")
+            for okc in (ci_data.get("passed") or [])[:8]:
+                ci_lines.append(f"- [PASS] {okc}")
+            ci_ctx = "\n".join(ci_lines) or f"Overall: {ci_data.get('overall', pr.ci_status)}"
+
+            tl_lines: list[str] = []
+            for ev in (timeline_data.get("events") or [])[-12:]:
+                tl_lines.append(
+                    f"- [{ev.get('kind') or ev.get('type') or 'event'}] @{ev.get('author')} ({ev.get('created_at', '')[:16]}): {(ev.get('body') or ev.get('title') or '')[:180]}"
+                )
+            unresolved_cnt = sum(
+                1 for t in (timeline_data.get("review_threads") or []) if not t.get("is_resolved")
+            )
+            tl_ctx = (
+                f"Unresolved inline review threads: {unresolved_cnt}\n" + "\n".join(tl_lines)
+                if tl_lines
+                else "No recent timeline events."
+            )
+
+            diff_src = (target_run.raw_diff if target_run else "") or pr.raw_diff_cache or ""
+            prompt = (
+                f"You are the Apache Seata-Go Chief Distributed Transaction Reviewer.\n"
+                f"Repository: {repo.full_name} PR #{pr.pr_number} ({pr.title})\n"
+                f"CI Status ({ci_data.get('overall', pr.ci_status)}):\n{ci_ctx}\n\n"
+                f"PR Activity Timeline:\n{tl_ctx}\n\n"
+                f"Findings:\n{findings_ctx or 'None'}\n\n"
+                f"Diff:\n{diff_src[:12000]}\n\n"
+                f"Reviewer @{user.github_login} asks: {question_text}\n"
+                f"Reply concisely in Chinese Markdown with root-cause analysis and concrete file/line code adjustments."
+            )
+            ai_msg = await llm.ainvoke(prompt)
+            answer_md = (
+                str(ai_msg.content)
+                if isinstance(ai_msg.content, str)
+                else str(ai_msg.content)
+            ).strip()
+        except Exception as exc:
+            logger.warning("Live sub2api Q&A fallback to deterministic analyzer: %s", exc)
+
+    if not answer_md:
+        answer_md = _build_grounded_specialist_answer(
+            question=question_text,
+            pr=pr,
+            repo=repo,
+            findings=findings,
+            conflicts=conflicts,
+            pack_skills=pack.skills,
+            ci_summary=ci_data,
+            timeline=timeline_data,
+        )
+
+    r_event: dict[str, Any] | None = None
+    if target_run is not None:
+        r_event = await container.event_bus.emit(
+            session,
+            review_run_id=target_run.id,
+            tenant_id=repo.tenant_id,
+            event_type="agent_reply",
+            agent_name="chief_reviewer",
+            title=f"回复 @{user.github_login} 的技术追问",
+            payload={"answer_markdown": answer_md, "model": model_used},
+        )
+    await session.flush()
+
+    return {
+        "ok": True,
+        "model": model_used,
+        "answer_markdown": answer_md,
+        "question_event": q_event,
+        "reply_event": r_event,
+    }

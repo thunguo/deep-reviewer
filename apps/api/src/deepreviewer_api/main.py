@@ -1,0 +1,127 @@
+"""FastAPI Control Plane entrypoint for DeepReviewer."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from reviewer_core.config import Settings, get_settings
+from reviewer_core.persistence import ReviewRun, ReviewStatus
+from reviewer_core.sandbox import WorkspaceRuntime
+from sqlalchemy import select
+
+from deepreviewer_api.deps import AppContainer, build_container
+from deepreviewer_api.routes import (
+    admin,
+    auth,
+    conflicts_and_patrol,
+    prs,
+    repositories,
+    reviews,
+    webhooks,
+    workspaces,
+)
+from deepreviewer_api.routes import settings as settings_routes
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    runtime_override: WorkspaceRuntime | None = None,
+    launch_dbos: bool = False,
+) -> FastAPI:
+    cfg = settings or get_settings()
+    container: AppContainer = build_container(
+        cfg, runtime_override=runtime_override, enable_dbos=launch_dbos
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await container.db.create_tables()
+        await container.persistence.setup()
+        # Recover any orphaned QUEUED/RUNNING review runs left behind by an abrupt server restart
+        try:
+            async with container.db.session() as recovery_sess:
+                orphaned = list(
+                    (
+                        await recovery_sess.execute(
+                            select(ReviewRun).where(
+                                ReviewRun.status.in_(
+                                    [ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value]
+                                )
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if orphaned:
+                    now = datetime.now(UTC)
+                    for r in orphaned:
+                        r.status = ReviewStatus.FAILED.value
+                        r.error_message = "服务重启中断了该轮后台审查，可点击「重新发起审查」继续。"
+                        r.completed_at = now
+                    await recovery_sess.flush()
+                    logger.info("Recovered %d orphaned running review run(s) on startup", len(orphaned))
+        except Exception as exc:
+            logger.warning("Startup orphaned review recovery skipped: %s", exc)
+        if launch_dbos:
+            await container.dbos_controller.init_and_launch_async(
+                db=container.db,
+                lifecycle=container.lifecycle,
+                patrol_service=container.patrol_service,
+                cipher=container.cipher,
+                orchestrator=container.orchestrator,
+            )
+        app.state.container = container
+        yield
+        if launch_dbos:
+            container.dbos_controller.shutdown()
+        await container.persistence.close()
+        await container.db.close()
+
+    app = FastAPI(
+        title="DeepReviewer Cloud API",
+        version="0.2.0",
+        description="Community RBAC & Per-User OAuth DeepAgents Code Review Control Plane",
+        lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[cfg.web_base_url, "http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health", tags=["system"])
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "deepreviewer-api",
+            "sandbox_driver": container.runtime.driver_name,
+            "packs_loaded": [p.pack_id for p in container.pack_registry.list_packs()],
+            "langgraph_postgres": container.persistence.is_postgres,
+            "dbos_launched": container.dbos_controller.launched,
+            "zero_trust_no_merge": True,
+        }
+
+    app.include_router(auth.router)
+    app.include_router(admin.router)
+    app.include_router(prs.router)
+    app.include_router(settings_routes.router)
+    app.include_router(repositories.router)
+    app.include_router(reviews.router)
+    app.include_router(workspaces.router)
+    app.include_router(conflicts_and_patrol.router)
+    app.include_router(webhooks.router)
+    return app
+
+
+app = create_app()

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "deepreviewer-worker"
+version = "0.1.0"
+description = "DBOS durable workflow worker for concurrent PR reviews, daily PR patrol, and 48h workspace TTL reaping"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pack-sdk",
+    "reviewer-core",
+]
+
+[tool.uv.sources]
+pack-sdk = { workspace = true }
+reviewer-core = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deepreviewer_worker"]

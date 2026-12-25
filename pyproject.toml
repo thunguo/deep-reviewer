@@ -1,0 +1,61 @@
+[project]
+name = "deepreviewer-workspace"
+version = "0.1.0"
+description = "DeepReviewer: Multi-tenant cloud AI Code Review platform built on LangChain DeepAgents with Apache Seata-Go flagship expert pack"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pack-sdk",
+    "reviewer-core",
+    "deepreviewer-api",
+    "deepreviewer-worker",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "pytest-timeout>=2.3.1",
+    "ruff>=0.9.0",
+    "mypy>=1.14.0",
+    "respx>=0.22.0",
+    "asgi-lifespan>=2.1.0",
+]
+
+[tool.uv.workspace]
+members = [
+    "packages/pack_sdk",
+    "packages/reviewer_core",
+    "apps/api",
+    "apps/worker",
+]
+
+[tool.uv.sources]
+pack-sdk = { workspace = true }
+reviewer-core = { workspace = true }
+deepreviewer-api = { workspace = true }
+deepreviewer-worker = { workspace = true }
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["packages", "apps", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S"]
+ignore = ["S101", "S603", "S607", "S105", "S106", "E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B", "SIM", "ASYNC221"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-v --tb=short"
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
+mypy_path = "packages/pack_sdk/src:packages/reviewer_core/src:apps/api/src:apps/worker/src"

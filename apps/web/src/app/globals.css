@@ -1,0 +1,337 @@
+@import "tailwindcss";
+@import "@git-diff-view/react/styles/diff-view-pure.css";
+
+/* ==========================================================================
+   DeepReviewer Production Design System
+   Synthesizing BeautifulUI + Aceternity + ReactBits + Transitions.dev + 21st.dev
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Outer matte shell vs inset elevated workspace sheet (Linear / Cursor / BeautifulUI) */
+  --shell: #07080b;
+  --background: #0b0c10;
+  --foreground: #f4f5f8;
+
+  --rail: #090a0e;
+  --card: #111319;
+  --card-foreground: #f4f5f8;
+
+  --popover: #13151c;
+  --popover-foreground: #f4f5f8;
+
+  --primary: #f4f5f8;
+  --primary-foreground: #090a0e;
+
+  --secondary: #181a22;
+  --secondary-foreground: #e2e4ec;
+
+  --muted: #15171f;
+  --muted-foreground: #8c90a0;
+
+  --accent: #1c1f29;
+  --accent-foreground: #f4f5f8;
+
+  --destructive: #e11d48;
+  --destructive-foreground: #fff1f2;
+
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.145);
+  --input: rgba(255, 255, 255, 0.1);
+  --ring: rgba(129, 140, 248, 0.45);
+
+  --code-bg: #08090d;
+
+  /* Jewel-toned AI Agent Signature Accent */
+  --ai-accent: #818cf8;
+  --ai-accent-soft: rgba(129, 140, 248, 0.12);
+  --ai-accent-border: rgba(129, 140, 248, 0.28);
+
+  /* Semantic Status Signals */
+  --tone-emerald: #10b981;
+  --tone-emerald-fg: #6ee7b7;
+  --tone-emerald-bg: rgba(16, 185, 129, 0.1);
+  --tone-emerald-border: rgba(52, 211, 153, 0.24);
+
+  --tone-amber: #f59e0b;
+  --tone-amber-fg: #fcd34d;
+  --tone-amber-bg: rgba(245, 158, 11, 0.1);
+  --tone-amber-border: rgba(251, 191, 36, 0.25);
+
+  --tone-rose: #f43f5e;
+  --tone-rose-fg: #fda4af;
+  --tone-rose-bg: rgba(244, 63, 94, 0.11);
+  --tone-rose-border: rgba(251, 113, 133, 0.26);
+
+  --tone-blue: #6366f1;
+  --tone-blue-fg: #a5b4fc;
+  --tone-blue-bg: rgba(99, 102, 241, 0.12);
+  --tone-blue-border: rgba(129, 140, 248, 0.28);
+
+  /* Tactile BeautifulUI / Raycast elevation shadows */
+  --shadow-card:
+    0 1px 0 0 rgba(255, 255, 255, 0.055) inset,
+    0 10px 28px -14px rgba(0, 0, 0, 0.65);
+  --shadow-floating:
+    0 1px 0 0 rgba(255, 255, 255, 0.09) inset,
+    0 24px 54px -12px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  /* Transitions.dev timing tokens */
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.light-theme {
+  color-scheme: light;
+
+  --shell: #f1f3f7;
+  --background: #ffffff;
+  --foreground: #0f1117;
+
+  --rail: #f6f7fa;
+  --card: #ffffff;
+  --card-foreground: #0f1117;
+
+  --popover: #ffffff;
+  --popover-foreground: #0f1117;
+
+  --primary: #14161e;
+  --primary-foreground: #ffffff;
+
+  --secondary: #f2f4f8;
+  --secondary-foreground: #181a22;
+
+  --muted: #f3f4f8;
+  --muted-foreground: #5f6475;
+
+  --accent: #eceef4;
+  --accent-foreground: #0f1117;
+
+  --destructive: #be123c;
+  --destructive-foreground: #ffffff;
+
+  --border: rgba(15, 17, 23, 0.085);
+  --border-strong: rgba(15, 17, 23, 0.16);
+  --input: rgba(15, 17, 23, 0.12);
+  --ring: rgba(79, 70, 229, 0.35);
+
+  --code-bg: #f7f8fb;
+
+  --ai-accent: #4f46e5;
+  --ai-accent-soft: rgba(79, 70, 229, 0.08);
+  --ai-accent-border: rgba(79, 70, 229, 0.22);
+
+  --tone-emerald: #059669;
+  --tone-emerald-fg: #047857;
+  --tone-emerald-bg: rgba(5, 150, 105, 0.08);
+  --tone-emerald-border: rgba(5, 150, 105, 0.22);
+
+  --tone-amber: #d97706;
+  --tone-amber-fg: #b45309;
+  --tone-amber-bg: rgba(217, 119, 6, 0.09);
+  --tone-amber-border: rgba(217, 119, 6, 0.24);
+
+  --tone-rose: #be123c;
+  --tone-rose-fg: #9f1239;
+  --tone-rose-bg: rgba(190, 18, 60, 0.08);
+  --tone-rose-border: rgba(190, 18, 60, 0.22);
+
+  --tone-blue: #4f46e5;
+  --tone-blue-fg: #4338ca;
+  --tone-blue-bg: rgba(79, 70, 229, 0.08);
+  --tone-blue-border: rgba(79, 70, 229, 0.22);
+
+  --shadow-card:
+    0 1px 2px rgba(15, 17, 23, 0.04),
+    0 10px 24px -12px rgba(15, 17, 23, 0.08);
+  --shadow-floating:
+    0 20px 48px -12px rgba(15, 17, 23, 0.16),
+    0 4px 12px -2px rgba(15, 17, 23, 0.08),
+    0 0 0 1px rgba(15, 17, 23, 0.08);
+}
+
+@theme inline {
+  --color-shell: var(--shell);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-rail: var(--rail);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-code-bg: var(--code-bg);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background-color: var(--shell);
+    color: var(--foreground);
+    font-family:
+      var(--font-geist-sans),
+      "PingFang SC",
+      "Hiragino Sans GB",
+      "Noto Sans SC",
+      -apple-system,
+      BlinkMacSystemFont,
+      sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    caret-color: var(--ai-accent);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: var(--ai-accent-soft);
+    color: var(--foreground);
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  :focus-visible {
+    outline: 1.5px solid var(--ring);
+    outline-offset: 1px;
+  }
+}
+
+.font-mono-code {
+  font-family:
+    var(--font-geist-mono),
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-card {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+}
+
+.surface-floating {
+  background-color: var(--popover);
+  box-shadow: var(--shadow-floating);
+}
+
+/* Architectural subtle dot matrix canvas background */
+.bg-dot-grid {
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* BeautifulUI pixel-grid loader & shimmer keyframes */
+@keyframes bui-pixel-on {
+  0%,
+  100% {
+    opacity: 0.16;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes dr-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.dr-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 25%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 75%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: dr-shimmer 2.2s linear infinite;
+}
+
+/* Subtle native scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(135, 140, 158, 0.22) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: rgba(135, 140, 158, 0.22);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(135, 140, 158, 0.38);
+}
+
+/* Harmonize @git-diff-view/react to match Cursor / Zed obsidian & porcelain */
+.dr-diff-host .diff-tailwindcss-wrapper {
+  font-family:
+    var(--font-geist-mono),
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.dr-diff-host .diff-view-wrapper {
+  border-radius: 0 !important;
+}
+
+.dr-diff-host table {
+  font-size: 12.75px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

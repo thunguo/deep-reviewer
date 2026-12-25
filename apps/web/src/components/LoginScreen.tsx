@@ -1,0 +1,125 @@
+"use client";
+
+import { ArrowRight, GitBranch, Moon, Sun } from "lucide-react";
+import { API_BASE } from "@/lib/api";
+import type { AuthConfigData } from "@/lib/types";
+import { getRoleMeta } from "@/lib/format";
+import { QuietBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+
+interface LoginScreenProps {
+  darkTheme: boolean;
+  authConfig?: AuthConfigData;
+  onToggleTheme: () => void;
+  onPersonaLogin: (login: string, name: string) => void;
+  isBusy: boolean;
+}
+
+export function LoginScreen({
+  darkTheme,
+  authConfig,
+  onToggleTheme,
+  onPersonaLogin,
+  isBusy,
+}: LoginScreenProps) {
+  const devAccounts = authConfig?.enable_dev_auth
+    ? authConfig.dev_accounts
+    : [];
+
+  return (
+    <div className="relative flex min-h-screen flex-col items-center justify-center bg-shell px-4 text-foreground">
+      {/* Theme Toggle */}
+      <div className="fixed right-5 top-5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={onToggleTheme}
+          aria-label={darkTheme ? "切换浅色模式" : "切换深色模式"}
+        >
+          {darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </Button>
+      </div>
+
+      {/* Centered Focused Sign-In Card */}
+      <main className="w-full max-w-[400px]">
+        <div className="rounded-xl border border-border bg-background p-7 shadow-lg">
+          {/* Brand */}
+          <div className="flex flex-col items-center text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-card">
+              <svg width="22" height="22" viewBox="0 0 20 20" aria-hidden="true">
+                <path
+                  d="M4.5 10H9L11.8 6.8H15.5M9 10L11.8 13.2H15.5"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  fill="none"
+                />
+                <circle cx="4.5" cy="10" r="1.7" fill="var(--tone-emerald)" />
+                <circle cx="15.5" cy="6.8" r="1.7" fill="var(--ai-accent)" />
+                <circle cx="15.5" cy="13.2" r="1.7" fill="var(--tone-rose)" />
+              </svg>
+            </div>
+
+            <h1 className="mt-4 text-lg font-semibold tracking-[-0.02em] text-foreground">
+              Seata-Go Review
+            </h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Apache Seata-Go 社区代码审查工作台
+            </p>
+          </div>
+
+          {/* Primary GitHub OAuth Sign-In */}
+          <div className="mt-6">
+            <a
+              href={`${API_BASE}/api/auth/github/login`}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              <GitBranch className="h-4 w-4" />
+              <span>使用 GitHub 账号登录</span>
+            </a>
+          </div>
+
+          {/* Dev Quick Sign-In (Only rendered when backend ENABLE_DEV_AUTH=true) */}
+          {devAccounts.length > 0 && (
+            <div className="mt-6 border-t border-border pt-5">
+              <div className="mb-2.5 text-xs font-medium text-muted-foreground">
+                开发环境快捷登录
+              </div>
+
+              <div className="space-y-2">
+                {devAccounts.map((acc) => {
+                  const rm = getRoleMeta(acc.role);
+                  return (
+                    <button
+                      key={acc.github_login}
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onPersonaLogin(acc.github_login, acc.name)}
+                      className="group flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-accent disabled:opacity-50 cursor-pointer"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary font-mono-code text-xs font-semibold uppercase text-foreground">
+                          {acc.github_login.slice(0, 1)}
+                        </span>
+                        <span className="truncate font-mono-code text-sm font-medium text-foreground">
+                          @{acc.github_login}
+                        </span>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <QuietBadge tone={rm.tone}>{rm.label}</QuietBadge>
+                        <ArrowRight className="h-3.5 w-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
