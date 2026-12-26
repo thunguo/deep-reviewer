@@ -1,0 +1,408 @@
+name: Build & Deploy Production
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force_deploy_scope:
+        description: "Force deploy scope (auto / backend / web / all)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - backend
+          - web
+          - all
+      rebuild_sandbox:
+        description: "Force rebuild Seata-Go Docker sandbox image on VPS"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  APP_DIR: /opt/deep-reviewer
+  NEXT_PUBLIC_API_BASE_URL: https://seata.thunguo.space
+
+jobs:
+  # ===========================================================================
+  # Stage 1: 云端校验 + 按需构建前端产物（完全运行在 GitHub Runner，不消耗 VPS 资源）
+  # 若有新 commit 合入 main，正在运行中的旧构建会被立刻取消。
+  # ===========================================================================
+  build-and-verify:
+    name: Verify & Build (GitHub Runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: deepreviewer-build-main
+      cancel-in-progress: true
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: deepreviewer
+          POSTGRES_PASSWORD: deepreviewer
+          POSTGRES_DB: deepreviewer
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U deepreviewer -d deepreviewer"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    outputs:
+      should_deploy: ${{ steps.changes.outputs.should_deploy }}
+      backend_changed: ${{ steps.changes.outputs.backend_changed }}
+      py_deps_changed: ${{ steps.changes.outputs.py_deps_changed }}
+      migrations_changed: ${{ steps.changes.outputs.migrations_changed }}
+      systemd_changed: ${{ steps.changes.outputs.systemd_changed }}
+      web_changed: ${{ steps.changes.outputs.web_changed }}
+      web_deps_changed: ${{ steps.changes.outputs.web_deps_changed }}
+      sandbox_changed: ${{ steps.changes.outputs.sandbox_changed }}
+
+    steps:
+      - name: Checkout repository (full history for accurate diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup SSH to query currently deployed SHA (read-only)
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Detect cumulative changes since VPS deployed commit
+        id: changes
+        run: |
+          DEPLOYED_SHA=$(ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o ConnectTimeout=10 \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+            "git -C ${APP_DIR} rev-parse HEAD" 2>/dev/null || echo "")
+
+          echo "VPS currently deployed SHA: ${DEPLOYED_SHA:-<unknown>}"
+          echo "Target commit SHA:          ${GITHUB_SHA}"
+
+          FORCE_SCOPE="${{ inputs.force_deploy_scope || 'auto' }}"
+          FORCE_SANDBOX="${{ inputs.rebuild_sandbox || 'false' }}"
+
+          backend=false
+          py_deps=false
+          migrations=false
+          systemd=false
+          web=false
+          web_deps=false
+          sandbox=false
+
+          if [[ "$FORCE_SCOPE" == "all" ]]; then
+            backend=true; py_deps=true; migrations=true; systemd=true; web=true; web_deps=true
+          elif [[ "$FORCE_SCOPE" == "backend" ]]; then
+            backend=true; py_deps=true; migrations=true; systemd=true
+          elif [[ "$FORCE_SCOPE" == "web" ]]; then
+            web=true; web_deps=true
+          else
+            if [[ -n "$DEPLOYED_SHA" ]] && git cat-file -e "${DEPLOYED_SHA}^{commit}" 2>/dev/null; then
+              CHANGED_FILES=$(git diff --name-only "${DEPLOYED_SHA}" "${GITHUB_SHA}")
+            else
+              CHANGED_FILES="packages/ apps/api/ apps/worker/ apps/web/ pyproject.toml"
+            fi
+
+            echo "Changed files since VPS HEAD:"
+            echo "$CHANGED_FILES"
+
+            echo "$CHANGED_FILES" | grep -qE '^(packages/|apps/api/|apps/worker/|packs/)' && backend=true || true
+            echo "$CHANGED_FILES" | grep -qE '^(pyproject\.toml|uv\.lock|packages/[^/]+/pyproject\.toml|apps/[^/]+/pyproject\.toml)$' && { py_deps=true; backend=true; } || true
+            echo "$CHANGED_FILES" | grep -qE '^packages/reviewer_core/migrations/' && { migrations=true; backend=true; } || true
+            echo "$CHANGED_FILES" | grep -qE '^infra/systemd/' && { systemd=true; backend=true; } || true
+            echo "$CHANGED_FILES" | grep -qE '^apps/web/' && web=true || true
+            echo "$CHANGED_FILES" | grep -qE '^apps/web/(package\.json|package-lock\.json)$' && { web_deps=true; web=true; } || true
+            echo "$CHANGED_FILES" | grep -qE '^packs/seata-go/Dockerfile\.sandbox$' && sandbox=true || true
+          fi
+
+          if [[ "$FORCE_SANDBOX" == "true" ]]; then
+            sandbox=true
+          fi
+
+          should_deploy=false
+          if [[ "$backend" == "true" || "$web" == "true" || "$sandbox" == "true" ]]; then
+            should_deploy=true
+          fi
+
+          {
+            echo "should_deploy=${should_deploy}"
+            echo "backend_changed=${backend}"
+            echo "py_deps_changed=${py_deps}"
+            echo "migrations_changed=${migrations}"
+            echo "systemd_changed=${systemd}"
+            echo "web_changed=${web}"
+            echo "web_deps_changed=${web_deps}"
+            echo "sandbox_changed=${sandbox}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Python & uv (when backend changed)
+        if: steps.changes.outputs.backend_changed == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Backend lint & tests (with ephemeral Postgres 16)
+        if: steps.changes.outputs.backend_changed == 'true'
+        run: |
+          uv sync --python 3.12
+          uv run ruff check packages apps tests
+          uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py
+
+      - name: Setup Node.js 22 (when web changed)
+        if: steps.changes.outputs.web_changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Build slim Next.js bundle on GitHub Runner (zero VPS build load)
+        if: steps.changes.outputs.web_changed == 'true'
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_API_BASE_URL: ${{ env.NEXT_PUBLIC_API_BASE_URL }}
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run build
+          tar --exclude='.next/cache' -czf "${{ runner.temp }}/web-next-bundle.tar.gz" .next
+
+      - name: Upload prebuilt Next.js bundle artifact
+        if: steps.changes.outputs.web_changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-next-bundle-${{ github.sha }}
+          path: ${{ runner.temp }}/web-next-bundle.tar.gz
+          retention-days: 1
+
+  # ===========================================================================
+  # Stage 2: 原子化低负载上线到生产 VPS
+  # cancel-in-progress: false 确保不会中途打断正在重启的服务；
+  # 若有更新的 commit 排队，GitHub 自动折叠中间版本，且上线前二次校验最新 SHA。
+  # ===========================================================================
+  deploy-prod:
+    name: Deploy to Production VPS
+    needs: build-and-verify
+    if: needs.build-and-verify.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://seata.thunguo.space
+    concurrency:
+      group: deepreviewer-deploy-prod-vps
+      cancel-in-progress: false
+
+    steps:
+      - name: Skip if a newer commit has already landed on main
+        id: fresh_check
+        if: github.event_name == 'push'
+        run: |
+          LATEST_SHA=$(git ls-remote "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" refs/heads/main | awk '{print $1}')
+          echo "Current workflow SHA: ${GITHUB_SHA}"
+          echo "Remote main HEAD SHA: ${LATEST_SHA}"
+          if [[ -n "$LATEST_SHA" && "$LATEST_SHA" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit (${LATEST_SHA}) is already on main; skipping stale deploy."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download prebuilt Next.js bundle
+        if: steps.fresh_check.outputs.skip != 'true' && needs.build-and-verify.outputs.web_changed == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-next-bundle-${{ github.sha }}
+          path: ${{ runner.temp }}
+
+      - name: Setup SSH credentials
+        if: steps.fresh_check.outputs.skip != 'true'
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Upload prebuilt .next tarball to VPS
+        if: steps.fresh_check.outputs.skip != 'true' && needs.build-and-verify.outputs.web_changed == 'true'
+        run: |
+          scp -i ~/.ssh/id_deploy -o BatchMode=yes \
+            "${{ runner.temp }}/web-next-bundle.tar.gz" \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/web-next-bundle-${{ github.sha }}.tar.gz"
+
+      - name: Execute low-impact rolling deploy on VPS
+        if: steps.fresh_check.outputs.skip != 'true'
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          BACKEND_CHANGED: ${{ needs.build-and-verify.outputs.backend_changed }}
+          PY_DEPS_CHANGED: ${{ needs.build-and-verify.outputs.py_deps_changed }}
+          MIGRATIONS_CHANGED: ${{ needs.build-and-verify.outputs.migrations_changed }}
+          SYSTEMD_CHANGED: ${{ needs.build-and-verify.outputs.systemd_changed }}
+          WEB_CHANGED: ${{ needs.build-and-verify.outputs.web_changed }}
+          WEB_DEPS_CHANGED: ${{ needs.build-and-verify.outputs.web_deps_changed }}
+          SANDBOX_CHANGED: ${{ needs.build-and-verify.outputs.sandbox_changed }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o ServerAliveInterval=15 \
+            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+            "TARGET_SHA='$TARGET_SHA' \
+             BACKEND_CHANGED='$BACKEND_CHANGED' \
+             PY_DEPS_CHANGED='$PY_DEPS_CHANGED' \
+             MIGRATIONS_CHANGED='$MIGRATIONS_CHANGED' \
+             SYSTEMD_CHANGED='$SYSTEMD_CHANGED' \
+             WEB_CHANGED='$WEB_CHANGED' \
+             WEB_DEPS_CHANGED='$WEB_DEPS_CHANGED' \
+             SANDBOX_CHANGED='$SANDBOX_CHANGED' \
+             APP_DIR='$APP_DIR' bash -s" <<'REMOTE_EOF'
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+          # 排他锁：防止与手动操作撞车
+          exec 9>/tmp/deepreviewer-deploy.lock
+          flock -w 120 9
+
+          cd "$APP_DIR"
+          echo "==> [1/6] Fetching target commit ${TARGET_SHA}"
+          git fetch origin main
+          git checkout main
+          git reset --hard "$TARGET_SHA"
+
+          # 低优先级同步 Python 依赖（仅依赖变更时执行）
+          if [[ "$PY_DEPS_CHANGED" == "true" ]]; then
+            echo "==> [2/6] Syncing Python dependencies (nice/ionice)"
+            nice -n 15 ionice -c3 uv sync --python 3.12 --no-dev
+          else
+            echo "==> [2/6] Python deps unchanged, skipping uv sync"
+          fi
+
+          # 数据库迁移（仅 migrations 变更时执行）
+          if [[ "$MIGRATIONS_CHANGED" == "true" ]]; then
+            echo "==> [2.5/6] Running Alembic migrations"
+            .venv/bin/alembic upgrade head
+          fi
+
+          # 可选重建沙箱镜像（仅 Dockerfile.sandbox 变更或手动触发）
+          if [[ "$SANDBOX_CHANGED" == "true" ]]; then
+            echo "==> [3/6] Rebuilding Seata-Go sandbox Docker image (low priority)"
+            nice -n 15 ionice -c3 docker build \
+              -t deepreviewer/sandbox-seata-go:go1.20-go1.25 \
+              -f packs/seata-go/Dockerfile.sandbox packs/seata-go
+          fi
+
+          # 同步 systemd 单元文件（仅变更时）
+          if [[ "$SYSTEMD_CHANGED" == "true" ]]; then
+            echo "==> [3.5/6] Updating systemd unit files"
+            APP_USER="$(id -un)"
+            for svc in deepreviewer-api deepreviewer-worker deepreviewer-web; do
+              sed \
+                -e "s|__APP_DIR__|${APP_DIR}|g" \
+                -e "s|__APP_USER__|${APP_USER}|g" \
+                -e "s|__USER_HOME__|${HOME}|g" \
+                "${APP_DIR}/infra/systemd/${svc}.service" | sudo tee "/etc/systemd/system/${svc}.service" >/dev/null
+            done
+            sudo systemctl daemon-reload
+          fi
+
+          # 后端串行平滑重启（先温和等待进行中的 AI Review，再逐个重启避免 2c/2G 尖峰）
+          if [[ "$BACKEND_CHANGED" == "true" ]]; then
+            echo "==> [4/6] Checking in-flight AI review runs before restarting backend..."
+            PGUSER=$(docker exec deepreviewer-postgres printenv POSTGRES_USER 2>/dev/null || echo "deepreviewer")
+            PGDB=$(docker exec deepreviewer-postgres printenv POSTGRES_DB 2>/dev/null || echo "deepreviewer")
+            for i in $(seq 1 12); do
+              RUNNING=$(docker exec deepreviewer-postgres psql -U "$PGUSER" -d "$PGDB" -t -A \
+                -c "SELECT count(*) FROM review_runs WHERE status = 'RUNNING';" 2>/dev/null || echo "0")
+              if [[ "${RUNNING:-0}" == "0" ]]; then
+                break
+              fi
+              echo "    ${RUNNING} review(s) currently RUNNING; waiting 5s (${i}/12)..."
+              sleep 5
+            done
+
+            echo "==> Restarting deepreviewer-api..."
+            sudo systemctl restart deepreviewer-api
+            API_OK=false
+            for _ in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then
+                API_OK=true
+                break
+              fi
+              sleep 1
+            done
+            if [[ "$API_OK" != "true" ]]; then
+              echo "ERROR: deepreviewer-api failed health check!"
+              sudo journalctl -u deepreviewer-api -n 40 --no-pager
+              exit 1
+            fi
+            echo "    deepreviewer-api healthy."
+
+            echo "==> Restarting deepreviewer-worker..."
+            sudo systemctl restart deepreviewer-worker
+            sleep 2
+            systemctl is-active deepreviewer-worker
+          else
+            echo "==> [4/6] Backend unchanged, keeping api & worker running uninterrupted"
+          fi
+
+          # 前端原子替换预构建产物 + 自动回滚保护（零 VPS 构建开销）
+          if [[ "$WEB_CHANGED" == "true" ]]; then
+            echo "==> [5/6] Deploying prebuilt Next.js bundle..."
+            BUNDLE="/tmp/web-next-bundle-${TARGET_SHA}.tar.gz"
+            if [[ "$WEB_DEPS_CHANGED" == "true" ]]; then
+              echo "    package-lock.json changed; running production npm ci (nice/ionice)..."
+              (cd "${APP_DIR}/apps/web" && nice -n 15 ionice -c3 npm ci --omit=dev)
+            fi
+
+            STAGE_DIR="/tmp/web-next-stage-${TARGET_SHA}"
+            rm -rf "$STAGE_DIR"
+            mkdir -p "$STAGE_DIR"
+            tar -xzf "$BUNDLE" -C "$STAGE_DIR"
+
+            cd "${APP_DIR}/apps/web"
+            rm -rf .next.bak
+            if [[ -d .next ]]; then
+              mv .next .next.bak
+            fi
+            mv "${STAGE_DIR}/.next" .next
+            rm -rf "$STAGE_DIR" "$BUNDLE"
+
+            sudo systemctl restart deepreviewer-web
+            WEB_OK=false
+            for _ in $(seq 1 20); do
+              if curl -fsSI http://127.0.0.1:3000 >/dev/null 2>&1; then
+                WEB_OK=true
+                break
+              fi
+              sleep 1
+            done
+            if [[ "$WEB_OK" != "true" ]]; then
+              echo "ERROR: deepreviewer-web failed health check! Rolling back .next..."
+              rm -rf .next
+              [[ -d .next.bak ]] && mv .next.bak .next
+              sudo systemctl restart deepreviewer-web
+              exit 1
+            fi
+            rm -rf .next.bak
+            echo "    deepreviewer-web healthy."
+          else
+            echo "==> [5/6] Web unchanged, skipping frontend restart"
+          fi
+
+          echo "==> [6/6] Final production status check"
+          systemctl is-active deepreviewer-api deepreviewer-worker deepreviewer-web caddy
+          curl -fsS http://127.0.0.1:8000/api/health && echo ""
+          echo "Deploy of ${TARGET_SHA} completed cleanly!"
+          REMOTE_EOF

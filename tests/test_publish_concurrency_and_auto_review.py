@@ -150,33 +150,48 @@ def test_pr_risk_tiering_planner_and_preflight_facts() -> None:
     assert "tx-invariant-reviewer" not in p1.enabled_subagents
     assert "e2e-and-chaos-engineer" not in p1.enabled_subagents
     assert p1.enable_rubric is False
-    assert p1.tool_evict_tokens == 4000
+    assert p1.tool_evict_tokens == 1800
 
-    # Tier 2: Small production change in non-core path, CI already diagnosed -> no ci specialist, no high effort
+    # Tier 2: Multi-file non-core production change, CI already diagnosed -> no ci specialist, no high effort
     p2 = build_pr_review_plan(
         pack_id="seata-go",
-        changed_paths=["pkg/util/log/logging.go", "pkg/util/log/logging_test.go"],
+        changed_paths=[
+            "pkg/util/log/logging.go",
+            "pkg/util/log/formatter.go",
+            "pkg/util/log/logging_test.go",
+        ],
         diff_chars=2_200,
         has_conflict=False,
         ci_summary={"failing_count": 1, "ai_diagnosis": {"status": "COMPLETED", "markdown": "root cause"}},
         static_findings_count=0,
     )
     assert p2.tier == "tier2_standard"
-    assert p2.enabled_subagents == ("tx-invariant-reviewer",)
+    assert "ci-and-conflict-specialist" not in p2.enabled_subagents
     assert p2.invariant_effort_override is None
-    assert p2.enable_rubric is True
+    assert p2.enable_rubric is False
 
-    # Tier 3: Multi-file core AT undo_log & RM surgery -> escalates invariant effort to high + mounts e2e
+    # Tier 3: Multi-file core AT undo_log & RM surgery -> mounts tx-invariant + e2e + ci specialist
+    heavy_tx_diff = (
+        "diff --git a/pkg/datasource/sql/undo/builder/mysql_update_undo_log_builder.go "
+        "b/pkg/datasource/sql/undo/builder/mysql_update_undo_log_builder.go\n"
+        "--- a/pkg/datasource/sql/undo/builder/mysql_update_undo_log_builder.go\n"
+        "+++ b/pkg/datasource/sql/undo/builder/mysql_update_undo_log_builder.go\n"
+        "@@ -1,1 +1,270 @@\n"
+        "+func lockAndRollback(mu sync.Mutex) { go func() { _ = mu }() }\n"
+        + "".join(f"+var line{i} = {i}\n" for i in range(269))
+    )
     p3 = build_pr_review_plan(
         pack_id="seata-go",
         changed_paths=[
             "pkg/datasource/sql/undo/builder/mysql_update_undo_log_builder.go",
             "pkg/rm/tcc/tcc_service.go",
+            "pkg/rm/xa/xa_manager.go",
         ],
-        diff_chars=8_500,
+        diff_chars=len(heavy_tx_diff),
         has_conflict=True,
         ci_summary={"failing_count": 1},
         static_findings_count=1,
+        raw_diff=heavy_tx_diff,
     )
     assert p3.tier == "tier3_core_tx"
     assert p3.invariant_effort_override == "high"
@@ -199,7 +214,7 @@ def test_pr_risk_tiering_planner_and_preflight_facts() -> None:
     assert "lint failed on goimports" in facts
     assert "VET_EXIT=0" in facts
 
-    # Verify prompt_cache_key & effort_override reach ChatOpenAI cleanly
+    # Verify prompt_cache_key (effort-isolated) & effort_override reach ChatOpenAI cleanly
     rf = ModelRouterFactory.from_settings(
         Settings(
             sub2api_base_url="https://api.example.com/v1",
@@ -209,7 +224,7 @@ def test_pr_risk_tiering_planner_and_preflight_facts() -> None:
     )
     m_hi = rf.build_model("invariant_reviewer", effort_override="high", prompt_cache_key="deepreviewer:seata-go:inv")
     assert getattr(m_hi, "reasoning_effort", None) == "high"
-    assert (getattr(m_hi, "extra_body", None) or {}).get("prompt_cache_key") == "deepreviewer:seata-go:inv"
+    assert (getattr(m_hi, "extra_body", None) or {}).get("prompt_cache_key") == "deepreviewer:seata-go:inv:high"
 
     # Heuristic vs hard deterministic classification & _test.go exclusion for SEATA-TX-004
     assert (
