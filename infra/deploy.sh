@@ -38,11 +38,24 @@ if [[ ! -f ".env" ]]; then
 fi
 
 chmod 600 .env
-# Load .env cleanly without executing arbitrary shell expansions
-set -a
-# shellcheck disable=SC1091
-source .env
-set +a
+# Parse .env safely (handles unquoted spaces & globs like cron expressions `0 9 * * *`)
+eval "$(python3 - <<'PY'
+import shlex
+from pathlib import Path
+
+for raw in Path(".env").read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, v = line.split("=", 1)
+    k = k.strip()
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+        v = v[1:-1]
+    if k.isidentifier():
+        print(f"export {k}={shlex.quote(v)}")
+PY
+)"
 
 for req_bin in docker uv node npm; do
   if ! command -v "$req_bin" >/dev/null 2>&1; then
