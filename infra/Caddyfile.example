@@ -1,0 +1,18 @@
+# Caddy reverse proxy template for DeepReviewer
+# Replace `review.example.com` with your production domain.
+# Caddy automatically provisions and renews Let's Encrypt TLS certificates.
+
+review.example.com {
+    encode zstd gzip
+
+    handle /api/* {
+        reverse_proxy 127.0.0.1:8000 {
+            # Required for real-time SSE review trace streaming (/api/reviews/{id}/stream)
+            flush_interval -1
+        }
+    }
+
+    handle {
+        reverse_proxy 127.0.0.1:3000
+    }
+}

@@ -141,7 +141,12 @@ cd apps/web && npm install && npm run dev
 
 打开浏览器访问 **[http://localhost:3000](http://localhost:3000)** 即可开始使用。
 
-> 也可以使用 Docker Compose 一键编排全部服务：`docker compose -f infra/docker-compose.yml up -d --build`
+> 生产服务器（Ubuntu 22.04/24.04）可使用内置一键部署脚本自动完成环境初始化、PostgreSQL 16、沙箱镜像构建、`systemd` 守护进程与 Caddy 自动 HTTPS：
+> ```bash
+> ./infra/bootstrap-ubuntu.sh
+> # 填写生产 .env（chmod 600 .env）后执行：
+> ./infra/deploy.sh --setup-caddy
+> ```
 
 ---
 
