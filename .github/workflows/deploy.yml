@@ -249,7 +249,7 @@ jobs:
 
       - name: Download prebuilt Next.js bundle
         if: steps.fresh_check.outputs.skip != 'true' && needs.build-and-verify.outputs.web_changed == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: web-next-bundle-${{ github.sha }}
           path: ${{ runner.temp }}
