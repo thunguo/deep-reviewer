@@ -183,7 +183,7 @@ jobs:
 
       - name: Upload prebuilt Next.js bundle artifact
         if: steps.changes.outputs.web_changed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-next-bundle-${{ github.sha }}
           path: ${{ runner.temp }}/web-next-bundle.tar.gz
