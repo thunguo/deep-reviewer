@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   GitPullRequest,
@@ -33,9 +33,20 @@ import { ReviewStudio } from "@/components/ReviewStudio";
 import { SettingsConsole } from "@/components/SettingsConsole";
 import { Button } from "@/components/ui/button";
 
+const THEME_STORAGE_KEY = "deepreviewer_theme";
+
+function getInitialDarkTheme() {
+  if (typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) !== "light";
+  } catch {
+    return true;
+  }
+}
+
 export function WorkbenchApp() {
   const qc = useQueryClient();
-  const [darkTheme, setDarkTheme] = useState(true);
+  const [darkTheme, setDarkTheme] = useState(getInitialDarkTheme);
   const [token, setToken] = useState<string | null>(null);
   const [authHydrated, setAuthHydrated] = useState(false);
 
@@ -79,7 +90,17 @@ export function WorkbenchApp() {
     return () => window.removeEventListener("deepreviewer:unauthorized", onUnauthorized);
   }, []);
 
-  useEffect(() => {
+  function toggleTheme() {
+    const nextDarkTheme = !darkTheme;
+    setDarkTheme(nextDarkTheme);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, nextDarkTheme ? "dark" : "light");
+    } catch {
+      // Keep the in-memory preference when browser storage is unavailable.
+    }
+  }
+
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle("light-theme", !darkTheme);
   }, [darkTheme]);
 
@@ -741,7 +762,7 @@ export function WorkbenchApp() {
       <LoginScreen
         darkTheme={darkTheme}
         authConfig={authConfigQuery.data}
-        onToggleTheme={() => setDarkTheme((d) => !d)}
+        onToggleTheme={toggleTheme}
         onPersonaLogin={handlePersonaLogin}
         isBusy={busyAction === "login"}
       />
@@ -787,7 +808,7 @@ export function WorkbenchApp() {
         devAccounts={devAccounts}
         user={user}
         darkTheme={darkTheme}
-        onToggleTheme={() => setDarkTheme((d) => !d)}
+        onToggleTheme={toggleTheme}
         onOpenCommandPalette={() => setCommandOpen(true)}
         onOpenPatDialog={() => setPatDialogOpen(true)}
         onSwitchPersona={handlePersonaLogin}
@@ -816,7 +837,7 @@ export function WorkbenchApp() {
             type="button"
             variant="ghost"
             size="icon"
-            onClick={() => setDarkTheme((d) => !d)}
+            onClick={toggleTheme}
             aria-label="切换主题"
           >
             {darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -1031,7 +1052,7 @@ export function WorkbenchApp() {
             : undefined
         }
         onToggleTrace={() => setTraceDrawerOpen((v) => !v)}
-        onToggleTheme={() => setDarkTheme((d) => !d)}
+        onToggleTheme={toggleTheme}
       />
     </div>
   );
