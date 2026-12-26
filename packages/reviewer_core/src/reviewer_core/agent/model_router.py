@@ -165,6 +165,6 @@ class ModelRouterFactory:
             openai_kwargs["reasoning_effort"] = effort
         else:
             openai_kwargs["temperature"] = temperature
-        if max_tokens is not None and max_tokens > 0:
-            openai_kwargs["max_tokens"] = max_tokens
+            if max_tokens is not None and max_tokens > 0:
+                openai_kwargs["max_tokens"] = max_tokens
         return ChatOpenAI(**openai_kwargs)  # type: ignore[arg-type]

@@ -371,3 +371,53 @@ class SoftBudgetGuardMiddleware(AgentMiddleware[Any, Any]):
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
         return await handler(self._apply_budget(request))
+
+
+class FinalTurnSynthesisMiddleware(AgentMiddleware[Any, Any]):
+    """Guarantee every agent & subagent emits its complete findings/report instead of dying mid-tool-call at run_limit."""
+
+    def __init__(self, *, synthesis_turn: int, is_chief: bool = False) -> None:
+        self._synthesis_turn = max(2, synthesis_turn)
+        self._is_chief = is_chief
+        self._calls = 0
+
+    def _apply_turn_guard(self, request: ModelRequest[Any]) -> ModelRequest[Any]:
+        self._calls += 1
+        if self._calls >= self._synthesis_turn:
+            msgs = list(request.messages)
+            instruction = (
+                "[FINAL TURN: NO MORE TOOL CALLS] Synthesize all verified evidence from `<precomputed_facts>`, "
+                "`<pr_context_bundle>`, and subagent reports right now. Output your COMPLETE Chinese Markdown review "
+                "report AND BOTH required ```review-findings-json``` and ```pr-digest-json``` blocks NOW."
+                if self._is_chief
+                else (
+                    "[FINAL TURN: NO MORE TOOL CALLS] Stop calling tools immediately and output your COMPLETE "
+                    "compact JSON findings array `[{\"rule_id\",\"severity\",\"category\",\"title\",\"file_path\","
+                    "\"line_start\",\"line_end\",\"reason\",\"fix\"}]` plus 3 concise verification bullets NOW."
+                )
+            )
+            msgs.append(HumanMessage(content=instruction))
+            return request.override(messages=msgs, tool_choice="none")
+        if self._calls == self._synthesis_turn - 1:
+            msgs = list(request.messages)
+            msgs.append(
+                HumanMessage(
+                    content="[1 TOOL TURN LEFT] Make only your final essential verification call, or output your complete findings now."
+                )
+            )
+            return request.override(messages=msgs)
+        return request
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
+    ) -> ModelResponse[Any]:
+        return handler(self._apply_turn_guard(request))
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any]:
+        return await handler(self._apply_turn_guard(request))

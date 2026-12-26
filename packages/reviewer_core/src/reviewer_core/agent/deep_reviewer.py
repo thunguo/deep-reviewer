@@ -45,6 +45,7 @@ from pack_sdk import (
 )
 from reviewer_core.agent.cost_middleware import (
     ChunkedObservationMaskingMiddleware,
+    FinalTurnSynthesisMiddleware,
     SandboxOutputSlimmerMiddleware,
     SoftBudgetGuardMiddleware,
     SubAgentGuardAndQuotaMiddleware,
@@ -355,7 +356,8 @@ def build_deep_reviewer_agent(
                 trigger=("tokens", plan.summarization_trigger_tokens),
                 keep=("tokens", 12_000),
             ),
-            ModelCallLimitMiddleware(run_limit=run_limit, exit_behavior="end"),
+            FinalTurnSynthesisMiddleware(synthesis_turn=run_limit, is_chief=is_chief),
+            ModelCallLimitMiddleware(run_limit=run_limit + 1, exit_behavior="end"),
             ModelRetryMiddleware(max_retries=2),
             ToolRetryMiddleware(max_retries=2),
         ]

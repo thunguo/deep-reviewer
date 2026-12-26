@@ -10,6 +10,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from reviewer_core.agent.cost_middleware import (
     ChunkedObservationMaskingMiddleware,
+    FinalTurnSynthesisMiddleware,
     SandboxOutputSlimmerMiddleware,
     SoftBudgetGuardMiddleware,
     SubAgentGuardAndQuotaMiddleware,
@@ -319,3 +320,29 @@ def test_incremental_review_scope_and_context_bundle(tmp_path: Path) -> None:
     )
     assert fallback_scope.is_incremental is False
     assert "force-push" in fallback_scope.reason
+
+
+def test_final_turn_synthesis_middleware_forces_clean_output_on_final_turn() -> None:
+    mw = FinalTurnSynthesisMiddleware(synthesis_turn=3, is_chief=False)
+
+    class FakeModelReq:
+        def __init__(self, m: list[Any], tc: Any = "auto") -> None:
+            self.messages = m
+            self.tool_choice = tc
+
+        def override(self, **kwargs: Any) -> FakeModelReq:
+            return FakeModelReq(
+                kwargs.get("messages", self.messages),
+                kwargs.get("tool_choice", self.tool_choice),
+            )
+
+    seen: list[FakeModelReq] = []
+    for _ in range(3):
+        mw.wrap_model_call(FakeModelReq([HumanMessage(content="audit")]), lambda r: seen.append(r))  # type: ignore[arg-type]
+
+    assert seen[0].tool_choice == "auto"
+    assert "1 TOOL TURN LEFT" in seen[1].messages[-1].content
+    assert seen[1].tool_choice == "auto"
+    assert seen[2].tool_choice == "none"
+    assert "FINAL TURN" in seen[2].messages[-1].content
+

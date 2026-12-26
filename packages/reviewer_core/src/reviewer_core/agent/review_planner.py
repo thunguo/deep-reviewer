@@ -633,7 +633,7 @@ def build_pr_review_plan(
             enable_rubric=True,
             chief_call_limit=12,
             subagent_call_limits={
-                "tx-invariant-reviewer": 10,
+                "tx-invariant-reviewer": 12,
                 "e2e-and-chaos-engineer": 8,
                 "norms-and-static-auditor": 6,
                 "ci-and-conflict-specialist": 6,
@@ -663,9 +663,9 @@ def build_pr_review_plan(
         enabled_subagents=tuple(subs),
         invariant_effort_override=None,
         enable_rubric=False,
-        chief_call_limit=10,
+        chief_call_limit=11,
         subagent_call_limits={
-            "tx-invariant-reviewer": 8,
+            "tx-invariant-reviewer": 10,
             "norms-and-static-auditor": 6,
             "ci-and-conflict-specialist": 6,
         },
