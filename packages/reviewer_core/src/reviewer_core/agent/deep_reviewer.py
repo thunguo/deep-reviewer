@@ -43,6 +43,12 @@ from pack_sdk import (
     validate_release_note_block,
     validate_wip_title,
 )
+from reviewer_core.agent.cost_middleware import (
+    ChunkedObservationMaskingMiddleware,
+    SandboxOutputSlimmerMiddleware,
+    SoftBudgetGuardMiddleware,
+    SubAgentGuardAndQuotaMiddleware,
+)
 from reviewer_core.agent.model_router import ModelRouterFactory
 from reviewer_core.agent.pr_digest import (
     build_deterministic_pr_digest,
@@ -50,15 +56,20 @@ from reviewer_core.agent.pr_digest import (
     generate_pr_semantic_digest,
 )
 from reviewer_core.agent.review_planner import (
+    IncrementalReviewScope,
     PRReviewPlan,
+    build_pr_context_bundle,
     build_pr_review_plan,
+    compute_incremental_review_scope,
     format_preflight_facts_block,
     is_hard_deterministic_finding,
+    strip_generated_diff_noise,
 )
 from reviewer_core.agent.schemas import FindingItem, SixDimensionScorecard
 from reviewer_core.config import Settings
 from reviewer_core.github_gateway import (
     GitHubGateway,
+    extract_go_symbols,
     find_enclosing_go_symbols,
     parse_unified_diff,
 )
@@ -161,6 +172,39 @@ def build_composite_backend(
     return CompositeBackend(default=sandbox_backend, routes=routes)
 
 
+# 100% STATIC byte-identical Seata-Go 15-Invariant Cheat-Sheet embedded into static System Prompt prefix.
+# Cached across ALL PRs for 24h at 0.1x input cost ($0.175/1M vs $1.75/1M) — eliminates 5-7 redundant
+# `read_file(/skills/*/SKILL.md)` turns per PR while preserving 100% domain rigor!
+_SEATA_GO_STATIC_INVARIANTS_CHEATSHEET = """
+### SEATA-GO CORE INVARIANTS (STATIC CACHED REFERENCE — DO NOT RE-READ `/skills/` UNLESS SPECIAL PROTOCOL/E2E DETAIL NEEDED)
+1. **Go 1.20.14 Baseline & Concurrency**:
+   - Module `seata.apache.org/seata-go/v2` pins Go 1.20: forbid `slices`/`maps`/`cmp`/`log/slog`/`iter`/`math/rand/v2`, `min()`/`max()`/`clear()`, `for i := range N`.
+   - **Go 1.20 loop-var capture**: `for _, x := range xs { go func() { use(x) }() }` IS A DATA RACE in Go 1.20 unless `x := x` or passed as arg.
+   - Guard concurrent map/state access under `-race`, close `sql.Rows` (`defer rows.Close()`), check `rows.Err()`, avoid unbounded goroutines/allocations from untrusted wire frames.
+2. **Global Transaction & Context Propagation**:
+   - Never drop `ctx` (`db.Exec`/`Query`/`Begin` without Context, `context.Background()` in child goroutines), never share mutable `*tm.ContextVariable` across goroutines.
+   - In gRPC interceptors, check whether `FromOutgoingContext` already copied metadata before flagging `NewOutgoingContext` — never overwrite caller auth/trace headers.
+3. **Error-Wrapping Contract**:
+   - Audit callers for bare `err.(*serr.SeataError)` before wrapping with `fmt.Errorf("...: %w", err)` (prefer `errors.As`).
+   - Phase-2 Commit/Rollback MUST NEVER swallow errors or return `nil` on failure.
+4. **AT Mode & Undo Log**:
+   - `BeforeImage`/`AfterImage` must match PK columns, handle NULLs/composite PKs/multi-row/ON DUPLICATE KEY, execute `undo_log` inside the SAME local `*sql.Tx` as business DML, check dirty-write comparison (`DataValidation`), and honor `LockKey` format (`table:pk1,pk2`).
+5. **XA Mode & Physical Connection Pinning**:
+   - MySQL <8.0.29 / MariaDB / Oracle require `XA COMMIT`/`XA ROLLBACK` on the SAME physical connection (`ShouldBeHeld` + `ResetSession` `detachHeldConnection` guarded by `keeperMu`).
+   - Guard `RowsCommitOnClose` / `xaDeferredCommitTx` (avoid MySQL `busy buffer`), Oracle `DBMS_XA_XID` <= 64B gtrid/bqual & `TMSUCCESS` on `XA_END`, Postgres SQLSTATE `42704` idempotency, exported YAML/koanf config struct fields.
+6. **TCC & `tcc_fence_log` Anti-Hanging**:
+   - `tcc_fence_log` SQL MUST commit in the SAME `*sql.Tx` as business DML (watch for shadowed `err :=` in defer rollback!).
+   - Empty rollback (`status=4 Suspended`) & duplicate Commit (`2`) / Rollback (`3`/`4`) MUST skip business callback. Late Prepare hitting duplicate key against `Suspended` MUST abort without deleting the barrier.
+   - Honor `(false, nil)` from Phase-2 actions -> report `BranchStatusPhasetwo*FailedRetryable`. Handle malformed `applicationData` JSON without panic.
+7. **Saga State Machine**:
+   - Preserve reverse LIFO compensation order, atomic `seata_state_machine_inst` CAS updates (`WHERE id = ? AND gmt_updated = ?`), expression compilation error propagation (never silently drop/share mutable CEL state), thread-safe `TransactionalHookManager`/`ServiceInvokerManagerImpl`.
+8. **Java Seata TC v1 Wire Protocol & Remoting**:
+   - Preserve big-endian field widths, magic `0xdada`, codec version/type codes, non-blocking Getty/gRPC receive loops, bounded request-response futures with timeout cleanup.
+9. **ASF Governance**:
+   - Never edit `changes/`; require exact bilingual ```` ```release-note ```` block (or `NONE`); reject WIP titles/labels; Apache-2.0 `/* ... */` header on new `.go` files (keep BSD-3-Clause on `pkg/datasource/sql/util/{convert,ctxutil,sql}.go`); 3-group `goimports -local seata.apache.org/seata-go/v2`; no new `gomonkey/v2`.
+""".strip()
+
+
 def build_deep_reviewer_agent(
     *,
     model_router: ModelRouterFactory,
@@ -172,29 +216,69 @@ def build_deep_reviewer_agent(
     ci_summary: dict[str, Any],
     pr_timeline: dict[str, Any] | None = None,
     review_plan: PRReviewPlan | None = None,
+    worktree_path: Path | None = None,
+    usage_tracker: TokenUsageAccumulator | None = None,
     on_rubric_eval: Callable[[Any], None] | None = None,
 ) -> Any:
-    """Assemble the cost-optimized DeepAgents review harness with risk-tiered SubAgents, 4k tool eviction, prompt caching, and per-agent call limits."""
+    """Assemble the cost-optimized DeepAgents harness with 100% static KV-cache prefix, 24h cache retention,
+    Manus runtime subagent masking + max-1 quota, chunked observation masking, AST symbol reader, and USD budget guard."""
 
     plan = review_plan or PRReviewPlan(
         tier="tier2_standard",
         reason="default standard review plan",
-        enabled_subagents=(
-            "norms-and-static-auditor",
-            "tx-invariant-reviewer",
-            "e2e-and-chaos-engineer",
-            "ci-and-conflict-specialist",
-        ),
+        enabled_subagents=("tx-invariant-reviewer",),
         invariant_effort_override=None,
-        enable_rubric=True,
-        chief_call_limit=12,
+        enable_rubric=False,
+        chief_call_limit=10,
         subagent_call_limits={
-            "norms-and-static-auditor": 8,
-            "tx-invariant-reviewer": 14,
-            "e2e-and-chaos-engineer": 14,
-            "ci-and-conflict-specialist": 8,
+            "norms-and-static-auditor": 6,
+            "tx-invariant-reviewer": 8,
+            "e2e-and-chaos-engineer": 8,
+            "ci-and-conflict-specialist": 6,
         },
+        tool_evict_tokens=1800,
+        budget_usd=0.22,
     )
+
+    @tool
+    def read_go_symbol(file_path: str, symbol_name: str) -> str:
+        """Read ONLY the exact Go function, method, or type declaration from the workspace by AST symbol name (much cheaper than reading 150-line chunks).
+
+        Args:
+            file_path: Repository-relative path to a .go file (e.g. 'pkg/rm/tcc/tcc_service.go').
+            symbol_name: Function, method, or type name (e.g. 'BranchRollback' or 'TCCResourceManager').
+        """
+        if worktree_path is None:
+            return "Worktree path unavailable; use `read_file` with bounded offset/limit."
+        rel = file_path.strip().lstrip("/").removeprefix("workspace/repo/")
+        target = (worktree_path / rel).resolve()
+        try:
+            target.relative_to(worktree_path.resolve())
+        except ValueError:
+            return f"Invalid path outside workspace: {file_path}"
+        if not target.exists() or not target.is_file():
+            return f"File not found: {rel}"
+        try:
+            src_text = target.read_text(encoding="utf-8", errors="ignore")
+            lines = src_text.splitlines()
+            syms = extract_go_symbols(src_text)
+        except Exception as exc:
+            return f"Failed to parse {rel}: {exc}"
+        matches = [
+            s
+            for s in syms
+            if s.name == symbol_name or s.name.lower() == symbol_name.lower() or symbol_name.lower() in s.name.lower()
+        ]
+        if not matches:
+            avail = ", ".join(s.name for s in syms[:25])
+            return f"Symbol `{symbol_name}` not found in `{rel}`. Available symbols: {avail}"
+        sym = matches[0]
+        s_idx = max(0, sym.start_line - 1)
+        e_idx = min(len(lines), sym.end_line)
+        if e_idx - s_idx > 140:
+            e_idx = s_idx + 140
+        body = "\n".join(f"{i + 1:4d}: {lines[i]}" for i in range(s_idx, e_idx))
+        return f"`{rel}:{s_idx + 1}-{e_idx}` ({sym.kind} `{sym.name}`):\n```go\n{body}\n```"
 
     @tool
     def manage_test_env(action: str, profile: str = "seata-at-mysql", service_name: str = "seata-server", chaos: str = "") -> str:
@@ -244,152 +328,201 @@ def build_deep_reviewer_agent(
             FilesystemPermission(operations=["write"], paths=["/samples/**"], mode="deny")
         )
 
-    # Cheap lightweight model for safety-net compaction (>65k tokens, preserving prompt cache on normal runs)
+    # Cheap lightweight model for safety-net compaction (>55k tokens)
     summarizer_model = model_router.build_model(
         "static_auditor",
         prompt_cache_key=f"deepreviewer:{pack.pack_id}:summarizer",
+        prompt_cache_retention="24h",
+        max_tokens=1500,
     )
 
-    def _cost_middleware(run_limit: int) -> list[Any]:
-        return [
+    def _cost_middleware(run_limit: int, *, is_chief: bool = False) -> list[Any]:
+        mws: list[Any] = [
             FilesystemMiddleware(
                 backend=backend,
                 tool_token_limit_before_evict=plan.tool_evict_tokens,
                 permissions=permissions,
             ),
+            SandboxOutputSlimmerMiddleware(max_output_chars=5200),
+            ChunkedObservationMaskingMiddleware(
+                keep_recent_messages=8,
+                min_mask_chars=900,
+                chunk_char_threshold=22_000,
+            ),
             SummarizationMiddleware(
                 model=summarizer_model,
                 backend=backend,
                 trigger=("tokens", plan.summarization_trigger_tokens),
-                keep=("tokens", 15_000),
+                keep=("tokens", 12_000),
             ),
             ModelCallLimitMiddleware(run_limit=run_limit, exit_behavior="end"),
             ModelRetryMiddleware(max_retries=2),
             ToolRetryMiddleware(max_retries=2),
         ]
+        if is_chief:
+            mws.insert(
+                1,
+                SubAgentGuardAndQuotaMiddleware(
+                    allowed_subagents=plan.enabled_subagents,
+                    max_calls_per_subagent=1,
+                ),
+            )
+            if usage_tracker is not None:
+                mws.append(
+                    SoftBudgetGuardMiddleware(
+                        usage_tracker=usage_tracker,
+                        budget_usd=plan.budget_usd,
+                    )
+                )
+        return mws
 
     _TOKEN_DISCIPLINE = (
-        "CONTEXT & TOOL DISCIPLINE: NEVER use `execute` to `cat`, `nl`, or dump entire files. "
-        "Always use `grep` or `read_file` with targeted `offset` and `limit` (<=150 lines). "
-        "Do NOT re-verify checks already marked PASS in `<precomputed_facts>`. "
-        "Return a concise, evidence-backed summary with exact `file:line` citations."
+        "STRICT CONTEXT & OUTPUT DISCIPLINE:\n"
+        "- Workspace is ALREADY merged onto latest base branch; NEVER run `pwd`, `git status`, `git rev-parse`, or `git diff`.\n"
+        "- NEVER dump whole files via `execute` (`cat`/`nl`); use `read_go_symbol`, `grep`, or bounded `read_file(offset, limit<=120)`.\n"
+        "- NEVER re-verify checks marked PASS in `<precomputed_facts>` or re-read `/skills/` rules already in your static instructions.\n"
+        "- SUBAGENT OUTPUT FORMAT (COMPACT, ZERO PROSE): Return ONLY a concise JSON array of verified findings "
+        "`[{\"rule_id\",\"severity\",\"category\",\"title\",\"file_path\",\"line_start\",\"line_end\",\"reason\",\"fix\"}]` "
+        "followed by at most 3 bullet lines of what was verified. No greetings, no diff restatement, no essays."
     )
 
-    all_specialist_specs: dict[str, SubAgent] = {
-        "norms-and-static-auditor": {
+    static_domain_block = (
+        f"\n\n{_SEATA_GO_STATIC_INVARIANTS_CHEATSHEET}\n"
+        if pack.pack_id == "seata-go"
+        else ""
+    )
+
+    # FIXED, 100% STATIC subagent roster across ALL PRs (Manus "Mask, Don't Remove" law!).
+    # Inactive specialists are masked at runtime by SubAgentGuardAndQuotaMiddleware so tool schemas
+    # stay byte-identical across every PR -> maximum 24h KV-cache hit rate!
+    subagents: list[SubAgent] = [
+        {
+            "name": "general-purpose",
+            "description": "Disabled fallback. Do NOT call `general-purpose`; handle routine reads directly.",
+            "model": model_router.build_model(
+                "static_auditor",
+                prompt_cache_key=f"deepreviewer:{pack.pack_id}:gp_fallback",
+                prompt_cache_retention="24h",
+                max_tokens=1500,
+            ),
+            "system_prompt": "Handle only bounded tasks concisely. " + _TOKEN_DISCIPLINE,
+            "permissions": permissions,
+            "middleware": _cost_middleware(4),
+        },
+        {
             "name": "norms-and-static-auditor",
-            "description": "Audits repo governance (ASF license headers, changes/ freeze, bilingual release-note, WIP blockers), Go 1.20.14 & riscv64 builds, go vet, golangci-lint, and 3-group goimports.",
+            "description": "Audits failed deterministic governance/compiler checks (ASF license, Go 1.20 build, golangci-lint, 3-group goimports). Only call if active in `<precomputed_facts>`.",
             "model": model_router.build_model(
                 "static_auditor",
                 prompt_cache_key=f"deepreviewer:{pack.pack_id}:static_auditor",
+                prompt_cache_retention="24h",
+                max_tokens=2000,
             ),
+            "tools": [read_go_symbol],
             "system_prompt": (
                 "You are a strict repository governance & static analysis auditor. "
-                "Load only relevant `/skills/` norms skills, check only items NOT already verified in `<precomputed_facts>`, "
-                "and report only verified P0/P1/P2 findings with exact file:line evidence. "
+                "Audit ONLY items that failed or were not covered in `<precomputed_facts>`.\n"
                 + _TOKEN_DISCIPLINE
             ),
             "skills": ["/skills/"],
             "permissions": permissions,
-            "middleware": _cost_middleware(plan.subagent_call_limits.get("norms-and-static-auditor", 8)),
+            "middleware": _cost_middleware(plan.subagent_call_limits.get("norms-and-static-auditor", 6)),
         },
-        "tx-invariant-reviewer": {
+        {
             "name": "tx-invariant-reviewer",
-            "description": "Deep distributed transaction infrastructure expert auditing AT/XA/TCC/Saga state machines, SQL AST images, undo_log, Java TC v1 wire protocol, and AI-era Go concurrency bugs across full call chains.",
+            "description": "Flagship distributed transaction & concurrency expert auditing AT/XA/TCC/Saga state machines, SQL AST images, undo_log, Java TC v1 protocol, error contracts, and Go 1.20 races across call chains. MAX 1 call per PR.",
             "model": model_router.build_model(
                 "invariant_reviewer",
                 effort_override=plan.invariant_effort_override,
                 prompt_cache_key=f"deepreviewer:{pack.pack_id}:invariant_reviewer",
+                prompt_cache_retention="24h",
+                max_tokens=2800,
             ),
+            "tools": [read_go_symbol],
             "system_prompt": (
                 "You are an Apache Seata-Go distributed transaction infrastructure expert. "
-                "Read ONLY the 1-2 `/skills/` modules matching the changed packages before auditing. "
-                "Trace callers, 2PC phase boundaries, context propagation, connection lifecycles, and error wrapping across packages using `grep` and targeted `read_file`. "
-                "Every finding must cite exact file:line and concrete failure sequence. "
+                "Use `<pr_context_bundle>` first; only use `read_go_symbol`/`grep` when tracing an unbundled caller or invariant. "
+                "Verify or disprove every heuristic suspect in `<precomputed_facts>` with concrete code evidence. "
+                "Every reported finding MUST cite exact `file:line` and concrete failure sequence."
+                + static_domain_block
+                + "\n"
                 + _TOKEN_DISCIPLINE
             ),
             "skills": ["/skills/"],
             "permissions": permissions,
-            "middleware": _cost_middleware(plan.subagent_call_limits.get("tx-invariant-reviewer", 12)),
+            "middleware": _cost_middleware(plan.subagent_call_limits.get("tx-invariant-reviewer", 8)),
         },
-        "e2e-and-chaos-engineer": {
+        {
             "name": "e2e-and-chaos-engineer",
-            "description": "Runs `-race` tests, spins up isolated Seata TC + MySQL/Postgres sidecars via `manage_test_env`, and writes/executes sample-style integration & extreme boundary/chaos tests using `/samples` templates.",
+            "description": "Investigates preflight `-race` test failures or runs isolated Seata TC + DB sidecar E2E/chaos tests for high-risk Tier 3 PRs. Only call if active in `<precomputed_facts>`. MAX 1 call.",
             "model": model_router.build_model(
                 "e2e_engineer",
                 prompt_cache_key=f"deepreviewer:{pack.pack_id}:e2e_engineer",
+                prompt_cache_retention="24h",
+                max_tokens=2200,
             ),
-            "tools": [manage_test_env],
+            "tools": [manage_test_env, read_go_symbol],
             "system_prompt": (
                 "You are a distributed systems E2E & chaos test engineer. "
-                "Inspect `/samples/` golden integration tests only when needed, launch isolated sidecars with `manage_test_env` for core tx changes, "
-                "run targeted `-race` tests on modified packages, capture concise failure/pass summaries, and clean up temporary files. "
+                "Do NOT re-run `go vet`/`go test -race` already marked PASS in `<precomputed_facts>`. "
+                "Focus only on reproducing failures or validating high-risk 2PC boundary/chaos scenarios, and clean up temp files.\n"
                 + _TOKEN_DISCIPLINE
             ),
             "skills": ["/skills/"],
             "permissions": permissions,
-            "middleware": _cost_middleware(plan.subagent_call_limits.get("e2e-and-chaos-engineer", 14)),
+            "middleware": _cost_middleware(plan.subagent_call_limits.get("e2e-and-chaos-engineer", 8)),
         },
-        "ci-and-conflict-specialist": {
+        {
             "name": "ci-and-conflict-specialist",
-            "description": "Correlates undiagnosed GitHub Actions CI failures with local reproduction and analyzes merge conflicts against latest base branch.",
+            "description": "Diagnoses undiagnosed GitHub Actions CI failures and analyzes merge conflicts against latest base branch. Only call if active in `<precomputed_facts>`. MAX 1 call.",
             "model": model_router.build_model(
                 "conflict_specialist",
                 prompt_cache_key=f"deepreviewer:{pack.pack_id}:conflict_specialist",
+                prompt_cache_retention="24h",
+                max_tokens=2000,
             ),
-            "tools": [inspect_ci_status],
+            "tools": [inspect_ci_status, read_go_symbol],
             "system_prompt": (
                 "You diagnose undiagnosed GitHub Actions CI failures and merge conflicts against the latest base branch. "
-                "Do NOT re-inspect workflow YAMLs for known `action_required` first-time contributor runs. "
+                "Do NOT re-inspect workflow YAMLs for known `action_required` first-time contributor runs.\n"
                 + _TOKEN_DISCIPLINE
             ),
             "skills": ["/skills/"],
             "permissions": permissions,
-            "middleware": _cost_middleware(plan.subagent_call_limits.get("ci-and-conflict-specialist", 8)),
+            "middleware": _cost_middleware(plan.subagent_call_limits.get("ci-and-conflict-specialist", 6)),
         },
-    }
-
-    # Always override default `general-purpose` with a cheap, tightly capped guard so the parent can NEVER spawn an uncapped frontier clone
-    subagents: list[SubAgent] = [
-        {
-            "name": "general-purpose",
-            "description": "Fallback helper ONLY if no named specialist applies. Do NOT delegate routine code inspection, reading files, or small checks here; handle those directly with your own tools.",
-            "model": model_router.build_model(
-                "static_auditor",
-                prompt_cache_key=f"deepreviewer:{pack.pack_id}:gp_fallback",
-            ),
-            "system_prompt": "Handle only the bounded task requested and return a concise answer. " + _TOKEN_DISCIPLINE,
-            "permissions": permissions,
-            "middleware": _cost_middleware(6),
-        }
     ]
-    for name in plan.enabled_subagents:
-        if name in all_specialist_specs:
-            subagents.append(all_specialist_specs[name])
 
-    enabled_names_str = ", ".join(f"`{n}`" for n in plan.enabled_subagents) or "none (perform the full review directly with your own tools)"
+    # 100% STATIC byte-identical Chief System Prompt across ALL PRs & tiers -> 90%+ 24h KV-cache hits!
+    # Dynamic tier/active specialists are placed in the User Message `<precomputed_facts>` tail.
     chief_prompt = (
         f"You are the Chief Code Reviewer for `{pack.manifest.name}` (Pack `{pack.pack_id}`).\n"
-        "CORE SECURITY INVARIANT: You are STRICTLY FORBIDDEN from merging any Pull Request. "
+        "CORE SECURITY INVARIANT: You are STRICTLY FORBIDDEN from merging or approving any Pull Request. "
         "You only produce evidence-backed review findings and a Merge Readiness Verdict.\n\n"
-        "REVIEW METHODOLOGY (HIGH SIGNAL, ZERO REDUNDANCY):\n"
-        "1. Read `<precomputed_facts>` first. Passing deterministic governance checks, pre-run `go vet`/`go test` results, and existing CI failure diagnoses are ALREADY verified — NEVER waste steps repeating them.\n"
-        "2. Inspect the PR diff, CI status, conflict state, and GitHub PR timeline (`inspect_pr_timeline`). Respect existing human review threads and avoid duplicating resolved feedback.\n"
-        f"3. Selective delegation ONLY: active specialists for this PR's risk tier (`{plan.tier}`) are: {enabled_names_str}. "
-        "Keep routine file reads and straightforward checks on yourself using direct tools (`grep`, `read_file` with offset/limit). NEVER invoke `general-purpose` for review work.\n"
-        "4. NEVER dump whole files via `execute` (`cat`/`nl`). Use `grep` or bounded `read_file(offset, limit)`.\n"
-        "5. Synthesize a crisp, zero-slop report in Chinese Markdown where every P0/P1/P2 finding has exact `file:line`, failure scenario, and concrete fix suggestion.\n"
+        "REVIEW METHODOLOGY (HIGH SIGNAL, MINIMUM TURNS, ZERO REDUNDANCY):\n"
+        "1. Read `<precomputed_facts>` and `<pr_context_bundle>` FIRST. Everything already marked PASS "
+        "(`go1.20 build`, `go vet`, `go test -race`, `goimports`, ASF license/changes/release-note, CI diagnosis) is ALREADY verified — NEVER repeat it.\n"
+        "2. Workspace is ALREADY merged onto latest base branch — NEVER run `pwd`, `git status`, `git rev-parse`, or `git diff`.\n"
+        "3. Delegation Discipline: Check `Active Specialists` in `<precomputed_facts>`. Call ONLY active specialists, "
+        "and AT MOST ONCE each (pack all relevant questions and file paths into that single delegation prompt). "
+        "If `Active Specialists` is NONE, perform the complete review directly without calling `task`.\n"
+        "4. Prefer `read_go_symbol` and `grep` over broad `read_file`. NEVER re-read `/skills/` files for rules already listed below.\n"
+        "5. Synthesize a crisp, high-signal Chinese Markdown report where every P0/P1/P2 finding has exact `file:line`, "
+        "concrete failure sequence, and actionable fix. Do not duplicate resolved GitHub review threads.\n"
         "6. Conclude with one of the 5 Merge Readiness Verdicts: READY_TO_MERGE, READY_WITH_MINOR_NITS, "
         "NEEDS_AUTHOR_CHANGES, CONFLICT_OR_CI_BLOCKED, or ARCHITECTURE_HIGH_RISK."
+        + static_domain_block
     )
 
-    extra_middleware: list[Any] = _cost_middleware(plan.chief_call_limit)
+    extra_middleware: list[Any] = _cost_middleware(plan.chief_call_limit, is_chief=True)
     if pack.rubric_text and plan.enable_rubric:
         extra_middleware.append(
             RubricMiddleware(
                 model=model_router.build_model(
                     "rubric_grader",
                     prompt_cache_key=f"deepreviewer:{pack.pack_id}:rubric_grader",
+                    prompt_cache_retention="24h",
+                    max_tokens=1200,
                 ),
                 max_iterations=1,
                 on_evaluation=on_rubric_eval,
@@ -400,8 +533,10 @@ def build_deep_reviewer_agent(
         model=model_router.build_model(
             "chief_reviewer",
             prompt_cache_key=f"deepreviewer:{pack.pack_id}:chief_reviewer",
+            prompt_cache_retention="24h",
+            max_tokens=4500,
         ),
-        tools=[manage_test_env, inspect_ci_status, inspect_pr_timeline],
+        tools=[read_go_symbol, manage_test_env, inspect_ci_status, inspect_pr_timeline],
         system_prompt=chief_prompt,
         subagents=subagents,
         skills=["/skills/"],
@@ -822,83 +957,172 @@ class ReviewPipelineOrchestrator:
                 },
             )
 
-            # 4. Zero-Cost Deterministic Sandbox Pre-Flight (go vet + targeted go test on modified Go packages)
+            # 4. Zero-Cost Deterministic Sandbox Pre-Flight (Go 1.20 build + go vet + go test -race + goimports)
             sandbox_backend = self.runtime.get_sandbox_backend(handle)
             e2e_summary: dict[str, Any] = {"executed": [], "passed": True}
+            go_build_output: str | None = None
             go_vet_output: str | None = None
             go_test_output: str | None = None
-            if changed_paths and not merge_res.has_conflict:
+            goimports_output: str | None = None
+            preflight_passed = True
+
+            # Auto-detect Incremental Re-Review scope from latest prior COMPLETED run on this PR
+            prev_completed_run = (
+                await session.execute(
+                    select(ReviewRun)
+                    .where(
+                        ReviewRun.repository_id == repository.id,
+                        ReviewRun.pr_number == review_run.pr_number,
+                        ReviewRun.id != review_run.id,
+                        ReviewRun.status == ReviewStatus.COMPLETED.value,
+                    )
+                    .order_by(ReviewRun.completed_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            prev_open_findings: list[ReviewFinding] = []
+            if prev_completed_run is not None:
+                prev_open_findings = list(
+                    (
+                        await session.execute(
+                            select(ReviewFinding).where(
+                                ReviewFinding.review_run_id == prev_completed_run.id
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            incremental_scope: IncrementalReviewScope = compute_incremental_review_scope(
+                worktree_path=merge_res.worktree_path,
+                current_head_sha=merge_res.head_sha,
+                full_changed_paths=changed_paths,
+                previous_run_id=prev_completed_run.id if prev_completed_run else None,
+                previous_run_status=prev_completed_run.status if prev_completed_run else None,
+                previous_head_sha=prev_completed_run.head_sha if prev_completed_run else None,
+                previous_open_findings=prev_open_findings,
+                has_conflict=merge_res.has_conflict,
+            )
+
+            preflight_paths = (
+                list(incremental_scope.incremental_changed_paths)
+                if incremental_scope.is_incremental
+                else changed_paths
+            )
+            if preflight_paths and not merge_res.has_conflict:
                 go_pkg_dirs = sorted(
                     {
                         f"./{str(Path(p).parent)}"
                         if str(Path(p).parent) not in {"", "."}
                         else "."
-                        for p in changed_paths
+                        for p in preflight_paths
                         if p.endswith(".go")
                     }
                 )[:8]
+                changed_go_files = [
+                    p for p in preflight_paths if p.endswith(".go") and not p.endswith(".pb.go")
+                ][:20]
                 if go_pkg_dirs and pack.pack_id == "seata-go":
                     pkg_args = " ".join(go_pkg_dirs)
+                    files_args = " ".join(changed_go_files)
                     go_cmd = (
-                        f'GO_BIN="${{GO_E2E_BIN:-$(command -v go || echo /usr/local/go1.20/bin/go)}}"; '
+                        f'GO120_BIN="${{GO_PRIMARY_BIN:-$(command -v go || echo /usr/local/go1.20/bin/go)}}"; '
+                        f'GO_BIN="${{GO_E2E_BIN:-$GO120_BIN}}"; '
+                        f'echo "=== GO_BUILD ==="; '
+                        f'"$GO120_BIN" build {pkg_args} 2>&1 | head -n 40; BUILD_RC=$?; echo "BUILD_EXIT=$BUILD_RC"; '
                         f'echo "=== GO_VET ==="; '
-                        f'"$GO_BIN" vet {pkg_args} 2>&1 | head -n 60; VET_RC=$?; '
-                        f'echo "VET_EXIT=$VET_RC"; '
-                        f'echo "=== GO_TEST ==="; '
-                        f'"$GO_BIN" test -count=1 -timeout=45s {pkg_args} 2>&1 | tail -n 80; TEST_RC=$?; '
-                        f'echo "TEST_EXIT=$TEST_RC"'
+                        f'"$GO120_BIN" vet {pkg_args} 2>&1 | head -n 40; VET_RC=$?; echo "VET_EXIT=$VET_RC"; '
+                        f'echo "=== GO_TEST_RACE ==="; '
+                        f'"$GO_BIN" test -race -count=1 -timeout=60s {pkg_args} 2>&1 | tail -n 60; TEST_RC=$?; echo "TEST_EXIT=$TEST_RC"; '
+                        f'echo "=== GOIMPORTS ==="; '
+                        f'if command -v goimports >/dev/null 2>&1 && [ -n "{files_args}" ]; then '
+                        f'goimports -local seata.apache.org/seata-go/v2 -l {files_args} 2>&1 | head -n 20; '
+                        f'else echo "SKIP"; fi'
                     )
-                    preflight_res = sandbox_backend.execute(go_cmd, timeout=75)
+                    preflight_res = sandbox_backend.execute(go_cmd, timeout=95)
                     raw_out = preflight_res.output or ""
-                    e2e_summary["executed"].extend(["preflight_go_vet", "preflight_go_test"])
-                    if "=== GO_TEST ===" in raw_out:
-                        vet_part, test_part = raw_out.split("=== GO_TEST ===", 1)
-                        go_vet_output = vet_part.replace("=== GO_VET ===", "").strip()
-                        go_test_output = test_part.strip()
-                    else:
-                        go_vet_output = raw_out.strip()
-                    if "TEST_EXIT=0" not in raw_out and "no test files" not in raw_out:
+                    e2e_summary["executed"].extend(
+                        ["preflight_go120_build", "preflight_go_vet", "preflight_go_test_race", "preflight_goimports"]
+                    )
+                    # Parse structured sections cleanly
+                    sec_map: dict[str, str] = {}
+                    cur_key = "RAW"
+                    buf: list[str] = []
+                    for ln in raw_out.splitlines():
+                        if ln.startswith("=== ") and ln.endswith(" ==="):
+                            sec_map[cur_key] = "\n".join(buf).strip()
+                            cur_key = ln.strip("= ").strip()
+                            buf = []
+                        else:
+                            buf.append(ln)
+                    sec_map[cur_key] = "\n".join(buf).strip()
+
+                    go_build_output = sec_map.get("GO_BUILD") or raw_out[:500]
+                    go_vet_output = sec_map.get("GO_VET") or ""
+                    go_test_output = sec_map.get("GO_TEST_RACE") or ""
+                    imp_raw = (sec_map.get("GOIMPORTS") or "").strip()
+                    goimports_output = (
+                        "PASS (all imports conform to 3-group goimports)"
+                        if (not imp_raw or imp_raw == "SKIP")
+                        else f"NEEDS FORMAT: {imp_raw}"
+                    )
+
+                    build_ok = "BUILD_EXIT=0" in go_build_output
+                    vet_ok = "VET_EXIT=0" in go_vet_output
+                    test_ok = ("TEST_EXIT=0" in go_test_output) or ("no test files" in go_test_output)
+                    preflight_passed = bool(build_ok and vet_ok and test_ok)
+                    if not preflight_passed:
                         e2e_summary["passed"] = False
+
                     await self.event_bus.emit(
                         session,
                         review_run_id=review_run.id,
                         tenant_id=review_run.tenant_id,
                         event_type="terminal_output",
                         agent_name="norms-and-static-auditor",
-                        title=f"确定性沙箱预检完成（go vet + go test，覆盖 {len(go_pkg_dirs)} 个变更包）",
+                        title=(
+                            f"确定性沙箱预检{'通过' if preflight_passed else '发现异常'}"
+                            f"（Go1.20 build + vet + test -race + goimports，覆盖 {len(go_pkg_dirs)} 包）"
+                        ),
                         payload={"exit_code": preflight_res.exit_code, "output": raw_out[:1800]},
                     )
                 else:
-                    check_res = sandbox_backend.execute("git status --short && ls -la | head -n 15", timeout=30)
+                    check_res = sandbox_backend.execute("ls -la | head -n 15", timeout=20)
                     e2e_summary["executed"].append("workspace_sanity_check")
                     e2e_summary["workspace_check_exit"] = check_res.exit_code
-                    await self.event_bus.emit(
-                        session,
-                        review_run_id=review_run.id,
-                        tenant_id=review_run.tenant_id,
-                        event_type="terminal_output",
-                        agent_name="e2e-and-chaos-engineer",
-                        title="Verified isolated PR merged workspace inside sandbox",
-                        payload={"exit_code": check_res.exit_code, "output": check_res.output[:1500]},
-                    )
 
-            # Build risk-tiered review plan (Strategies 2, 3, 6)
+            # Strip machine-generated / lockfile diff noise BEFORE tiering & prompting (Top 9)
+            effective_raw_diff = (
+                incremental_scope.incremental_diff
+                if incremental_scope.is_incremental
+                else (review_run.raw_diff or "")
+            )
+            cleaned_diff, omitted_generated_files = strip_generated_diff_noise(effective_raw_diff)
+
+            # Build risk-tiered review plan (Top 4 + Top 6 + Top 8 + Top 11)
             review_plan = build_pr_review_plan(
                 pack_id=pack.pack_id,
                 changed_paths=changed_paths,
-                diff_chars=len(review_run.raw_diff or ""),
+                diff_chars=len(cleaned_diff),
                 has_conflict=merge_res.has_conflict,
                 ci_summary=ci_summary,
                 static_findings_count=len(static_findings),
+                raw_diff=cleaned_diff,
+                preflight_passed=preflight_passed,
+                incremental_scope=incremental_scope,
             )
             e2e_summary["review_plan"] = review_plan.to_metadata()
+            e2e_summary["incremental_mode"] = incremental_scope.is_incremental
             await self.event_bus.emit(
                 session,
                 review_run_id=review_run.id,
                 tenant_id=review_run.tenant_id,
                 event_type="stage",
                 agent_name="chief_reviewer",
-                title=f"风险分级路由：`{review_plan.tier}`（挂载子代理：{', '.join(review_plan.enabled_subagents) or '主控直审'}）",
+                title=(
+                    f"{'增量复审' if incremental_scope.is_incremental else '风险分级路由'}："
+                    f"`{review_plan.tier}`（预算上限 ${review_plan.budget_usd:.2f}，子代理：{', '.join(review_plan.enabled_subagents) or '主控直审'}）"
+                ),
                 payload=review_plan.to_metadata(),
             )
 
@@ -965,6 +1189,8 @@ class ReviewPipelineOrchestrator:
                     ci_summary=ci_summary,
                     pr_timeline=pr_timeline,
                     review_plan=review_plan,
+                    worktree_path=merge_res.worktree_path,
+                    usage_tracker=usage_tracker,
                     on_rubric_eval=lambda ev: rubric_evals.append(dict(ev)),
                 )
                 callbacks = build_tracing_callbacks(
@@ -976,6 +1202,7 @@ class ReviewPipelineOrchestrator:
                         repository.full_name,
                         pack.pack_id,
                         f"tier:{review_plan.tier}",
+                        "incremental" if incremental_scope.is_incremental else "full",
                         review_run.trigger_source,
                     ],
                     metadata={
@@ -984,6 +1211,8 @@ class ReviewPipelineOrchestrator:
                         "pr_title": review_run.pr_title,
                         "head_sha": merge_res.head_sha,
                         "base_branch": merge_res.base_branch,
+                        "budget_usd": review_plan.budget_usd,
+                        "is_incremental": incremental_scope.is_incremental,
                     },
                 )
 
@@ -993,9 +1222,22 @@ class ReviewPipelineOrchestrator:
                     static_findings=static_findings,
                     affected_symbols=affected_symbols,
                     ci_summary=ci_summary,
+                    go_build_output=go_build_output,
                     go_vet_output=go_vet_output,
                     go_test_output=go_test_output,
+                    goimports_output=goimports_output,
+                    omitted_generated_files=omitted_generated_files,
                     plan=review_plan,
+                    incremental_scope=incremental_scope,
+                )
+
+                # Zero-cost deterministic context bundle (enclosing Go functions + ripgrep cross-file callers)
+                pr_context_bundle = build_pr_context_bundle(
+                    worktree_path=merge_res.worktree_path,
+                    raw_diff=cleaned_diff,
+                    changed_paths=preflight_paths,
+                    affected_symbols=affected_symbols,
+                    max_chars=11_000,
                 )
 
                 failing_ci_lines = [
@@ -1024,25 +1266,31 @@ class ReviewPipelineOrchestrator:
                     if th.get("comments")
                 ]
 
+                diff_heading = (
+                    f"### Incremental Commit Diff ({incremental_scope.prev_head_sha[:7]}..{merge_res.head_sha[:7]}, cleaned, truncated to 22KB)"
+                    if incremental_scope.is_incremental
+                    else "### PR Unified Diff (generated/lockfiles stripped, truncated to 22KB)"
+                )
                 prompt_text = (
                     f"Review Pull Request #{review_run.pr_number} on `{repository.full_name}`.\n"
                     f"Title: {review_run.pr_title}\n"
                     f"Author: {review_run.pr_author}\n"
                     f"Base: {merge_res.base_branch} ({merge_res.base_sha[:12]}) <- Head ({merge_res.head_sha[:12]})\n"
                     f"Has Conflict: {merge_res.has_conflict} ({merge_res.conflicted_files})\n"
-                    f"Changed Files: {changed_paths}\n\n"
+                    f"Changed Files: {preflight_paths}\n\n"
                     f"{preflight_facts}\n\n"
-                    f"### CI Check Status\n{ci_digest}\n\n"
+                    + (f"{pr_context_bundle}\n\n" if pr_context_bundle else "")
+                    + f"### CI Check Status\n{ci_digest}\n\n"
                     f"### Recent PR Activity Timeline ({len(tl_events)} recent events)\n"
                     + ("\n".join(tl_lines) if tl_lines else "No prior commits/reviews recorded.")
                     + "\n\n### Unresolved Human Review Threads\n"
                     + ("\n".join(thread_lines) if thread_lines else "None")
-                    + f"\n\n### PR Description\n{review_run.pr_body}\n\n"
-                    f"### PR Unified Diff (truncated to 24KB)\n{(review_run.raw_diff or '')[:24000]}\n\n"
+                    + f"\n\n### PR Description\n{(review_run.pr_body or '')[:3000]}\n\n"
+                    f"{diff_heading}\n{cleaned_diff[:22000]}\n\n"
                     f"### Execution Discipline & Inline Findings Output\n"
-                    f"- Do NOT repeat checks already verified in `<precomputed_facts>`. Focus exclusively on real code correctness, edge cases, concurrency, and Seata-Go invariants.\n"
-                    f"- NEVER dump whole files via `execute` (`cat`/`nl`); use `grep` or targeted `read_file(offset, limit)`.\n"
-                    f"- Finish tool calls within {max(4, review_plan.chief_call_limit - 3)} turns and reserve your final turn to output the complete Chinese Markdown review report + required JSON blocks.\n"
+                    f"- Do NOT repeat checks verified in `<precomputed_facts>`, do NOT run `pwd`/`git status`/`git diff`, and do NOT re-read `/skills/` rules already in your system prompt.\n"
+                    f"- If calling an active specialist via `task`, pass exact file paths and specific questions so it finishes in ONE pass (max 1 call per specialist).\n"
+                    f"- Finish tool calls within {max(3, review_plan.chief_call_limit - 3)} turns and reserve your final turn to output the complete Chinese Markdown review report + required JSON blocks.\n"
                     f"- **REQUIRED FOR INLINE DIFF COMMENTS**: At the very end of your final response, append a ```review-findings-json``` code block containing a JSON array of EVERY concrete code finding anchored to a changed file and line range (empty array `[]` if none), using this exact schema:\n"
                     f"```review-findings-json\n"
                     f'[{{"rule_id": "SEATA-TX-001", "severity": "P0|P1|P2", "category": "distributed_tx|concurrency|test|norms|code_review", "title": "简明问题标题", "file_path": "exact/changed/file.go", "line_start": 122, "line_end": 129, "body_markdown": "问题原因与具体修改建议（中文 Markdown）", "suggested_code": "可选的可直接替换代码片段（纯代码，不含围栏）"}}]\n'

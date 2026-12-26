@@ -187,7 +187,8 @@ async def run_proactive_auto_review_batch(
     )
 
     async with db.session() as session:
-        repo_stmt = select(Repository).order_by(Repository.created_at.asc())
+        # Cache-affinity ordering: group by pack_id & repository so consecutive reviews hit the same 24h KV-cache
+        repo_stmt = select(Repository).order_by(Repository.pack_id.asc(), Repository.full_name.asc())
         if repository_id:
             repo_stmt = repo_stmt.where(Repository.id == repository_id)
         repos = list((await session.execute(repo_stmt)).scalars().all())

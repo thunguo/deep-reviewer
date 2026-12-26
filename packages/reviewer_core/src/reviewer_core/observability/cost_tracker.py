@@ -219,6 +219,10 @@ class TokenUsageAccumulator:
             message_id=str(getattr(msg, "id", "") or "") or None,
         )
 
+    def current_cost_usd(self) -> float:
+        """Return live cumulative estimated USD spend so budget guard middleware can monitor in O(1)."""
+        return sum(float(v["estimated_cost_usd"]) for v in self._by_model.values())
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize into a clean JSON-ready summary persisted in `review_runs.token_usage_json`."""
         total_calls = sum(int(v["calls"]) for v in self._by_model.values())

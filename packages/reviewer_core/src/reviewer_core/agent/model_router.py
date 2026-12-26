@@ -12,7 +12,7 @@ base_url (instead of routing Claude through ChatOpenAI), deepagents preserves:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
@@ -111,8 +111,10 @@ class ModelRouterFactory:
         temperature: float = 0.0,
         effort_override: str | None = None,
         prompt_cache_key: str | None = None,
+        prompt_cache_retention: str | None = "24h",
+        max_tokens: int | None = None,
     ) -> BaseChatModel:
-        """Build a native provider chat model pointed at sub2api with sticky-session prompt cache key."""
+        """Build a native provider chat model pointed at sub2api with effort-isolated 24h prompt caching."""
         spec = self.spec_for_role(role)
         provider, model_name, effort = parse_model_spec_with_effort(spec)
         if effort_override:
@@ -128,7 +130,7 @@ class ModelRouterFactory:
                 api_key=SecretStr(api_key),
                 base_url=anthropic_base,
                 temperature=temperature,
-                max_tokens_to_sample=8192,
+                max_tokens_to_sample=max_tokens or 6144,
                 timeout=120.0,
                 stop=None,
             )
@@ -141,7 +143,7 @@ class ModelRouterFactory:
                 client_options={"api_endpoint": base_url} if base_url else None,
             )
 
-        # OpenAI & OpenAI-compatible models via sub2api /v1 (supports @low / @medium / @high reasoning_effort + prompt_cache_key)
+        # OpenAI & OpenAI-compatible models via sub2api /v1 (supports @low / @medium / @high reasoning_effort + 24h prompt caching)
         openai_base = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
         openai_kwargs: dict[str, object] = {
             "model": model_name,
@@ -150,10 +152,19 @@ class ModelRouterFactory:
             "use_responses_api": False,
             "timeout": 120.0,
         }
+        extra_body: dict[str, Any] = {}
         if prompt_cache_key:
-            openai_kwargs["extra_body"] = {"prompt_cache_key": prompt_cache_key}
+            # Isolate cache key by effort so changing reasoning_effort never busts another tier's KV-cache
+            scoped_key = f"{prompt_cache_key}:{effort}" if effort else prompt_cache_key
+            extra_body["prompt_cache_key"] = scoped_key
+        if prompt_cache_retention:
+            extra_body["prompt_cache_retention"] = prompt_cache_retention
+        if extra_body:
+            openai_kwargs["extra_body"] = extra_body
         if effort:
             openai_kwargs["reasoning_effort"] = effort
         else:
             openai_kwargs["temperature"] = temperature
+        if max_tokens is not None and max_tokens > 0:
+            openai_kwargs["max_tokens"] = max_tokens
         return ChatOpenAI(**openai_kwargs)  # type: ignore[arg-type]
