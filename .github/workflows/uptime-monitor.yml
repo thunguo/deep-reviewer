@@ -1,0 +1,149 @@
+name: Production Uptime Monitor
+
+on:
+  schedule:
+    # Check every 30 minutes from GitHub Runner (zero load on VPS)
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: deepreviewer-uptime-monitor
+  cancel-in-progress: true
+
+jobs:
+  health-check:
+    name: Probe Production Endpoints
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Probe API, Web, and Langfuse endpoints (with retry)
+        id: probe
+        run: |
+          probe_url() {
+            local name="$1"
+            local url="$2"
+            local expect_substr="$3"
+            local attempt
+            for attempt in 1 2 3; do
+              BODY=$(curl -sS -m 12 -w "\n%{http_code}" "$url" 2>&1 || true)
+              CODE=$(echo "$BODY" | tail -n 1)
+              CONTENT=$(echo "$BODY" | sed '$d')
+              if [[ "$CODE" == "200" ]] && { [[ -z "$expect_substr" ]] || echo "$CONTENT" | grep -q "$expect_substr"; }; then
+                echo "OK: ${name} (${url}) -> HTTP ${CODE}"
+                return 0
+              fi
+              echo "Attempt ${attempt}/3 failed for ${name} (${url}): HTTP=${CODE}"
+              sleep 10
+            done
+            echo "FAIL: ${name} (${url}) -> HTTP=${CODE}"
+            return 1
+          }
+
+          FAILED=""
+          probe_url "DeepReviewer API" "https://seata.thunguo.space/api/health" '"status":"ok"' || FAILED="${FAILED}- DeepReviewer API (\`https://seata.thunguo.space/api/health\`)\n"
+          probe_url "DeepReviewer Web" "https://seata.thunguo.space/" "" || FAILED="${FAILED}- DeepReviewer Web (\`https://seata.thunguo.space/\`)\n"
+          probe_url "Langfuse Observe" "https://observe.thunguo.space/api/public/health" '"status":"OK"' || FAILED="${FAILED}- Langfuse Observe (\`https://observe.thunguo.space/api/public/health\`)\n"
+
+          if [[ -n "$FAILED" ]]; then
+            echo "healthy=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "failed_list<<EOF"
+              printf "%b" "$FAILED"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            {
+              echo "### Uptime Check Failed"
+              echo ""
+              printf "%b" "$FAILED"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "healthy=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Uptime Check Passed"
+              echo ""
+              echo "- DeepReviewer API: OK"
+              echo "- DeepReviewer Web: OK"
+              echo "- Langfuse Observe: OK"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Manage uptime incident issue (open on outage / auto-close on recovery)
+        uses: actions/github-script@v7
+        env:
+          HEALTHY: ${{ steps.probe.outputs.healthy }}
+          FAILED_LIST: ${{ steps.probe.outputs.failed_list }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const healthy = process.env.HEALTHY === "true";
+            const failedList = (process.env.FAILED_LIST || "").trim();
+            const label = "uptime-alert";
+            const now = new Date().toISOString();
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+
+            // Ensure label exists
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label });
+            } catch {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: label,
+                color: "d93f0b",
+                description: "Automated production uptime monitoring alert",
+              });
+            }
+
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: "open",
+              labels: label,
+              per_page: 5,
+            });
+
+            if (!healthy) {
+              if (openIssues.length === 0) {
+                await github.rest.issues.create({
+                  owner,
+                  repo,
+                  title: "[Alert] Production endpoint health check failed",
+                  labels: [label],
+                  body: [
+                    `Detected unhealthy production endpoint(s) at **${now}** (3 consecutive probe attempts failed):`,
+                    "",
+                    failedList,
+                    "",
+                    `Workflow run: ${runUrl}`,
+                  ].join("\n"),
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: openIssues[0].number,
+                  body: `Still unhealthy at **${now}**:\n\n${failedList}\n\nRun: ${runUrl}`,
+                });
+              }
+              core.setFailed("One or more production endpoints failed uptime probe.");
+            } else if (openIssues.length > 0) {
+              for (const issue of openIssues) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: `All production endpoints recovered at **${now}**. Auto-closing incident.\n\nRun: ${runUrl}`,
+                });
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  state: "closed",
+                });
+              }
+            }

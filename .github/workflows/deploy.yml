@@ -189,6 +189,31 @@ jobs:
           path: ${{ runner.temp }}/web-next-bundle.tar.gz
           retention-days: 1
 
+      - name: Write build summary
+        if: always()
+        env:
+          SHOULD_DEPLOY: ${{ steps.changes.outputs.should_deploy }}
+          BACKEND_CHANGED: ${{ steps.changes.outputs.backend_changed }}
+          PY_DEPS_CHANGED: ${{ steps.changes.outputs.py_deps_changed }}
+          MIGRATIONS_CHANGED: ${{ steps.changes.outputs.migrations_changed }}
+          WEB_CHANGED: ${{ steps.changes.outputs.web_changed }}
+          WEB_DEPS_CHANGED: ${{ steps.changes.outputs.web_deps_changed }}
+          SANDBOX_CHANGED: ${{ steps.changes.outputs.sandbox_changed }}
+        run: |
+          {
+            echo "### Verify & Build Summary (\`${GITHUB_SHA:0:7}\`)"
+            echo ""
+            echo "| Scope | Changed |"
+            echo "|---|---|"
+            echo "| Deploy Required | \`${SHOULD_DEPLOY}\` |"
+            echo "| Backend (\`packages/\`, \`apps/api/\`, \`apps/worker/\`, \`packs/\`) | \`${BACKEND_CHANGED}\` |"
+            echo "| Python Dependencies (\`pyproject.toml\` / \`uv.lock\`) | \`${PY_DEPS_CHANGED}\` |"
+            echo "| Alembic Migrations | \`${MIGRATIONS_CHANGED}\` |"
+            echo "| Web Frontend (\`apps/web/\`) | \`${WEB_CHANGED}\` |"
+            echo "| Web Dependencies (\`package-lock.json\`) | \`${WEB_DEPS_CHANGED}\` |"
+            echo "| Sandbox Docker Image | \`${SANDBOX_CHANGED}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # ===========================================================================
   # Stage 2: 原子化低负载上线到生产 VPS
   # cancel-in-progress: false 确保不会中途打断正在重启的服务；
@@ -271,9 +296,10 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-          # 排他锁：防止与手动操作撞车
+          # 排他锁：防止与手动操作撞车；退出时清理临时构建产物
           exec 9>/tmp/deepreviewer-deploy.lock
           flock -w 120 9
+          trap 'rm -rf "/tmp/web-next-stage-${TARGET_SHA}" "/tmp/web-next-bundle-${TARGET_SHA}.tar.gz"' EXIT
 
           cd "$APP_DIR"
           echo "==> [1/6] Fetching target commit ${TARGET_SHA}"
@@ -406,3 +432,22 @@ jobs:
           curl -fsS http://127.0.0.1:8000/api/health && echo ""
           echo "Deploy of ${TARGET_SHA} completed cleanly!"
           REMOTE_EOF
+
+      - name: Write deployment summary
+        if: always()
+        env:
+          SKIPPED: ${{ steps.fresh_check.outputs.skip || 'false' }}
+          BACKEND_CHANGED: ${{ needs.build-and-verify.outputs.backend_changed }}
+          WEB_CHANGED: ${{ needs.build-and-verify.outputs.web_changed }}
+          SANDBOX_CHANGED: ${{ needs.build-and-verify.outputs.sandbox_changed }}
+        run: |
+          {
+            echo "### Production Deploy Summary"
+            echo ""
+            echo "- **Commit**: \`${GITHUB_SHA:0:7}\`"
+            echo "- **Skipped (superseded by newer main commit)**: \`${SKIPPED}\`"
+            echo "- **Backend Restarted**: \`${BACKEND_CHANGED}\`"
+            echo "- **Web Replaced & Restarted**: \`${WEB_CHANGED}\`"
+            echo "- **Sandbox Image Rebuilt**: \`${SANDBOX_CHANGED}\`"
+            echo "- **Live URL**: https://seata.thunguo.space"
+          } >> "$GITHUB_STEP_SUMMARY"

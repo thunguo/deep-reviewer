@@ -1,0 +1,241 @@
+name: PR CI Quality Gate
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deepreviewer-ci-${{ github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  # ===========================================================================
+  # 1. Detect changed scopes so PR checks run fast and only test affected layers
+  # ===========================================================================
+  changes:
+    name: Detect Changed Scopes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      web: ${{ steps.filter.outputs.web }}
+      packs_infra: ${{ steps.filter.outputs.packs_infra }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "web=true" >> "$GITHUB_OUTPUT"
+            echo "packs_infra=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          CHANGED=$(git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")
+          echo "Changed files in PR:"
+          echo "$CHANGED"
+
+          backend=false
+          web=false
+          packs_infra=false
+
+          echo "$CHANGED" | grep -qE '^(packages/|apps/api/|apps/worker/|tests/|packs/|pyproject\.toml|uv\.lock)' && backend=true || true
+          echo "$CHANGED" | grep -qE '^apps/web/' && web=true || true
+          echo "$CHANGED" | grep -qE '^(packs/|infra/|\.github/)' && packs_infra=true || true
+
+          {
+            echo "backend=${backend}"
+            echo "web=${web}"
+            echo "packs_infra=${packs_infra}"
+          } >> "$GITHUB_OUTPUT"
+
+  # ===========================================================================
+  # 2. Backend lint + full unit & Postgres 16 integration tests
+  # ===========================================================================
+  backend-quality:
+    name: Backend Lint & Tests
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: deepreviewer
+          POSTGRES_PASSWORD: deepreviewer
+          POSTGRES_DB: deepreviewer
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U deepreviewer -d deepreviewer"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install workspace dependencies
+        run: uv sync --python 3.12
+
+      - name: Ruff lint check
+        run: uv run ruff check packages apps tests
+
+      - name: Pytest suite (unit + Postgres integration)
+        run: uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py
+
+  # ===========================================================================
+  # 3. Frontend TypeScript, ESLint, and production Next.js build verification
+  # ===========================================================================
+  web-quality:
+    name: Web Typecheck, Lint & Build
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: TypeScript typecheck
+        working-directory: apps/web
+        run: npm run typecheck
+
+      - name: ESLint check
+        working-directory: apps/web
+        run: npm run lint
+
+      - name: Production Next.js build
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_API_BASE_URL: https://seata.thunguo.space
+        run: npm run build
+
+  # ===========================================================================
+  # 4. Skill Packs, YAML Workflows, and Infra Shell Script Validation
+  # ===========================================================================
+  packs-and-infra-check:
+    name: Packs & Infra Validation
+    needs: changes
+    if: needs.changes.outputs.packs_infra == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts syntax
+        run: bash -n infra/bootstrap-ubuntu.sh infra/deploy.sh
+
+      - name: Validate YAML files (workflows, packs, compose, dependabot)
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          try:
+              import yaml
+          except ImportError:
+              import subprocess
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pyyaml"])
+              import yaml
+
+          patterns = [
+              ".github/workflows/*.yml",
+              ".github/dependabot.yml",
+              "infra/docker-compose.yml",
+              "packs/*/pack.yaml",
+          ]
+          checked = 0
+          for pat in patterns:
+              for path in sorted(pathlib.Path(".").glob(pat)):
+                  yaml.safe_load(path.read_text(encoding="utf-8"))
+                  print(f"OK: {path}")
+                  checked += 1
+          assert checked > 0, "No YAML files checked"
+          PY
+
+      - name: Validate Skill Packs via pack_sdk tests
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Run pack & norm tests
+        run: |
+          uv sync --python 3.12
+          uv run pytest tests/test_packs_and_seata_norms.py -q
+
+  # ===========================================================================
+  # 5. Stable Required Status Check for Branch Protection ("CI Gate")
+  # ===========================================================================
+  ci-gate:
+    name: CI Gate
+    needs:
+      - changes
+      - backend-quality
+      - web-quality
+      - packs-and-infra-check
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Evaluate all check outcomes
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BACKEND_RESULT: ${{ needs.backend-quality.result }}
+          WEB_RESULT: ${{ needs.web-quality.result }}
+          PACKS_INFRA_RESULT: ${{ needs.packs-and-infra-check.result }}
+        run: |
+          {
+            echo "### PR CI Gate Summary"
+            echo ""
+            echo "| Check | Status |"
+            echo "|---|---|"
+            echo "| Detect Changed Scopes | \`${CHANGES_RESULT}\` |"
+            echo "| Backend Lint & Tests | \`${BACKEND_RESULT}\` |"
+            echo "| Web Typecheck, Lint & Build | \`${WEB_RESULT}\` |"
+            echo "| Packs & Infra Validation | \`${PACKS_INFRA_RESULT}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for res in "$CHANGES_RESULT" "$BACKEND_RESULT" "$WEB_RESULT" "$PACKS_INFRA_RESULT"; do
+            if [[ "$res" != "success" && "$res" != "skipped" ]]; then
+              echo "CI Gate failed: one or more checks ended with '${res}'."
+              exit 1
+            fi
+          done
+          echo "All required checks passed or were cleanly skipped."
