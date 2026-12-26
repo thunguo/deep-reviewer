@@ -125,7 +125,7 @@ if [[ "$SKIP_WEB_BUILD" != "true" ]]; then
   (
     cd "${APP_DIR}/apps/web"
     npm ci
-    NODE_OPTIONS="--max-old-space-size=1024" \
+    NODE_OPTIONS="--max-old-space-size=1024 --dns-result-order=ipv4first" \
       NEXT_PUBLIC_API_BASE_URL="${API_BASE_URL}" \
       npm run build
   )
