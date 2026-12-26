@@ -236,8 +236,11 @@ def build_deep_reviewer_agent(
 
     permissions = [
         FilesystemPermission(operations=["write"], paths=["/skills/**"], mode="deny"),
-        FilesystemPermission(operations=["write"], paths=["/samples/**"], mode="deny"),
     ]
+    if "/samples/" in getattr(backend, "routes", {}):
+        permissions.append(
+            FilesystemPermission(operations=["write"], paths=["/samples/**"], mode="deny")
+        )
 
     # Cheap lightweight model for safety-net compaction (>65k tokens, preserving prompt cache on normal runs)
     summarizer_model = model_router.build_model(
