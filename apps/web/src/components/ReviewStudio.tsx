@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Box,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -25,6 +26,7 @@ import {
   Play,
   RefreshCw,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   XCircle,
@@ -99,6 +101,7 @@ interface ReviewStudioProps {
   onGenerateConflictDraft: () => void;
   onPushConflictDraft: (conflictId: string) => void;
   onDiscardConflictDraft: (conflictId: string) => void;
+  onApprovePullRequest: (body?: string) => void;
   onMergePullRequest: (method: "squash" | "merge" | "rebase") => void;
   onResolveFinding: (
     findingId: string,
@@ -183,6 +186,7 @@ export function ReviewStudio({
   onGenerateConflictDraft,
   onPushConflictDraft,
   onDiscardConflictDraft,
+  onApprovePullRequest,
   onMergePullRequest,
   onResolveFinding,
   onToggleSelectFinding,
@@ -196,6 +200,23 @@ export function ReviewStudio({
   const [focusFile, setFocusFile] = useState<string | null>(null);
   const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
   const [mergePopoverOpen, setMergePopoverOpen] = useState(false);
+  const [approvePopoverOpen, setApprovePopoverOpen] = useState(false);
+  const [approveBody, setApproveBody] = useState("");
+
+  const approval = pr.approval_summary;
+  const mergeChecks = pr.merge_gate_checks || [];
+  const passedGateCount = mergeChecks.filter((c) => c.passed).length;
+  const totalGateCount = mergeChecks.length;
+  const allowedMergeMethods: ("squash" | "merge" | "rebase")[] =
+    approval?.allowed_merge_methods && approval.allowed_merge_methods.length > 0
+      ? approval.allowed_merge_methods
+      : ["squash", "merge", "rebase"];
+  const effectiveMergeMethod: "squash" | "merge" | "rebase" = allowedMergeMethods.includes(
+    mergeMethod
+  )
+    ? mergeMethod
+    : allowedMergeMethods[0];
+  const isApprovingPr = busyAction === `approve-pr-${pr.id}`;
 
   const canManageWorkspace = user?.role === "admin" || user?.role === "maintainer";
   const canMarkFalsePositive = user?.role === "admin" || user?.role === "maintainer";
@@ -259,6 +280,375 @@ export function ReviewStudio({
             ? `CI ${ciPassedCount}/${ciTotalCount}`
             : `CI ${ciOverall}`;
 
+  const ruleSourceLabel =
+    approval?.rule_source === "asf_yaml"
+      ? ".asf.yaml 分支保护"
+      : approval?.rule_source === "branch_protection"
+        ? "GitHub 分支保护"
+        : approval?.rule_source === "ruleset"
+          ? "GitHub Ruleset"
+          : approval?.rule_source === "github_inferred"
+            ? "GitHub 保护推断"
+            : "默认规则";
+
+  const renderApprovalBadge = () => {
+    if (!approval || pr.state !== "open") return null;
+    const reqCnt = approval.required_approving_review_count || 0;
+    const validCnt = approval.valid_approvals_count || 0;
+    const ineligCnt = approval.ineligible_approvals_count || 0;
+    const changesCnt = approval.changes_requested_count || 0;
+
+    let tone: "emerald" | "amber" | "scarlet" | "neutral" = "neutral";
+    let label = "";
+    if (changesCnt > 0 || approval.review_decision === "CHANGES_REQUESTED") {
+      tone = "scarlet";
+      label = "要求修改";
+    } else if (reqCnt > 0) {
+      tone = approval.approvals_satisfied ? "emerald" : "amber";
+      label = approval.approvals_satisfied
+        ? `已批准 ${validCnt}/${reqCnt}`
+        : `待批准 ${validCnt}/${reqCnt}`;
+    } else if (validCnt > 0) {
+      tone = "emerald";
+      label = `已批准 ${validCnt}`;
+    } else if (approval.review_decision === "REVIEW_REQUIRED") {
+      tone = "amber";
+      label = "待批准";
+    } else {
+      return null;
+    }
+
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="cursor-pointer transition-opacity hover:opacity-85"
+            title="点击查看 Approve 详情与合入门槛校验"
+          >
+            <QuietBadge tone={tone} dot className="font-mono-code">
+              {label}
+            </QuietBadge>
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-80">
+          <div className="space-y-3 text-[13px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-foreground">Approve 合入门槛</span>
+              <span className="rounded bg-secondary px-1.5 py-0.5 font-mono-code text-[11px] text-muted-foreground">
+                {ruleSourceLabel}
+              </span>
+            </div>
+
+            <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              {reqCnt > 0 ? (
+                <span>
+                  目标分支 <code className="font-mono-code text-foreground">{pr.base_branch}</code>{" "}
+                  需要至少 <strong className="text-foreground">{reqCnt}</strong> 个具备仓库写权限的
+                  Approve（当前有效{" "}
+                  <strong className="text-foreground">
+                    {validCnt}/{reqCnt}
+                  </strong>
+                  {ineligCnt > 0 ? `，另有 ${ineligCnt} 个不计入` : ""}）。
+                </span>
+              ) : (
+                <span>当前分支未配置强制 Approve 人数门槛。</span>
+              )}
+              {approval.dismiss_stale_reviews && (
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  已开启新提交自动失效旧 Approve（dismiss stale reviews）。
+                </div>
+              )}
+            </div>
+
+            {approval.approvers.length > 0 ? (
+              <div className="space-y-1.5">
+                {approval.approvers.map((rv) => (
+                  <div
+                    key={`${rv.login}-${rv.commit_oid || ""}`}
+                    className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-secondary/30 px-2.5 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-medium text-foreground">
+                        <span className="font-mono-code">@{rv.login}</span>
+                        {rv.state === "APPROVED" ? (
+                          rv.counts_toward_merge ? (
+                            <span className="rounded bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-emerald-fg)]">
+                              计入合入门槛
+                            </span>
+                          ) : (
+                            <span className="rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-amber-fg)]">
+                              不计入
+                            </span>
+                          )
+                        ) : rv.state === "CHANGES_REQUESTED" ? (
+                          <span className="rounded bg-[var(--tone-rose-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-rose-fg)]">
+                            要求修改
+                          </span>
+                        ) : (
+                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            已失效
+                          </span>
+                        )}
+                      </div>
+                      {rv.ineligible_reason && (
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">
+                          {rv.ineligible_reason}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="py-1 text-xs text-muted-foreground">
+                暂无维护者提交 Approve / Changes Requested。
+              </div>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    );
+  };
+
+  const renderApproveControl = () => {
+    if (pr.state !== "open" || !approval) return null;
+    if (approval.viewer_has_approved) {
+      return (
+        <Tooltip content={approval.viewer_approve_reason}>
+          <span>
+            <Button type="button" variant="outline" size="sm" disabled>
+              <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+              <span className="text-[var(--tone-emerald-fg)]">已 Approve</span>
+            </Button>
+          </span>
+        </Tooltip>
+      );
+    }
+
+    if (!approval.viewer_can_approve) {
+      return (
+        <Tooltip content={approval.viewer_approve_reason}>
+          <span>
+            <Button type="button" variant="outline" size="sm" disabled>
+              <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Approve</span>
+            </Button>
+          </span>
+        </Tooltip>
+      );
+    }
+
+    return (
+      <Popover open={approvePopoverOpen} onOpenChange={setApprovePopoverOpen}>
+        <PopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isApprovingPr}
+            title={approval.viewer_approve_reason}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+            <span>{isApprovingPr ? "提交中..." : "Approve"}</span>
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-80">
+          <div className="space-y-3 text-[13px]">
+            <div className="space-y-1">
+              <div className="font-semibold text-foreground">批准此 Pull Request</div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                将以你的 GitHub 账号{" "}
+                <strong className="font-mono-code text-foreground">@{user?.github_login}</strong>{" "}
+                提交 <strong className="text-foreground">Approve</strong>（具备写权限，计入{" "}
+                <code className="font-mono-code text-foreground">{pr.base_branch}</code> 合入门槛）。
+              </p>
+            </div>
+
+            <textarea
+              rows={2}
+              value={approveBody}
+              onChange={(e) => setApproveBody(e.target.value)}
+              placeholder="可选：填写批准评语（例如 LGTM）"
+              className="w-full resize-none rounded-lg border border-border bg-code-bg px-3 py-2 text-xs text-foreground outline-none focus:border-ring"
+            />
+
+            <Button
+              type="button"
+              variant="emerald"
+              size="default"
+              className="w-full"
+              disabled={isApprovingPr}
+              onClick={() => {
+                const msg = approveBody.trim();
+                setApprovePopoverOpen(false);
+                setApproveBody("");
+                onApprovePullRequest(msg);
+              }}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>
+                {isApprovingPr ? "正在提交..." : `以 @${user?.github_login} 确认 Approve`}
+              </span>
+            </Button>
+          </div>
+        </PopoverContent>
+      </Popover>
+    );
+  };
+
+  const renderMergeControl = () => {
+    if (pr.state !== "open") return null;
+
+    const methodLabels: Record<"squash" | "merge" | "rebase", string> = {
+      squash: "Squash and merge",
+      merge: "Create a merge commit",
+      rebase: "Rebase and merge",
+    };
+
+    return (
+      <Popover open={mergePopoverOpen} onOpenChange={setMergePopoverOpen}>
+        <PopoverTrigger asChild>
+          {pr.can_merge ? (
+            <Button
+              type="button"
+              variant="emerald"
+              size="sm"
+              disabled={busyAction === `merge-pr-${pr.id}`}
+            >
+              <GitMerge className="h-3.5 w-3.5" />
+              <span>合并 PR</span>
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              title={pr.merge_gate_reason}
+            >
+              <Lock className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>
+                {totalGateCount > 0 ? `合并 (${passedGateCount}/${totalGateCount})` : "合并"}
+              </span>
+            </Button>
+          )}
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-88">
+          <div className="space-y-3 text-[13px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-foreground">
+                {pr.can_merge ? "合并门禁全部通过" : "合并门禁未完全满足"}
+              </span>
+              {totalGateCount > 0 && (
+                <span className="font-mono-code text-xs text-muted-foreground">
+                  {passedGateCount}/{totalGateCount}
+                </span>
+              )}
+            </div>
+
+            {mergeChecks.length > 0 && (
+              <div className="space-y-1.5">
+                {mergeChecks.map((chk) => (
+                  <div
+                    key={chk.key}
+                    className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                      chk.passed
+                        ? "border-border/60 bg-secondary/30"
+                        : "border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)]/60"
+                    }`}
+                  >
+                    {chk.passed ? (
+                      <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tone-emerald-fg)]" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tone-rose-fg)]" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-foreground">{chk.label}</span>
+                        {!chk.passed && chk.key === "approvals" && approval?.viewer_can_approve && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMergePopoverOpen(false);
+                              setApprovePopoverOpen(true);
+                            }}
+                            className="shrink-0 font-medium text-[var(--tone-emerald-fg)] hover:underline cursor-pointer"
+                          >
+                            立即 Approve
+                          </button>
+                        )}
+                        {!chk.passed &&
+                          chk.key === "ci_checks" &&
+                          ciActionRequiredCount > 0 &&
+                          pr.user_has_github_merge_permission && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMergePopoverOpen(false);
+                                onApproveCI();
+                              }}
+                              className="shrink-0 font-medium text-[var(--tone-amber-fg)] hover:underline cursor-pointer"
+                            >
+                              批准 CI
+                            </button>
+                          )}
+                      </div>
+                      <p className="mt-0.5 leading-relaxed text-muted-foreground">{chk.detail}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {pr.can_merge ? (
+              <>
+                <div className="space-y-1.5 pt-1">
+                  <select
+                    aria-label="合并方式"
+                    value={effectiveMergeMethod}
+                    onChange={(e) =>
+                      setMergeMethod(e.target.value as "squash" | "merge" | "rebase")
+                    }
+                    className="flex h-9 w-full rounded-lg border border-border bg-code-bg px-3 text-[13px] text-foreground outline-none"
+                  >
+                    {allowedMergeMethods.map((m) => (
+                      <option key={m} value={m}>
+                        {methodLabels[m]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="emerald"
+                  size="default"
+                  className="w-full"
+                  disabled={busyAction === `merge-pr-${pr.id}`}
+                  onClick={() => {
+                    setMergePopoverOpen(false);
+                    onMergePullRequest(effectiveMergeMethod);
+                  }}
+                >
+                  <GitMerge className="h-3.5 w-3.5" />
+                  <span>
+                    {busyAction === `merge-pr-${pr.id}`
+                      ? "正在合并..."
+                      : `以 @${user?.github_login} 合并 (${effectiveMergeMethod})`}
+                  </span>
+                </Button>
+              </>
+            ) : (
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                满足上方所有阻断条件后自动解锁合并；合并前系统会再次向 GitHub 实时复核保护规则。
+              </p>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    );
+  };
+
   /* ────────────────────────────────────────────────────────────────────────
    * CASE A: UNREVIEWED PULL REQUEST (`detail === null`)
    * ──────────────────────────────────────────────────────────────────────── */
@@ -314,6 +704,8 @@ export function ReviewStudio({
                 </QuietBadge>
               </button>
 
+              {renderApprovalBadge()}
+
               {pr.html_url && (
                 <a
                   href={pr.html_url}
@@ -367,6 +759,9 @@ export function ReviewStudio({
                   </Button>
                 </span>
               </Tooltip>
+
+              {renderApproveControl()}
+              {renderMergeControl()}
             </div>
           </div>
 
@@ -715,6 +1110,8 @@ export function ReviewStudio({
                 </QuietBadge>
               </button>
 
+              {renderApprovalBadge()}
+
               {runHistory.length > 1 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -998,80 +1395,9 @@ export function ReviewStudio({
                 </Tooltip>
               )}
 
-              {/* Merge Button (Strictly Gated by User's Own GitHub Write Permission) */}
-              {pr.state === "open" &&
-                (pr.can_merge ? (
-                  <Popover open={mergePopoverOpen} onOpenChange={setMergePopoverOpen}>
-                    <PopoverTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="emerald"
-                        size="sm"
-                        disabled={busyAction === `merge-pr-${pr.id}`}
-                      >
-                        <GitMerge className="h-3.5 w-3.5" />
-                        <span>合并 PR</span>
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent align="end" className="w-76">
-                      <div className="space-y-3 text-[13px]">
-                        <div className="space-y-1">
-                          <div className="font-semibold text-foreground">确认合并</div>
-                          <p className="text-xs leading-relaxed text-muted-foreground">
-                            将以你的 GitHub 账号{" "}
-                            <strong className="font-mono-code text-foreground">
-                              @{user?.github_login}
-                            </strong>{" "}
-                            合并此 PR，并自动销毁关联沙箱。
-                          </p>
-                        </div>
-
-                        <select
-                          aria-label="合并方式"
-                          value={mergeMethod}
-                          onChange={(e) =>
-                            setMergeMethod(
-                              e.target.value as "squash" | "merge" | "rebase"
-                            )
-                          }
-                          className="flex h-9 w-full rounded-lg border border-border bg-code-bg px-3 text-[13px] text-foreground outline-none"
-                        >
-                          <option value="squash">Squash and merge</option>
-                          <option value="merge">Create a merge commit</option>
-                          <option value="rebase">Rebase and merge</option>
-                        </select>
-
-                        <Button
-                          type="button"
-                          variant="emerald"
-                          size="default"
-                          className="w-full"
-                          disabled={busyAction === `merge-pr-${pr.id}`}
-                          onClick={() => {
-                            setMergePopoverOpen(false);
-                            onMergePullRequest(mergeMethod);
-                          }}
-                        >
-                          <GitMerge className="h-3.5 w-3.5" />
-                          <span>
-                            {busyAction === `merge-pr-${pr.id}`
-                              ? "正在合并..."
-                              : `以 @${user?.github_login} 合并`}
-                          </span>
-                        </Button>
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                ) : (
-                  <Tooltip content={pr.merge_gate_reason}>
-                    <span>
-                      <Button type="button" variant="outline" size="sm" disabled>
-                        <Lock className="h-3.5 w-3.5" />
-                        <span>合并</span>
-                      </Button>
-                    </span>
-                  </Tooltip>
-                ))}
+              {/* Human PR Approve & Strictly Gated Merge Controls */}
+              {renderApproveControl()}
+              {renderMergeControl()}
 
               <Button
                 type="button"

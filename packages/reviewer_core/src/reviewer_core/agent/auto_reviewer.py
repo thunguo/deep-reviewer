@@ -103,6 +103,9 @@ async def sync_open_prs_for_repository(
                         ),
                         ci_status=snap.ci_status_hint or "pending",
                         ci_summary_json=snap.ci_summary_hint or {},
+                        timeline_json=(
+                            {"merge_gate": snap.merge_gate_hint} if snap.merge_gate_hint else {}
+                        ),
                         labels_json=snap.labels,
                         auto_review_eligible_reason=eligible_reason,
                         github_updated_at=snap.updated_at,
@@ -151,6 +154,10 @@ async def sync_open_prs_for_repository(
                         existing.ci_summary_json,
                         head_sha=snap.head_sha or existing.head_sha,
                     )
+                if snap.merge_gate_hint:
+                    tl_copy = dict(existing.timeline_json or {})
+                    tl_copy["merge_gate"] = snap.merge_gate_hint
+                    existing.timeline_json = tl_copy
                 existing.labels_json = snap.labels or existing.labels_json
                 existing.github_updated_at = snap.updated_at
                 synced += 1

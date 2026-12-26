@@ -241,6 +241,19 @@ export const api = {
     apiFetch<PullRequestDetailResponse>(`/api/prs/${prId}/simulate-push`, {
       method: "POST",
     }),
+  approvePullRequest: (prId: string, body = "") =>
+    apiFetch<
+      PullRequestDetailResponse & {
+        ok: boolean;
+        mode: string;
+        approved_by_login: string;
+        github_review_id?: number | null;
+        github_review_url?: string | null;
+      }
+    >(`/api/prs/${prId}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    }),
   mergePullRequest: (
     prId: string,
     merge_method: "squash" | "merge" | "rebase" = "squash",

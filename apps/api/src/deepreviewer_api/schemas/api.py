@@ -81,6 +81,10 @@ class ResolveFindingRequest(BaseModel):
     note: str = ""
 
 
+class ApprovePullRequestPayload(BaseModel):
+    body: str = Field(default="", max_length=4000)
+
+
 class MergePullRequestPayload(BaseModel):
     merge_method: str = Field(default="squash", pattern="^(squash|merge|rebase)$")
     commit_title: str | None = None

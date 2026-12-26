@@ -430,9 +430,54 @@ export interface PullRequestItem {
   can_push_conflict_resolution?: boolean;
   can_merge: boolean;
   merge_gate_reason: string;
+  approval_summary?: ApprovalSummary;
+  merge_gate_checks?: MergeGateCheck[];
   conflicts?: ConflictItem[];
   raw_diff_preview?: string;
   run_history?: PullRequestRunHistoryItem[];
+}
+
+export interface ApprovalReviewer {
+  login: string;
+  avatar_url?: string;
+  state: "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED" | string;
+  author_association: string;
+  author_can_push: boolean;
+  counts_toward_merge: boolean;
+  is_stale: boolean;
+  ineligible_reason?: string;
+  commit_oid?: string;
+  submitted_at?: string;
+}
+
+export interface ApprovalSummary {
+  review_decision: "APPROVED" | "REVIEW_REQUIRED" | "CHANGES_REQUESTED" | "NONE" | string;
+  merge_state_status: string;
+  required_approving_review_count: number;
+  valid_approvals_count: number;
+  ineligible_approvals_count: number;
+  changes_requested_count: number;
+  approvals_satisfied: boolean;
+  approvers: ApprovalReviewer[];
+  dismiss_stale_reviews: boolean;
+  strict_status_checks: boolean;
+  required_status_checks: string[];
+  missing_required_checks: string[];
+  requires_conversation_resolution: boolean;
+  unresolved_threads_count: number;
+  allowed_merge_methods: ("squash" | "merge" | "rebase")[];
+  rule_source: string;
+  viewer_has_approved: boolean;
+  viewer_can_approve: boolean;
+  viewer_approve_reason: string;
+}
+
+export interface MergeGateCheck {
+  key: string;
+  label: string;
+  passed: boolean;
+  blocking: boolean;
+  detail: string;
 }
 
 export interface PullRequestDetailResponse {

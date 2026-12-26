@@ -462,6 +462,27 @@ export function WorkbenchApp() {
     }
   };
 
+  const handleApprovePullRequest = async (body = "") => {
+    if (!activePr) return;
+    setBusyAction(`approve-pr-${activePr.id}`);
+    try {
+      const res = await api.approvePullRequest(activePr.id, body);
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      toast.success(
+        `已以 @${res.approved_by_login} 身份批准 PR #${activePr.pr_number}（计入合入门槛）`
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      toast.error(`Approve 失败: ${msg}`);
+      if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
+        setPatDialogOpen(true);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleMergePullRequest = async (method: "squash" | "merge" | "rebase") => {
     if (!activePr) return;
     setBusyAction(`merge-pr-${activePr.id}`);
@@ -472,7 +493,11 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
       toast.success(`已以 @${res.merged_by_login} 身份合并 PR #${activePr.pr_number}`);
     } catch (e) {
-      toast.error(`合并失败: ${(e as Error).message}`);
+      const msg = (e as Error).message;
+      toast.error(`合并失败: ${msg}`);
+      if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
+        setPatDialogOpen(true);
+      }
     } finally {
       setBusyAction(null);
     }
@@ -892,6 +917,7 @@ export function WorkbenchApp() {
                 onGenerateConflictDraft={handleGenerateConflictDraft}
                 onPushConflictDraft={handlePushConflictDraft}
                 onDiscardConflictDraft={handleDiscardConflictDraft}
+                onApprovePullRequest={handleApprovePullRequest}
                 onMergePullRequest={handleMergePullRequest}
                 onResolveFinding={handleResolveFinding}
                 onToggleSelectFinding={(id) =>

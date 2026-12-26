@@ -7,6 +7,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from reviewer_core.agent import (
     ModelRouterFactory,
@@ -22,6 +23,7 @@ from reviewer_core.agent import (
 from reviewer_core.github_gateway import (
     GitHubGateway,
     approve_pr_workflow_runs,
+    execute_human_github_approve_pr,
     execute_human_github_merge,
     fetch_public_or_authed_open_pulls,
     fetch_pull_request_full_context,
@@ -62,6 +64,7 @@ from deepreviewer_api.deps import (
 from deepreviewer_api.publish_arbiter import PUBLISH_ARBITER
 from deepreviewer_api.routes.reviews import _serialize_finding, _serialize_workspace
 from deepreviewer_api.schemas.api import (
+    ApprovePullRequestPayload,
     AskPullRequestQuestionPayload,
     MergePullRequestPayload,
     ResolveFindingRequest,
@@ -260,6 +263,192 @@ index 1111111..5555555 100644
 """
 
 
+def _merge_timeline_with_gate_hint(
+    existing_timeline: dict[str, Any] | None,
+    merge_gate_hint: dict[str, Any] | None,
+) -> dict[str, Any]:
+    tl = dict(existing_timeline or {})
+    if merge_gate_hint:
+        tl["merge_gate"] = merge_gate_hint
+    return tl
+
+
+def _evaluate_approval_and_branch_policy(
+    *,
+    pr: PullRequestRecord,
+    user: User,
+    user_github_perm: str,
+) -> dict[str, Any]:
+    """Compute real GitHub approval eligibility, branch protection policy, and viewer approve capability."""
+    timeline: dict[str, Any] = pr.timeline_json if isinstance(pr.timeline_json, dict) else {}
+    raw_mg = timeline.get("merge_gate")
+    merge_gate: dict[str, Any] = raw_mg if isinstance(raw_mg, dict) else {}
+    raw_bp = merge_gate.get("branch_policy")
+    branch_policy: dict[str, Any] = raw_bp if isinstance(raw_bp, dict) else {}
+    raw_op = merge_gate.get("opinionated_reviews")
+    raw_reviews: list[Any] = raw_op if isinstance(raw_op, list) else []
+
+    merge_state_status = str(merge_gate.get("merge_state_status") or "").upper()
+    review_decision = str(merge_gate.get("review_decision") or "").upper()
+    rule_source = str(branch_policy.get("rule_source") or "none")
+    dismiss_stale_reviews = bool(branch_policy.get("dismiss_stale_reviews", False))
+    strict_status_checks = bool(branch_policy.get("strict_status_checks", False))
+    requires_conversation_resolution = bool(
+        branch_policy.get("requires_conversation_resolution", False)
+    )
+    required_status_checks = [
+        str(c) for c in (branch_policy.get("required_status_checks") or []) if c
+    ]
+    allowed_merge_methods = [
+        str(m)
+        for m in (branch_policy.get("allowed_merge_methods") or ["squash", "merge", "rebase"])
+        if m in {"squash", "merge", "rebase"}
+    ] or ["squash", "merge", "rebase"]
+
+    raw_req_count = branch_policy.get("required_approving_review_count")
+    required_approving_review_count = (
+        int(raw_req_count) if isinstance(raw_req_count, int) and raw_req_count >= 0 else 0
+    )
+
+    approvers: list[dict[str, Any]] = []
+    valid_approvals_count = 0
+    ineligible_approvals_count = 0
+    changes_requested_count = 0
+    viewer_login_low = user.github_login.strip().lower()
+    viewer_has_approved = False
+
+    for rv in raw_reviews:
+        if not isinstance(rv, dict):
+            continue
+        state = str(rv.get("state") or "").upper()
+        login = str(rv.get("login") or "").strip()
+        if not login or state not in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            continue
+        author_can_push = bool(rv.get("author_can_push", False))
+        commit_oid = str(rv.get("commit_oid") or "")
+        is_stale = bool(
+            dismiss_stale_reviews and pr.head_sha and commit_oid and commit_oid != pr.head_sha
+        )
+        counts_toward_merge = False
+        ineligible_reason = ""
+
+        if state == "APPROVED":
+            if not author_can_push:
+                ineligible_approvals_count += 1
+                ineligible_reason = "无仓库写权限，不计入合入门槛"
+            elif is_stale:
+                ineligible_approvals_count += 1
+                ineligible_reason = "PR 有新提交，旧版 Approve 已失效"
+            else:
+                counts_toward_merge = True
+                valid_approvals_count += 1
+                if login.lower() == viewer_login_low:
+                    viewer_has_approved = True
+        elif state == "CHANGES_REQUESTED":
+            if author_can_push:
+                changes_requested_count += 1
+            else:
+                ineligible_reason = "非写权限 Reviewer 的修改建议"
+        elif state == "DISMISSED":
+            ineligible_reason = "该评审已被驳回或因新提交失效"
+
+        approvers.append(
+            {
+                "login": login,
+                "avatar_url": str(
+                    rv.get("avatar_url") or f"https://avatars.githubusercontent.com/{login}"
+                ),
+                "state": state,
+                "author_association": str(rv.get("author_association") or "NONE"),
+                "author_can_push": author_can_push,
+                "counts_toward_merge": counts_toward_merge,
+                "is_stale": is_stale,
+                "ineligible_reason": ineligible_reason,
+                "commit_oid": commit_oid,
+                "submitted_at": str(rv.get("submitted_at") or ""),
+            }
+        )
+
+    # Fallback inference when branchProtectionRule / .asf.yaml could not be read directly
+    if rule_source == "none" and review_decision == "REVIEW_REQUIRED":
+        required_approving_review_count = max(1, valid_approvals_count + 1)
+        rule_source = "github_inferred"
+
+    approvals_satisfied = (
+        changes_requested_count == 0
+        and review_decision not in {"REVIEW_REQUIRED", "CHANGES_REQUESTED"}
+        and valid_approvals_count >= required_approving_review_count
+    )
+
+    # Verify required status checks (e.g., `changelog-policy` from `.asf.yaml`)
+    ci_summary_obj = pr.ci_summary_json if isinstance(pr.ci_summary_json, dict) else {}
+    passed_check_names = {
+        str(c.get("name") or "").strip().lower()
+        for c in (ci_summary_obj.get("checks") or [])
+        if isinstance(c, dict) and str(c.get("status") or "").lower() == "passing"
+    }
+    for pname in ci_summary_obj.get("passed") or []:
+        if isinstance(pname, str) and pname.strip():
+            passed_check_names.add(pname.strip().lower())
+
+    missing_required_checks = [
+        req_chk
+        for req_chk in required_status_checks
+        if req_chk.strip().lower() not in passed_check_names
+    ]
+
+    unresolved_threads_count = int(timeline.get("unresolved_threads_count") or 0)
+
+    is_open_pr = pr.state == "open"
+    has_write_perm = user_github_perm in GITHUB_WRITE_PERMISSIONS
+    is_pr_author = pr.author_login.strip().lower() == viewer_login_low
+
+    viewer_can_approve = False
+    viewer_approve_reason = ""
+    if not is_open_pr:
+        viewer_approve_reason = f"PR 当前状态为 {pr.state}，无法 Approve。"
+    elif pr.draft:
+        viewer_approve_reason = "草稿 (Draft) PR 需作者转为 Ready for review 后再 Approve。"
+    elif is_pr_author:
+        viewer_approve_reason = "GitHub 不允许 Approve 自己提交的 Pull Request。"
+    elif not has_write_perm:
+        viewer_approve_reason = (
+            f"当前账号 @{user.github_login} 对该仓库权限为 {user_github_perm}（无写权限），"
+            "提交的 Approve 不会计入合入门槛。"
+        )
+    elif viewer_has_approved:
+        viewer_approve_reason = (
+            f"你 (@{user.github_login}) 已对当前最新提交 ({pr.head_sha[:7]}) 提交有效 Approve。"
+        )
+    else:
+        viewer_can_approve = True
+        viewer_approve_reason = (
+            f"将以 @{user.github_login} 身份提交有效 Approve（具备仓库写权限，计入合入门槛）。"
+        )
+
+    return {
+        "review_decision": review_decision or "NONE",
+        "merge_state_status": merge_state_status or "UNKNOWN",
+        "required_approving_review_count": required_approving_review_count,
+        "valid_approvals_count": valid_approvals_count,
+        "ineligible_approvals_count": ineligible_approvals_count,
+        "changes_requested_count": changes_requested_count,
+        "approvals_satisfied": approvals_satisfied,
+        "approvers": approvers,
+        "dismiss_stale_reviews": dismiss_stale_reviews,
+        "strict_status_checks": strict_status_checks,
+        "required_status_checks": required_status_checks,
+        "missing_required_checks": missing_required_checks,
+        "requires_conversation_resolution": requires_conversation_resolution,
+        "unresolved_threads_count": unresolved_threads_count,
+        "allowed_merge_methods": allowed_merge_methods,
+        "rule_source": rule_source,
+        "viewer_has_approved": viewer_has_approved,
+        "viewer_can_approve": viewer_can_approve,
+        "viewer_approve_reason": viewer_approve_reason,
+    }
+
+
 def _compute_pr_gates(
     *,
     pr: PullRequestRecord,
@@ -372,47 +561,214 @@ def _compute_pr_gates(
         can_re_review = False
         re_review_reason = "上次审查已全部通过且分支无新提交，无需重复消耗算力审查。"
 
-    # Human Merge Gate: strictly checks current_user's OWN GitHub repo permission + completed passing review + clean CI/conflict state
+    # Human Merge Gate: strictly checks current_user's OWN GitHub repo permission,
+    # GitHub approval threshold & eligibility, branch protection/CI/conflict, and AI review gate.
     has_gh_merge_perm = user_github_perm in GITHUB_WRITE_PERMISSIONS
     verdict_allows_merge = bool(
         latest_run
         and latest_run.merge_verdict
         in {MergeVerdict.READY_TO_MERGE.value, MergeVerdict.READY_WITH_MINOR_NITS.value}
     )
-    can_merge = False
-    merge_reason = ""
-    if pr.state == "merged":
-        merge_reason = f"已由 @{pr.merged_by_login or 'maintainer'} 合并。"
-    elif not is_open_pr:
-        merge_reason = "该 PR 已关闭。"
-    elif pr.draft:
-        merge_reason = "当前 PR 处于草稿 (Draft) 状态，需作者转为 Ready for review 后方可合并。"
-    elif not has_gh_merge_perm:
-        merge_reason = (
-            f"当前登录的 GitHub 账号 @{user.github_login} 对该仓库权限为 {user_github_perm}，"
-            "无 GitHub 仓库合并权限（合并操作必须使用拥有仓库写权限的本人账号）。"
+    approval_summary = _evaluate_approval_and_branch_policy(
+        pr=pr,
+        user=user,
+        user_github_perm=user_github_perm,
+    )
+    req_approvals = int(approval_summary["required_approving_review_count"])
+    valid_approvals = int(approval_summary["valid_approvals_count"])
+    ineligible_approvals = int(approval_summary["ineligible_approvals_count"])
+    changes_requested = int(approval_summary["changes_requested_count"])
+    approvals_ok = bool(approval_summary["approvals_satisfied"])
+    merge_state_status = str(approval_summary["merge_state_status"] or "")
+    strict_behind = bool(
+        approval_summary["strict_status_checks"] and merge_state_status == "BEHIND"
+    )
+    missing_req_checks: list[str] = list(approval_summary["missing_required_checks"] or [])
+    unresolved_threads_blocking = bool(
+        approval_summary["requires_conversation_resolution"]
+        and int(approval_summary["unresolved_threads_count"] or 0) > 0
+    )
+
+    merge_gate_checks: list[dict[str, Any]] = []
+
+    # 1. Own GitHub write permission
+    merge_gate_checks.append(
+        {
+            "key": "repo_write_permission",
+            "label": "仓库合并权限",
+            "passed": has_gh_merge_perm,
+            "blocking": True,
+            "detail": (
+                f"当前账号 @{user.github_login} 具备 {user_github_perm} 权限"
+                if has_gh_merge_perm
+                else f"当前账号 @{user.github_login} 权限为 {user_github_perm}，需具备仓库写权限的本人账号才可合并"
+            ),
+        }
+    )
+
+    # 2. PR status & non-Draft
+    pr_ready_ok = is_open_pr and not pr.draft
+    merge_gate_checks.append(
+        {
+            "key": "pr_ready",
+            "label": "PR 状态就绪",
+            "passed": pr_ready_ok,
+            "blocking": True,
+            "detail": (
+                "开启中且非草稿"
+                if pr_ready_ok
+                else (
+                    f"已由 @{pr.merged_by_login or 'maintainer'} 合并"
+                    if pr.state == "merged"
+                    else ("当前 PR 为草稿 (Draft)，需转为 Ready for review" if pr.draft else "该 PR 已关闭")
+                )
+            ),
+        }
+    )
+
+    # 3. Effective Approvals (counts_toward_merge & required count & no changes_requested)
+    if changes_requested > 0 or approval_summary["review_decision"] == "CHANGES_REQUESTED":
+        approval_detail = f"有 {max(1, changes_requested)} 位具备写权限的维护者要求修改 (Changes Requested)"
+    elif req_approvals > 0:
+        extra_note = (
+            f"（另有 {ineligible_approvals} 条非写权限/旧版 Approve 不计入）"
+            if ineligible_approvals > 0
+            else ""
         )
-    elif latest_run is None:
-        merge_reason = "合并前需先完成至少一次 AI 深度审查。"
-    elif latest_run.status in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
-        merge_reason = "AI 深度审查正在执行中，完成后方可评估合并。"
-    elif latest_run.status != ReviewStatus.COMPLETED.value:
-        merge_reason = "上一轮 AI 审查未成功完成（已失败或中断），请先重新发起审查。"
-    elif pr.has_conflict:
-        merge_reason = "当前分支与目标主干存在合并冲突，请先消解冲突。"
-    elif ci_failing:
-        merge_reason = "当前 PR 存在失败的 CI 检查，请先修复 CI 红灯后再合并。"
-    elif ci_action_required:
-        merge_reason = "首次贡献者 CI 工作流尚未审批运行，请先批准并等待 CI 通过后再合并。"
-    elif has_new_commits:
-        merge_reason = f"分支有未审查的新提交 ({pr.head_sha[:7]})，请先执行重新审查。"
-    elif open_blocking_count > 0:
-        merge_reason = f"仍有 {open_blocking_count} 条 P0/P1 阻断项尚未修复复审或确认豁免。"
-    elif not verdict_allows_merge:
-        merge_reason = "当前轮次审查结论尚未达到可合并标准，请处理意见后重新审查确认。"
+        if approvals_ok:
+            approval_detail = f"有效 Approve 已满足 {valid_approvals}/{req_approvals}{extra_note}"
+        else:
+            approval_detail = (
+                f"有效 Approve 仅 {valid_approvals}/{req_approvals}，需具备仓库写权限的维护者批准{extra_note}"
+            )
+    elif approval_summary["review_decision"] == "REVIEW_REQUIRED":
+        approval_detail = "GitHub 分支保护要求至少 1 个具备写权限的维护者 Approve"
     else:
-        can_merge = True
-        merge_reason = f"审查门禁已通过，将以你的 GitHub 账号 @{user.github_login} 执行合并。"
+        approval_detail = (
+            f"已有 {valid_approvals} 个有效 Approve（当前分支未强制要求 Approve 数）"
+            if valid_approvals > 0
+            else "当前目标分支未配置强制 Approve 人数门槛"
+        )
+    merge_gate_checks.append(
+        {
+            "key": "approvals",
+            "label": (
+                f"有效 Approve ({valid_approvals}/{req_approvals})"
+                if req_approvals > 0
+                else "人工 Approve 门槛"
+            ),
+            "passed": approvals_ok,
+            "blocking": True,
+            "detail": approval_detail,
+        }
+    )
+
+    # 4. Merge conflict & strict branch up-to-date check
+    conflict_ok = (not pr.has_conflict) and merge_state_status != "DIRTY" and not strict_behind
+    if pr.has_conflict or merge_state_status == "DIRTY":
+        conflict_detail = f"与目标分支 {pr.base_branch} 存在合并冲突，请先消解冲突"
+    elif strict_behind:
+        conflict_detail = f"分支落后于 {pr.base_branch}（分支保护开启了 strict 检查），请先同步最新主干"
+    else:
+        conflict_detail = f"与 {pr.base_branch} 无合并冲突"
+    merge_gate_checks.append(
+        {
+            "key": "conflict_and_branch",
+            "label": "无合并冲突与主干同步",
+            "passed": conflict_ok,
+            "blocking": True,
+            "detail": conflict_detail,
+        }
+    )
+
+    # 5. CI checks & required status checks
+    ci_ok = (not ci_failing) and (not ci_action_required) and (not missing_req_checks)
+    if ci_action_required:
+        ci_detail = "首次贡献者 CI 工作流待维护者批准运行"
+    elif ci_failing:
+        ci_detail = f"存在 {int(ci_summary_obj.get('failing_count') or 1)} 项失败的 CI 检查"
+    elif missing_req_checks:
+        ci_detail = f"必填 CI 检查尚未通过：{', '.join(missing_req_checks)}"
+    else:
+        ci_detail = (
+            f"必填检查 ({', '.join(approval_summary['required_status_checks'])}) 与 CI 检查正常"
+            if approval_summary["required_status_checks"]
+            else "无失败或待审批 CI 检查"
+        )
+    merge_gate_checks.append(
+        {
+            "key": "ci_checks",
+            "label": "CI 与必填检查",
+            "passed": ci_ok,
+            "blocking": True,
+            "detail": ci_detail,
+        }
+    )
+
+    # 6. AI Deep Review gate
+    ai_ok = False
+    if latest_run is None:
+        ai_detail = "合并前需先完成至少一次 AI 深度审查"
+    elif latest_run.status in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
+        ai_detail = "AI 深度审查正在执行中"
+    elif latest_run.status != ReviewStatus.COMPLETED.value:
+        ai_detail = "上一轮 AI 审查失败或中断，请重新审查"
+    elif has_new_commits:
+        ai_detail = f"分支有未审查的新提交 ({pr.head_sha[:7]})，请先重新审查"
+    elif open_blocking_count > 0:
+        ai_detail = f"仍有 {open_blocking_count} 条 P0/P1 阻断项未修复或确认豁免"
+    elif not verdict_allows_merge:
+        ai_detail = "当前审查结论尚未达到可合并标准"
+    else:
+        ai_ok = True
+        ai_detail = "AI 深度审查通过，无未处理 P0/P1 阻断项"
+    merge_gate_checks.append(
+        {
+            "key": "ai_review",
+            "label": "AI 深度审查门禁",
+            "passed": ai_ok,
+            "blocking": True,
+            "detail": ai_detail,
+        }
+    )
+
+    # 7. Optional conversation resolution rule
+    if approval_summary["requires_conversation_resolution"]:
+        merge_gate_checks.append(
+            {
+                "key": "conversation_resolution",
+                "label": "评审讨论已解决",
+                "passed": not unresolved_threads_blocking,
+                "blocking": True,
+                "detail": (
+                    "所有行内评审讨论已解决"
+                    if not unresolved_threads_blocking
+                    else f"尚有 {approval_summary['unresolved_threads_count']} 条未解决的 Review 对话线程"
+                ),
+            }
+        )
+
+    # 8. GitHub authoritative mergeStateStatus safety net (if all above passed yet GitHub still says BLOCKED)
+    if (
+        merge_state_status == "BLOCKED"
+        and all(c["passed"] for c in merge_gate_checks if c["blocking"])
+    ):
+        merge_gate_checks.append(
+            {
+                "key": "github_branch_protection",
+                "label": "GitHub 分支保护校验",
+                "passed": False,
+                "blocking": True,
+                "detail": "GitHub 返回分支保护状态为 BLOCKED（可能存在未满足的 CODEOWNERS、签名提交或必填检查），请刷新确认",
+            }
+        )
+
+    failed_blocking = [c for c in merge_gate_checks if c["blocking"] and not c["passed"]]
+    can_merge = len(failed_blocking) == 0
+    if can_merge:
+        merge_reason = f"全部 {len(merge_gate_checks)} 项合并门禁已满足，将以你的 GitHub 账号 @{user.github_login} 执行合并。"
+    else:
+        merge_reason = failed_blocking[0]["detail"]
 
     # High-level lifecycle stage label
     if pr.state == "merged":
@@ -470,6 +826,8 @@ def _compute_pr_gates(
         "can_push_conflict_resolution": can_push_conflict_resolution,
         "can_merge": can_merge,
         "merge_gate_reason": merge_reason,
+        "approval_summary": approval_summary,
+        "merge_gate_checks": merge_gate_checks,
     }
 
 
@@ -770,6 +1128,7 @@ async def sync_repository_pull_requests(
                     ),
                     ci_status=snap.ci_status_hint or "pending",
                     ci_summary_json=snap.ci_summary_hint or {},
+                    timeline_json=_merge_timeline_with_gate_hint({}, snap.merge_gate_hint),
                     labels_json=snap.labels,
                     auto_review_eligible_reason=(
                         "auto_new_pr" if (repo_has_baseline and is_open_ready) else None
@@ -820,6 +1179,10 @@ async def sync_repository_pull_requests(
                         snap.ci_summary_hint,
                         existing.ci_summary_json,
                         head_sha=snap.head_sha or existing.head_sha,
+                    )
+                if snap.merge_gate_hint:
+                    existing.timeline_json = _merge_timeline_with_gate_hint(
+                        existing.timeline_json, snap.merge_gate_hint
                     )
                 existing.draft = snap.draft
                 existing.labels_json = snap.labels or existing.labels_json
@@ -897,11 +1260,15 @@ async def get_pull_request_detail(
     user_token = await get_user_own_decrypted_github_token(user, container, session)
     is_demo_token = bool(user_token and user_token.startswith("gho_demo_"))
     ci_cached_total = int((pr.ci_summary_json or {}).get("total") or 0)
+    timeline_has_merge_gate = bool(
+        isinstance(pr.timeline_json, dict) and isinstance(pr.timeline_json.get("merge_gate"), dict)
+    )
     if (
         (
             not pr.raw_diff_cache
             or pr.changed_files == 0
             or not pr.timeline_json
+            or not timeline_has_merge_gate
             or not pr.ci_summary_json
             or ci_cached_total == 0
         )
@@ -1642,6 +2009,154 @@ async def simulate_author_fix_commit(
     )
 
 
+@router.post("/{pr_id}/approve")
+async def human_approve_pull_request(
+    pr_id: str,
+    req: ApprovePullRequestPayload,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Submit a formal GitHub PR APPROVE review STRICTLY using the logged-in human's OWN GitHub token."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    if pr.state != "open":
+        raise HTTPException(status_code=409, detail=f"PR 当前状态为 {pr.state}，无法 Approve。")
+    if pr.draft:
+        raise HTTPException(status_code=409, detail="草稿 (Draft) PR 需作者转为 Ready for review 后再 Approve。")
+    if pr.author_login.strip().lower() == user.github_login.strip().lower():
+        raise HTTPException(
+            status_code=400,
+            detail="GitHub 不允许批准 (Approve) 自己提交的 Pull Request。",
+        )
+
+    user_perm = await resolve_user_own_github_repo_permission(user, repo, container, session)
+    if user_perm not in GITHUB_WRITE_PERMISSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"当前账号 @{user.github_login} 对仓库 {repo.full_name} 的权限为 `{user_perm}`（无写权限），"
+                "提交的 Approve 不会计入该仓库的合入门槛。仅具备仓库写权限的 Committer / Maintainer 可在平台内提交有效 Approve。"
+            ),
+        )
+
+    own_token = await get_user_own_decrypted_github_token(
+        user, container, session, prefer_pat=True
+    )
+    if not own_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"当前账号 @{user.github_login} 未绑定有效的本人 GitHub 凭据。",
+        )
+
+    review_id: int | None = None
+    review_url: str | None = None
+    mode = "demo_authenticated_as_self"
+    now_iso = datetime.now(UTC).isoformat()
+
+    if own_token.startswith("gho_demo_"):
+        # Demo-mode approval updates timeline_json["merge_gate"] locally
+        tl = dict(pr.timeline_json or {})
+        mg = dict(tl.get("merge_gate") or {})
+        reviews_list = [
+            r
+            for r in (mg.get("opinionated_reviews") or [])
+            if isinstance(r, dict)
+            and str(r.get("login") or "").lower() != user.github_login.strip().lower()
+        ]
+        reviews_list.append(
+            {
+                "login": user.github_login,
+                "avatar_url": user.avatar_url or f"https://avatars.githubusercontent.com/{user.github_login}",
+                "state": "APPROVED",
+                "author_association": "MEMBER",
+                "author_can_push": True,
+                "commit_oid": pr.head_sha,
+                "is_current_head": True,
+                "submitted_at": now_iso,
+            }
+        )
+        mg["opinionated_reviews"] = reviews_list
+        mg["review_decision"] = "APPROVED"
+        if mg.get("merge_state_status") == "BLOCKED":
+            mg["merge_state_status"] = "CLEAN"
+        tl["merge_gate"] = mg
+        pr.timeline_json = tl
+        await session.flush()
+    else:
+        try:
+            gh_res = await execute_human_github_approve_pr(
+                repo.owner,
+                repo.name,
+                pr.pr_number,
+                access_token=own_token,
+                commit_id=pr.head_sha or None,
+                body=req.body or "",
+            )
+            mode = "github_live"
+            review_id = gh_res.get("id")
+            review_url = gh_res.get("html_url")
+        except httpx.HTTPStatusError as exc:
+            err_text = ""
+            try:
+                err_text = str(exc.response.json().get("message") or exc.response.text[:300])
+            except Exception:
+                err_text = exc.response.text[:300]
+            if exc.response.status_code == 403 and "OAuth App access restrictions" in err_text:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        f"`{repo.owner}` 组织开启了 GitHub OAuth App 写权限限制。请在左下角个人菜单绑定你本人的 "
+                        "GitHub Classic PAT（ghp_ 开头，勾选 public_repo）后重试即可在平台内一键 Approve。"
+                    ),
+                ) from exc
+            raise HTTPException(
+                status_code=exc.response.status_code,
+                detail=f"GitHub 拒绝了 Approve 请求（HTTP {exc.response.status_code}）：{err_text}",
+            ) from exc
+
+        # Immediately refresh live GitHub reviewDecision / mergeStateStatus / timeline!
+        try:
+            snap, ci_summary, timeline_data, _ = await fetch_pull_request_full_context(
+                repo.owner,
+                repo.name,
+                pr.pr_number,
+                access_token=own_token,
+                include_diff=False,
+                request_timeout=12.0,
+            )
+            if snap.head_sha:
+                pr.head_sha = snap.head_sha
+            if snap.mergeable is not None:
+                pr.has_conflict = snap.mergeable is False or snap.mergeable_state == "dirty"
+            merged_ci = preserve_fresh_diagnosis(
+                ci_summary, pr.ci_summary_json, head_sha=snap.head_sha or pr.head_sha
+            )
+            pr.ci_status = str(merged_ci.get("overall") or pr.ci_status)
+            pr.ci_summary_json = merged_ci
+            pr.timeline_json = timeline_data
+            await session.flush()
+        except Exception as exc:
+            logger.debug("Post-approve context refresh skipped for %s#%d: %s", repo.full_name, pr.pr_number, exc)
+
+    detail = await get_pull_request_detail(
+        pr_id=pr.id, user=user, container=container, session=session
+    )
+    return {
+        "ok": True,
+        "mode": mode,
+        "approved_by_login": user.github_login,
+        "github_review_id": review_id,
+        "github_review_url": review_url,
+        **detail,
+    }
+
+
 @router.post("/{pr_id}/merge")
 async def human_merge_pull_request(
     pr_id: str,
@@ -1650,7 +2165,7 @@ async def human_merge_pull_request(
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
-    """Execute a human-confirmed PR merge STRICTLY using `user`'s OWN GitHub OAuth account & permission."""
+    """Execute a human-confirmed PR merge STRICTLY using `user`'s OWN GitHub OAuth/PAT account & live GitHub merge-gate verification."""
     pr = await session.get(PullRequestRecord, pr_id)
     if pr is None:
         raise HTTPException(status_code=404, detail="Pull Request not found")
@@ -1667,6 +2182,42 @@ async def human_merge_pull_request(
                 f"的权限为 `{user_perm}`，没有仓库合并权限。所有 GitHub 操作均严格使用登录者本人身份，绝不借用管理员账号。"
             ),
         )
+
+    own_token = await get_user_own_decrypted_github_token(
+        user, container, session, prefer_pat=True
+    )
+    if not own_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"当前账号 @{user.github_login} 未绑定有效的本人 GitHub OAuth 凭据。",
+        )
+
+    # Real-time live GitHub pre-merge verification (prevents merging with stale approval/CI/conflict state!)
+    if not own_token.startswith("gho_demo_") and pr.html_url.startswith("https://github.com/"):
+        try:
+            snap, ci_summary, timeline_data, _ = await fetch_pull_request_full_context(
+                repo.owner,
+                repo.name,
+                pr.pr_number,
+                access_token=own_token,
+                include_diff=False,
+                request_timeout=12.0,
+            )
+            pr.state = "merged" if snap.merged else snap.state
+            pr.draft = snap.draft
+            if snap.head_sha:
+                pr.head_sha = snap.head_sha
+            if snap.mergeable is not None:
+                pr.has_conflict = snap.mergeable is False or snap.mergeable_state == "dirty"
+            merged_ci = preserve_fresh_diagnosis(
+                ci_summary, pr.ci_summary_json, head_sha=snap.head_sha or pr.head_sha
+            )
+            pr.ci_status = str(merged_ci.get("overall") or pr.ci_status)
+            pr.ci_summary_json = merged_ci
+            pr.timeline_json = timeline_data
+            await session.flush()
+        except Exception as exc:
+            logger.debug("Pre-merge live GitHub refresh skipped for %s#%d: %s", repo.full_name, pr.pr_number, exc)
 
     runs = list(
         (
@@ -1708,28 +2259,48 @@ async def human_merge_pull_request(
             detail=gates["merge_gate_reason"],
         )
 
-    own_token = await get_user_own_decrypted_github_token(
-        user, container, session, prefer_pat=True
-    )
-    if not own_token:
+    allowed_methods = list((gates.get("approval_summary") or {}).get("allowed_merge_methods") or [])
+    if allowed_methods and req.merge_method not in allowed_methods:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"当前账号 @{user.github_login} 未绑定有效的本人 GitHub OAuth 凭据。",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"仓库 {repo.full_name} 仅允许使用 {' / '.join(allowed_methods)} 方式合并，"
+                f"不支持 `{req.merge_method}`。"
+            ),
         )
 
     mode = "demo_authenticated_as_self"
     merge_sha: str | None = None
     if not own_token.startswith("gho_demo_"):
-        gh_res = await execute_human_github_merge(
-            repo.owner,
-            repo.name,
-            pr.pr_number,
-            access_token=own_token,
-            merge_method=req.merge_method,
-            commit_title=req.commit_title or f"{pr.title} (#{pr.pr_number})",
-        )
-        mode = "github_live"
-        merge_sha = gh_res.get("sha")
+        try:
+            gh_res = await execute_human_github_merge(
+                repo.owner,
+                repo.name,
+                pr.pr_number,
+                access_token=own_token,
+                merge_method=req.merge_method,
+                commit_title=req.commit_title or f"{pr.title} (#{pr.pr_number})",
+            )
+            mode = "github_live"
+            merge_sha = gh_res.get("sha")
+        except httpx.HTTPStatusError as exc:
+            err_text = ""
+            try:
+                err_text = str(exc.response.json().get("message") or exc.response.text[:300])
+            except Exception:
+                err_text = exc.response.text[:300]
+            if exc.response.status_code == 403 and "OAuth App access restrictions" in err_text:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        f"`{repo.owner}` 组织开启了 GitHub OAuth App 写权限限制。请在左下角个人菜单绑定你本人的 "
+                        "GitHub Classic PAT（ghp_ 开头，勾选 public_repo）后重试即可合并。"
+                    ),
+                ) from exc
+            raise HTTPException(
+                status_code=exc.response.status_code,
+                detail=f"GitHub 拒绝了合并请求（HTTP {exc.response.status_code}）：{err_text}",
+            ) from exc
 
     now = datetime.now(UTC)
     pr.state = "merged"

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+import yaml
 
 from reviewer_core.github_gateway.no_merge_transport import (
     DEFAULT_PROTECTED_BRANCHES,
@@ -58,6 +60,265 @@ class PullRequestSnapshot:
     maintainer_can_modify: bool = False
     ci_status_hint: str = ""
     ci_summary_hint: dict[str, Any] | None = None
+    merge_state_status: str = ""
+    review_decision: str = ""
+    merge_gate_hint: dict[str, Any] | None = None
+
+
+_BRANCH_POLICY_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_BRANCH_POLICY_TTL_SECONDS = 600.0
+
+
+def parse_asf_yaml_branch_policy(yaml_text: str, base_branch: str) -> dict[str, Any] | None:
+    """Parse Apache `.asf.yaml` branch protection & merge button rules for `base_branch`."""
+    try:
+        doc = yaml.safe_load(yaml_text)
+    except Exception:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    gh = doc.get("github")
+    if not isinstance(gh, dict):
+        return None
+
+    allowed_methods: list[str] = []
+    merge_btns = gh.get("enabled_merge_buttons")
+    if isinstance(merge_btns, dict):
+        if merge_btns.get("squash") is True:
+            allowed_methods.append("squash")
+        if merge_btns.get("merge") is True:
+            allowed_methods.append("merge")
+        if merge_btns.get("rebase") is True:
+            allowed_methods.append("rebase")
+
+    protected = gh.get("protected_branches")
+    branch_cfg = protected.get(base_branch) if isinstance(protected, dict) else None
+    if not isinstance(branch_cfg, dict) and not allowed_methods:
+        return None
+
+    req_reviews = (
+        branch_cfg.get("required_pull_request_reviews")
+        if isinstance(branch_cfg, dict)
+        else None
+    )
+    req_checks = (
+        branch_cfg.get("required_status_checks")
+        if isinstance(branch_cfg, dict)
+        else None
+    )
+
+    required_approvals = 0
+    dismiss_stale = False
+    require_code_owners = False
+    if isinstance(req_reviews, dict):
+        raw_cnt = req_reviews.get("required_approving_review_count")
+        if isinstance(raw_cnt, int) and raw_cnt >= 0:
+            required_approvals = raw_cnt
+        dismiss_stale = bool(req_reviews.get("dismiss_stale_reviews", False))
+        require_code_owners = bool(req_reviews.get("require_code_owner_reviews", False))
+
+    strict_checks = False
+    required_contexts: list[str] = []
+    if isinstance(req_checks, dict):
+        strict_checks = bool(req_checks.get("strict", False))
+        for item in req_checks.get("checks") or []:
+            if isinstance(item, dict) and item.get("context"):
+                required_contexts.append(str(item["context"]))
+            elif isinstance(item, str) and item.strip():
+                required_contexts.append(item.strip())
+        for ctx in req_checks.get("contexts") or []:
+            if isinstance(ctx, str) and ctx.strip() and ctx.strip() not in required_contexts:
+                required_contexts.append(ctx.strip())
+
+    return {
+        "required_approving_review_count": required_approvals,
+        "dismiss_stale_reviews": dismiss_stale,
+        "require_code_owner_reviews": require_code_owners,
+        "strict_status_checks": strict_checks,
+        "required_status_checks": required_contexts,
+        "requires_conversation_resolution": bool(
+            isinstance(branch_cfg, dict) and branch_cfg.get("required_conversation_resolution", False)
+        ),
+        "allowed_merge_methods": allowed_methods,
+        "rule_source": "asf_yaml",
+    }
+
+
+def _normalize_graphql_branch_protection(rule: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(rule, dict):
+        return None
+    requires_reviews = bool(rule.get("requiresApprovingReviews", False))
+    raw_cnt = rule.get("requiredApprovingReviewCount")
+    req_count = int(raw_cnt) if isinstance(raw_cnt, int) and raw_cnt >= 0 else (1 if requires_reviews else 0)
+    if not requires_reviews:
+        req_count = 0
+    return {
+        "required_approving_review_count": req_count,
+        "dismiss_stale_reviews": bool(rule.get("dismissesStaleReviews", False)),
+        "require_code_owner_reviews": bool(rule.get("requiresCodeOwnerReviews", False)),
+        "strict_status_checks": bool(rule.get("requiresStrictStatusChecks", False)),
+        "required_status_checks": [
+            str(c) for c in (rule.get("requiredStatusCheckContexts") or []) if c
+        ],
+        "requires_conversation_resolution": bool(
+            rule.get("requiresConversationResolution", False)
+        ),
+        "allowed_merge_methods": [],
+        "rule_source": "branch_protection",
+    }
+
+
+def _normalize_opinionated_reviews(
+    review_nodes: list[Any],
+    *,
+    head_sha: str = "",
+) -> list[dict[str, Any]]:
+    """Normalize GraphQL latestOpinionatedReviews nodes into canonical reviewer verdicts."""
+    out: list[dict[str, Any]] = []
+    for node in review_nodes or []:
+        if not isinstance(node, dict):
+            continue
+        state = str(node.get("state") or "").upper()
+        if state not in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            continue
+        auth = node.get("author") or {}
+        login = str(auth.get("login") or "").strip()
+        if not login:
+            continue
+        assoc = str(node.get("authorAssociation") or "NONE").upper()
+        can_push_raw = node.get("authorCanPushToRepository")
+        if can_push_raw is None:
+            can_push = assoc in {"OWNER", "MEMBER", "COLLABORATOR"}
+        else:
+            can_push = bool(can_push_raw)
+        commit_oid = str(((node.get("commit") or {}).get("oid")) or "")
+        out.append(
+            {
+                "login": login,
+                "avatar_url": str(
+                    auth.get("avatarUrl") or f"https://avatars.githubusercontent.com/{login}"
+                ),
+                "state": state,
+                "author_association": assoc,
+                "author_can_push": can_push,
+                "commit_oid": commit_oid,
+                "is_current_head": bool(not head_sha or not commit_oid or commit_oid == head_sha),
+                "submitted_at": str(node.get("submittedAt") or ""),
+            }
+        )
+    return out
+
+
+async def fetch_branch_protection_policy(
+    client: httpx.AsyncClient,
+    owner: str,
+    repo: str,
+    base_branch: str,
+    *,
+    graphql_rule: dict[str, Any] | None = None,
+    allowed_merge_methods: list[str] | None = None,
+) -> dict[str, Any]:
+    """Resolve branch merge requirements via GraphQL protection -> GitHub Rulesets -> Apache `.asf.yaml` (cached 10m)."""
+    cache_key = (owner.lower(), repo.lower(), base_branch)
+    methods_fallback = list(allowed_merge_methods or ["squash", "merge", "rebase"])
+
+    # 1. Direct GraphQL branchProtectionRule (available when token has admin/read protection access)
+    gql_policy = _normalize_graphql_branch_protection(graphql_rule)
+    if gql_policy is not None:
+        if not gql_policy["allowed_merge_methods"]:
+            gql_policy["allowed_merge_methods"] = methods_fallback
+        _BRANCH_POLICY_CACHE[cache_key] = (time.monotonic(), dict(gql_policy))
+        return gql_policy
+
+    cached = _BRANCH_POLICY_CACHE.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _BRANCH_POLICY_TTL_SECONDS:
+        cached_policy = dict(cached[1])
+        if allowed_merge_methods:
+            cached_policy["allowed_merge_methods"] = list(allowed_merge_methods)
+        return cached_policy
+
+    policy: dict[str, Any] = {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews": False,
+        "require_code_owner_reviews": False,
+        "strict_status_checks": False,
+        "required_status_checks": [],
+        "requires_conversation_resolution": False,
+        "allowed_merge_methods": methods_fallback,
+        "rule_source": "none",
+    }
+
+    # 2. GitHub Repository Rulesets (/repos/{o}/{r}/rules/branches/{base}) — readable without admin
+    try:
+        rs_resp = await client.get(f"/repos/{owner}/{repo}/rules/branches/{base_branch}")
+        if rs_resp.status_code == 200:
+            rules = rs_resp.json()
+            if isinstance(rules, list) and rules:
+                matched_ruleset = False
+                for rule in rules:
+                    if not isinstance(rule, dict):
+                        continue
+                    rtype = str(rule.get("type") or "")
+                    params = rule.get("parameters") or {}
+                    if rtype == "pull_request" and isinstance(params, dict):
+                        matched_ruleset = True
+                        cnt = params.get("required_approving_review_count")
+                        if isinstance(cnt, int) and cnt > policy["required_approving_review_count"]:
+                            policy["required_approving_review_count"] = cnt
+                        if params.get("dismiss_stale_reviews_on_push"):
+                            policy["dismiss_stale_reviews"] = True
+                        if params.get("require_code_owner_review"):
+                            policy["require_code_owner_reviews"] = True
+                        if params.get("required_review_thread_resolution"):
+                            policy["requires_conversation_resolution"] = True
+                    elif rtype == "required_status_checks" and isinstance(params, dict):
+                        matched_ruleset = True
+                        if params.get("strict_required_status_checks_policy"):
+                            policy["strict_status_checks"] = True
+                        for chk in params.get("required_status_checks") or []:
+                            if isinstance(chk, dict) and chk.get("context"):
+                                ctx = str(chk["context"])
+                                if ctx not in policy["required_status_checks"]:
+                                    policy["required_status_checks"].append(ctx)
+                if matched_ruleset:
+                    policy["rule_source"] = "ruleset"
+    except Exception as exc:
+        logger.debug("Rulesets fetch skipped for %s/%s@%s: %s", owner, repo, base_branch, exc)
+
+    # 3. Apache `.asf.yaml` (authoritative source of truth for apache/* repositories)
+    if policy["rule_source"] == "none":
+        try:
+            asf_resp = await client.get(
+                f"/repos/{owner}/{repo}/contents/.asf.yaml",
+                params={"ref": base_branch},
+                headers={"Accept": "application/vnd.github.raw+json"},
+            )
+            if asf_resp.status_code == 200 and asf_resp.text.strip():
+                asf_policy = parse_asf_yaml_branch_policy(asf_resp.text, base_branch)
+                if asf_policy is not None:
+                    if not asf_policy["allowed_merge_methods"]:
+                        asf_policy["allowed_merge_methods"] = methods_fallback
+                    policy = asf_policy
+        except Exception as exc:
+            logger.debug(".asf.yaml fetch skipped for %s/%s@%s: %s", owner, repo, base_branch, exc)
+
+    if allowed_merge_methods:
+        policy["allowed_merge_methods"] = list(allowed_merge_methods)
+    _BRANCH_POLICY_CACHE[cache_key] = (time.monotonic(), dict(policy))
+    return policy
+
+
+def _allowed_methods_from_repo_node(repo_node: dict[str, Any] | None) -> list[str]:
+    if not isinstance(repo_node, dict):
+        return ["squash", "merge", "rebase"]
+    methods: list[str] = []
+    if repo_node.get("squashMergeAllowed") is True:
+        methods.append("squash")
+    if repo_node.get("mergeCommitAllowed") is True:
+        methods.append("merge")
+    if repo_node.get("rebaseMergeAllowed") is True:
+        methods.append("rebase")
+    return methods or ["squash", "merge", "rebase"]
 
 
 def _summarize_rollup_contexts(ctx_nodes: list[Any]) -> dict[str, Any]:
@@ -611,6 +872,9 @@ async def exchange_github_oauth_code(
 _OPEN_PULLS_GRAPHQL_QUERY = """
 query($owner: String!, $name: String!, $first: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
+    squashMergeAllowed
+    mergeCommitAllowed
+    rebaseMergeAllowed
     pullRequests(
       states: [OPEN]
       first: $first
@@ -634,9 +898,22 @@ query($owner: String!, $name: String!, $first: Int!, $after: String) {
         changedFiles
         mergeable
         mergeStateStatus
+        reviewDecision
         maintainerCanModify
         baseRefName
         baseRefOid
+        baseRef {
+          branchProtectionRule {
+            requiresApprovingReviews
+            requiredApprovingReviewCount
+            requiresCodeOwnerReviews
+            dismissesStaleReviews
+            requiresStatusChecks
+            requiresStrictStatusChecks
+            requiredStatusCheckContexts
+            requiresConversationResolution
+          }
+        }
         headRefName
         headRefOid
         headRepository {
@@ -649,6 +926,21 @@ query($owner: String!, $name: String!, $first: Int!, $after: String) {
         labels(first: 10) {
           nodes {
             name
+          }
+        }
+        latestOpinionatedReviews(first: 15) {
+          nodes {
+            state
+            authorAssociation
+            authorCanPushToRepository
+            submittedAt
+            author {
+              login
+              avatarUrl
+            }
+            commit {
+              oid
+            }
           }
         }
         commits(last: 1) {
@@ -715,7 +1007,9 @@ async def _fetch_open_pulls_graphql(
         body = resp.json()
         if body.get("errors"):
             raise RuntimeError(f"GitHub GraphQL error: {body['errors']}")
-        pr_conn = ((body.get("data") or {}).get("repository") or {}).get("pullRequests") or {}
+        repo_node = (body.get("data") or {}).get("repository") or {}
+        allowed_methods = _allowed_methods_from_repo_node(repo_node)
+        pr_conn = repo_node.get("pullRequests") or {}
         nodes = pr_conn.get("nodes") or []
         for node in nodes:
             if not isinstance(node, dict):
@@ -724,6 +1018,7 @@ async def _fetch_open_pulls_graphql(
             author_login = str(author_obj.get("login") or "ghost")
             mergeable_raw = str(node.get("mergeable") or "UNKNOWN").upper()
             merge_state_raw = str(node.get("mergeStateStatus") or "").upper()
+            review_decision_raw = str(node.get("reviewDecision") or "").upper()
             is_conflicting = mergeable_raw == "CONFLICTING" or merge_state_raw == "DIRTY"
             mergeable_bool: bool | None = (
                 False
@@ -737,6 +1032,27 @@ async def _fetch_open_pulls_graphql(
             )
             head_repo_name = str(((node.get("headRepository") or {}).get("nameWithOwner")) or "")
             maint_can_mod = bool(node.get("maintainerCanModify", False))
+            base_branch_name = str(node.get("baseRefName") or "master")
+            head_oid = str(node.get("headRefOid") or "")
+            gql_bp = ((node.get("baseRef") or {}).get("branchProtectionRule"))
+            branch_policy = await fetch_branch_protection_policy(
+                client,
+                owner,
+                repo,
+                base_branch_name,
+                graphql_rule=gql_bp if isinstance(gql_bp, dict) else None,
+                allowed_merge_methods=allowed_methods,
+            )
+            opinionated_reviews = _normalize_opinionated_reviews(
+                ((node.get("latestOpinionatedReviews") or {}).get("nodes")) or [],
+                head_sha=head_oid,
+            )
+            merge_gate_hint = {
+                "merge_state_status": merge_state_raw,
+                "review_decision": review_decision_raw,
+                "opinionated_reviews": opinionated_reviews,
+                "branch_policy": branch_policy,
+            }
             commit_nodes = ((node.get("commits") or {}).get("nodes")) or []
             rollup_state = ""
             ci_summary_hint: dict[str, Any] | None = None
@@ -790,6 +1106,9 @@ async def _fetch_open_pulls_graphql(
                     maintainer_can_modify=maint_can_mod,
                     ci_status_hint=ci_hint,
                     ci_summary_hint=ci_summary_hint,
+                    merge_state_status=merge_state_raw,
+                    review_decision=review_decision_raw,
+                    merge_gate_hint=merge_gate_hint,
                 )
             )
         page_info = pr_conn.get("pageInfo") or {}
@@ -923,6 +1242,9 @@ async def fetch_public_or_authed_pull_detail_and_ci(
 _PR_FULL_CONTEXT_GRAPHQL_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
+    squashMergeAllowed
+    mergeCommitAllowed
+    rebaseMergeAllowed
     pullRequest(number: $number) {
       number
       title
@@ -939,14 +1261,37 @@ query($owner: String!, $name: String!, $number: Int!) {
       changedFiles
       mergeable
       mergeStateStatus
+      reviewDecision
       maintainerCanModify
       baseRefName
       baseRefOid
+      baseRef {
+        branchProtectionRule {
+          requiresApprovingReviews
+          requiredApprovingReviewCount
+          requiresCodeOwnerReviews
+          dismissesStaleReviews
+          requiresStatusChecks
+          requiresStrictStatusChecks
+          requiredStatusCheckContexts
+          requiresConversationResolution
+        }
+      }
       headRefName
       headRefOid
       headRepository { nameWithOwner }
       author { login avatarUrl }
       labels(first: 15) { nodes { name } }
+      latestOpinionatedReviews(first: 20) {
+        nodes {
+          state
+          authorAssociation
+          authorCanPushToRepository
+          submittedAt
+          author { login avatarUrl }
+          commit { oid }
+        }
+      }
       commits(last: 30) {
         nodes {
           commit {
@@ -1074,12 +1419,15 @@ async def fetch_pull_request_full_context(
             )
             resp.raise_for_status()
             body = resp.json()
-            pr_node = ((body.get("data") or {}).get("repository") or {}).get("pullRequest")
+            repo_node = (body.get("data") or {}).get("repository") or {}
+            allowed_methods = _allowed_methods_from_repo_node(repo_node)
+            pr_node = repo_node.get("pullRequest")
             if isinstance(pr_node, dict):
                 author_obj = pr_node.get("author") or {}
                 author_login = str(author_obj.get("login") or "ghost")
                 mergeable_raw = str(pr_node.get("mergeable") or "UNKNOWN").upper()
                 merge_state_raw = str(pr_node.get("mergeStateStatus") or "").upper()
+                review_decision_raw = str(pr_node.get("reviewDecision") or "").upper()
                 is_conflicting = mergeable_raw == "CONFLICTING" or merge_state_raw == "DIRTY"
                 mergeable_bool: bool | None = (
                     False
@@ -1093,6 +1441,27 @@ async def fetch_pull_request_full_context(
                 )
                 head_repo_name = str(((pr_node.get("headRepository") or {}).get("nameWithOwner")) or "")
                 maint_can_mod = bool(pr_node.get("maintainerCanModify", False))
+                base_branch_name = str(pr_node.get("baseRefName") or "master")
+                head_oid = str(pr_node.get("headRefOid") or "")
+                gql_bp = ((pr_node.get("baseRef") or {}).get("branchProtectionRule"))
+                branch_policy = await fetch_branch_protection_policy(
+                    client,
+                    owner,
+                    repo,
+                    base_branch_name,
+                    graphql_rule=gql_bp if isinstance(gql_bp, dict) else None,
+                    allowed_merge_methods=allowed_methods,
+                )
+                opinionated_reviews = _normalize_opinionated_reviews(
+                    ((pr_node.get("latestOpinionatedReviews") or {}).get("nodes")) or [],
+                    head_sha=head_oid,
+                )
+                merge_gate_info = {
+                    "merge_state_status": merge_state_raw,
+                    "review_decision": review_decision_raw,
+                    "opinionated_reviews": opinionated_reviews,
+                    "branch_policy": branch_policy,
+                }
 
                 # Extract full CI check runs & status contexts from latest commit (with /actions/runs fallback for action_required workflows)
                 commit_nodes = ((pr_node.get("commits") or {}).get("nodes")) or []
@@ -1215,6 +1584,7 @@ async def fetch_pull_request_full_context(
                     "review_threads": review_threads,
                     "commits_count": len(commit_nodes),
                     "unresolved_threads_count": unresolved_threads_count,
+                    "merge_gate": merge_gate_info,
                     "synced_at": datetime.now(UTC).isoformat(),
                 }
 
@@ -1229,10 +1599,10 @@ async def fetch_pull_request_full_context(
                     state="merged" if pr_node.get("merged") else str(pr_node.get("state") or "OPEN").lower(),
                     merged=bool(pr_node.get("merged")),
                     draft=bool(pr_node.get("isDraft", False)),
-                    base_branch=str(pr_node.get("baseRefName") or "master"),
+                    base_branch=base_branch_name,
                     base_sha=str(pr_node.get("baseRefOid") or ""),
                     head_branch=str(pr_node.get("headRefName") or ""),
-                    head_sha=str(pr_node.get("headRefOid") or ""),
+                    head_sha=head_oid,
                     mergeable=mergeable_bool,
                     mergeable_state=mergeable_state,
                     labels=labels,
@@ -1248,6 +1618,9 @@ async def fetch_pull_request_full_context(
                     maintainer_can_modify=maint_can_mod,
                     ci_status_hint=str(ci_summary["overall"]),
                     ci_summary_hint=ci_summary,
+                    merge_state_status=merge_state_raw,
+                    review_decision=review_decision_raw,
+                    merge_gate_hint=merge_gate_info,
                 )
                 return snap, ci_summary, timeline, raw_diff
 
@@ -1361,6 +1734,43 @@ async def approve_pr_workflow_runs(
             "approved": approved,
             "failed": failed,
         }
+
+
+async def execute_human_github_approve_pr(
+    owner: str,
+    repo: str,
+    pr_number: int,
+    *,
+    access_token: str,
+    commit_id: str | None = None,
+    body: str = "",
+) -> dict[str, Any]:
+    """Human-only PR APPROVE review executed strictly with the logged-in user's own GitHub token (never accessible to AI agents)."""
+    if not access_token or access_token.startswith("gho_demo_"):
+        raise RuntimeError("A real user GitHub OAuth or Personal Access Token is required to submit a live PR approval.")
+    payload: dict[str, Any] = {
+        "event": "APPROVE",
+        "body": body.strip(),
+    }
+    if commit_id:
+        payload["commit_id"] = commit_id
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "DeepReviewer-HumanMaintainer/1.0",
+    }
+    guard = NoMergeGuardTransport()
+    async with httpx.AsyncClient(
+        base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=25.0
+    ) as client:
+        resp = await client.post(
+            f"/repos/{owner}/{repo}/pulls/{pr_number}/reviews",
+            json=payload,
+        )
+        resp.raise_for_status()
+        data: dict[str, Any] = resp.json()
+        return data
 
 
 async def execute_human_github_merge(
