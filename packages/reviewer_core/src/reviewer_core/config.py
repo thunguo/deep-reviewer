@@ -82,6 +82,7 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3100"
+    langfuse_public_url: str = ""
     langsmith_tracing: bool = False
     langsmith_api_key: str = ""
     langsmith_project: str = "deepreviewer"

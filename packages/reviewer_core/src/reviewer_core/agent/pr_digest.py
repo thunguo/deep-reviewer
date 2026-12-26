@@ -24,6 +24,7 @@ from sqlalchemy import select
 from reviewer_core.agent.model_router import ModelRouterFactory
 from reviewer_core.config import Settings
 from reviewer_core.github_gateway import parse_unified_diff
+from reviewer_core.observability import build_tracing_callbacks, flush_tracing_callbacks
 from reviewer_core.persistence import (
     DatabaseManager,
     PullRequestRecord,
@@ -320,7 +321,17 @@ async def generate_pr_semantic_digest(
                 f"}}\n"
                 f"要求：`changes` 限制在 2-5 条，按语义而非逐行罗列，让维护者无需先看代码也能立刻掌握全局。"
             )
-            ai_msg = await llm.ainvoke(prompt)
+            digest_callbacks = build_tracing_callbacks(
+                settings,
+                trace_name=f"pr-digest:{repo_full_name}#{pr_number}",
+                session_id=f"{repo_full_name}#pr-{pr_number}",
+                tags=[repo_full_name, "pr-digest"],
+                metadata={"pr_number": pr_number, "head_sha": head_sha},
+            )
+            try:
+                ai_msg = await llm.ainvoke(prompt, config={"callbacks": digest_callbacks} if digest_callbacks else None)
+            finally:
+                flush_tracing_callbacks(digest_callbacks)
             raw_text = str(ai_msg.content or "").strip()
             # Extract JSON object even if model wrapped it in ```json ... ```
             fence_match = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", raw_text, re.IGNORECASE)

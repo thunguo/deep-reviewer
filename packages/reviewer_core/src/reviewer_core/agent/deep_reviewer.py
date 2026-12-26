@@ -66,6 +66,8 @@ from reviewer_core.observability import (
     TokenUsageAccumulator,
     TraceEventBus,
     build_tracing_callbacks,
+    extract_langfuse_trace_url,
+    flush_tracing_callbacks,
     init_opentelemetry,
 )
 from reviewer_core.persistence import (
@@ -965,7 +967,25 @@ class ReviewPipelineOrchestrator:
                     review_plan=review_plan,
                     on_rubric_eval=lambda ev: rubric_evals.append(dict(ev)),
                 )
-                callbacks = build_tracing_callbacks(self.settings)
+                callbacks = build_tracing_callbacks(
+                    self.settings,
+                    trace_name=f"review:{repository.full_name}#{review_run.pr_number}",
+                    session_id=f"{repository.full_name}#pr-{review_run.pr_number}",
+                    user_id=review_run.triggered_by_login or review_run.pr_author or "system",
+                    tags=[
+                        repository.full_name,
+                        pack.pack_id,
+                        f"tier:{review_plan.tier}",
+                        review_run.trigger_source,
+                    ],
+                    metadata={
+                        "review_run_id": review_run.id,
+                        "pr_number": review_run.pr_number,
+                        "pr_title": review_run.pr_title,
+                        "head_sha": merge_res.head_sha,
+                        "base_branch": merge_res.base_branch,
+                    },
+                )
 
                 preflight_facts = format_preflight_facts_block(
                     pack_id=pack.pack_id,
@@ -1167,6 +1187,15 @@ class ReviewPipelineOrchestrator:
                         title=f"达到最大推理步数上限 ({config['recursion_limit']})，已自动收口并汇总已完成的深度分析与静态检查结果",
                         payload={"recursion_limit": config["recursion_limit"]},
                     )
+                finally:
+                    flush_tracing_callbacks(callbacks)
+                    trace_url = extract_langfuse_trace_url(
+                        callbacks,
+                        internal_host=self.settings.langfuse_host,
+                        public_base_url=self.settings.langfuse_public_url or self.settings.langfuse_host,
+                    )
+                    if trace_url:
+                        review_run.trace_url = trace_url
             else:
                 rubric_evals.append(
                     {
