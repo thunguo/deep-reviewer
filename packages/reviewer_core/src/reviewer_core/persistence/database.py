@@ -57,37 +57,55 @@ class DatabaseManager:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             if self.database_url.startswith("postgresql"):
-                alter_stmts = [
-                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS github_repo_permissions_json JSON DEFAULT '{}'::json NOT NULL",
-                    "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS is_community_shared BOOLEAN DEFAULT FALSE NOT NULL",
-                    "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS triggered_by_user_id VARCHAR(36)",
-                    "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS triggered_by_login VARCHAR(120)",
-                    "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolution_status VARCHAR(32) DEFAULT 'OPEN' NOT NULL",
-                    "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolution_note TEXT",
-                    "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolved_by_login VARCHAR(120)",
-                    "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ",
-                    "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS published_by_login VARCHAR(120)",
-                    "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS published_by_login VARCHAR(120)",
-                    "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS ci_summary_json JSON DEFAULT '{}'::json NOT NULL",
-                    "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS timeline_json JSON DEFAULT '{}'::json NOT NULL",
-                    "ALTER TABLE github_credentials ADD COLUMN IF NOT EXISTS encrypted_pat_token TEXT",
-                    "ALTER TABLE github_credentials ADD COLUMN IF NOT EXISTS pat_scopes VARCHAR(500) DEFAULT '' NOT NULL",
-                    "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS published_review_id BIGINT",
-                    "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS published_by_login VARCHAR(120)",
-                    "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ",
-                    "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS head_repo_full_name VARCHAR(255) DEFAULT '' NOT NULL",
-                    "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS maintainer_can_modify BOOLEAN DEFAULT FALSE NOT NULL",
-                    "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS repository_id VARCHAR(36)",
-                    "ALTER TABLE conflict_resolutions ALTER COLUMN review_run_id DROP NOT NULL",
-                    "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS pushed_commit_sha VARCHAR(64)",
-                    "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS pushed_by_login VARCHAR(120)",
-                    "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS pushed_at TIMESTAMPTZ",
-                    "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS pr_digest_json JSON DEFAULT '{}'::json NOT NULL",
-                    "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS auto_review_eligible_reason VARCHAR(32)",
-                    "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS pr_digest_json JSON DEFAULT '{}'::json NOT NULL",
+                # Pre-check information_schema so restarts never acquire unnecessary
+                # AccessExclusiveLock DDL locks while long-running reviews hold row/read locks.
+                existing_cols_rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT table_name, column_name, is_nullable "
+                            "FROM information_schema.columns "
+                            "WHERE table_schema = current_schema()"
+                        )
+                    )
+                ).all()
+                existing_cols = {(r[0], r[1]): r[2] for r in existing_cols_rows}
+
+                column_migrations: list[tuple[str, str, str]] = [
+                    ("users", "github_repo_permissions_json", "ALTER TABLE users ADD COLUMN IF NOT EXISTS github_repo_permissions_json JSON DEFAULT '{}'::json NOT NULL"),
+                    ("repositories", "is_community_shared", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS is_community_shared BOOLEAN DEFAULT FALSE NOT NULL"),
+                    ("review_runs", "triggered_by_user_id", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS triggered_by_user_id VARCHAR(36)"),
+                    ("review_runs", "triggered_by_login", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS triggered_by_login VARCHAR(120)"),
+                    ("review_findings", "resolution_status", "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolution_status VARCHAR(32) DEFAULT 'OPEN' NOT NULL"),
+                    ("review_findings", "resolution_note", "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolution_note TEXT"),
+                    ("review_findings", "resolved_by_login", "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolved_by_login VARCHAR(120)"),
+                    ("review_findings", "resolved_at", "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ"),
+                    ("review_findings", "published_by_login", "ALTER TABLE review_findings ADD COLUMN IF NOT EXISTS published_by_login VARCHAR(120)"),
+                    ("conflict_resolutions", "published_by_login", "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS published_by_login VARCHAR(120)"),
+                    ("pull_requests", "ci_summary_json", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS ci_summary_json JSON DEFAULT '{}'::json NOT NULL"),
+                    ("pull_requests", "timeline_json", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS timeline_json JSON DEFAULT '{}'::json NOT NULL"),
+                    ("github_credentials", "encrypted_pat_token", "ALTER TABLE github_credentials ADD COLUMN IF NOT EXISTS encrypted_pat_token TEXT"),
+                    ("github_credentials", "pat_scopes", "ALTER TABLE github_credentials ADD COLUMN IF NOT EXISTS pat_scopes VARCHAR(500) DEFAULT '' NOT NULL"),
+                    ("review_runs", "published_review_id", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS published_review_id BIGINT"),
+                    ("review_runs", "published_by_login", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS published_by_login VARCHAR(120)"),
+                    ("review_runs", "published_at", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ"),
+                    ("pull_requests", "head_repo_full_name", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS head_repo_full_name VARCHAR(255) DEFAULT '' NOT NULL"),
+                    ("pull_requests", "maintainer_can_modify", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS maintainer_can_modify BOOLEAN DEFAULT FALSE NOT NULL"),
+                    ("conflict_resolutions", "repository_id", "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS repository_id VARCHAR(36)"),
+                    ("conflict_resolutions", "pushed_commit_sha", "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS pushed_commit_sha VARCHAR(64)"),
+                    ("conflict_resolutions", "pushed_by_login", "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS pushed_by_login VARCHAR(120)"),
+                    ("conflict_resolutions", "pushed_at", "ALTER TABLE conflict_resolutions ADD COLUMN IF NOT EXISTS pushed_at TIMESTAMPTZ"),
+                    ("pull_requests", "pr_digest_json", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS pr_digest_json JSON DEFAULT '{}'::json NOT NULL"),
+                    ("pull_requests", "auto_review_eligible_reason", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS auto_review_eligible_reason VARCHAR(32)"),
+                    ("review_runs", "pr_digest_json", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS pr_digest_json JSON DEFAULT '{}'::json NOT NULL"),
                 ]
-                for stmt in alter_stmts:
-                    await conn.execute(text(stmt))
+                for tbl, col, stmt in column_migrations:
+                    if (tbl, col) not in existing_cols:
+                        await conn.execute(text(stmt))
+
+                if existing_cols.get(("conflict_resolutions", "review_run_id")) == "NO":
+                    await conn.execute(
+                        text("ALTER TABLE conflict_resolutions ALTER COLUMN review_run_id DROP NOT NULL")
+                    )
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
