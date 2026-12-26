@@ -16,8 +16,10 @@ from reviewer_core.github_gateway.client import (
     parse_asf_yaml_branch_policy,
 )
 from reviewer_core.github_gateway.diff_parser import (
+    MAX_CACHED_DIFF_CHARS,
     GoSymbol,
     ParsedFileDiff,
+    cap_unified_diff_cleanly,
     extract_go_symbols,
     find_enclosing_go_symbols,
     parse_unified_diff,
@@ -36,6 +38,7 @@ __all__ = [
     "DEFAULT_PROTECTED_BRANCHES",
     "GitHubGateway",
     "GoSymbol",
+    "MAX_CACHED_DIFF_CHARS",
     "MergeOperationForbiddenError",
     "NoMergeGuardTransport",
     "ParsedFileDiff",
@@ -43,6 +46,7 @@ __all__ = [
     "SyncNoMergeGuardTransport",
     "approve_pr_workflow_runs",
     "assert_git_push_allowed",
+    "cap_unified_diff_cleanly",
     "check_user_github_repo_permission",
     "exchange_github_oauth_code",
     "execute_human_github_approve_pr",

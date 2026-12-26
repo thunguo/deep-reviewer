@@ -70,6 +70,7 @@ from reviewer_core.agent.schemas import FindingItem, SixDimensionScorecard
 from reviewer_core.config import Settings
 from reviewer_core.github_gateway import (
     GitHubGateway,
+    cap_unified_diff_cleanly,
     extract_go_symbols,
     find_enclosing_go_symbols,
     parse_unified_diff,
@@ -902,8 +903,8 @@ class ReviewPipelineOrchestrator:
             review_run.workspace_id = workspace.id
             review_run.base_sha = merge_res.base_sha
             review_run.head_sha = merge_res.head_sha
-            if not review_run.raw_diff and merge_res.diff_against_base:
-                review_run.raw_diff = merge_res.diff_against_base
+            if merge_res.diff_against_base:
+                review_run.raw_diff = cap_unified_diff_cleanly(merge_res.diff_against_base)
             await session.flush()
 
             await self.event_bus.emit(

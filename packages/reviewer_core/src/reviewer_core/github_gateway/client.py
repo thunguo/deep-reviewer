@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import yaml
 
+from reviewer_core.github_gateway.diff_parser import cap_unified_diff_cleanly
 from reviewer_core.github_gateway.no_merge_transport import (
     DEFAULT_PROTECTED_BRANCHES,
     NoMergeGuardTransport,
@@ -698,7 +699,7 @@ class GitHubGateway:
         )
         self._update_rate_limit(resp.headers)
         resp.raise_for_status()
-        return resp.text
+        return cap_unified_diff_cleanly(resp.text)
 
     async def get_ci_summary(self, owner: str, repo: str, head_sha: str) -> dict[str, Any]:
         """Fetch check runs & workflow runs for a commit SHA, plus failing check diagnostics."""
@@ -1232,7 +1233,7 @@ async def fetch_public_or_authed_pull_detail_and_ci(
                     headers={"Accept": "application/vnd.github.v3.diff"},
                 )
                 if d_resp.status_code == 200:
-                    raw_diff = d_resp.text[:150_000]
+                    raw_diff = cap_unified_diff_cleanly(d_resp.text)
             except Exception as exc:
                 logger.debug("Diff fetch skipped for %s/%s#%d: %s", owner, repo, pr_number, exc)
 
@@ -1405,7 +1406,7 @@ async def fetch_pull_request_full_context(
                     headers={"Accept": "application/vnd.github.v3.diff"},
                 )
                 if d_resp.status_code == 200:
-                    raw_diff = d_resp.text[:150_000]
+                    raw_diff = cap_unified_diff_cleanly(d_resp.text)
             except Exception as exc:
                 logger.debug("Diff fetch skipped for %s/%s#%d: %s", owner, repo, pr_number, exc)
 

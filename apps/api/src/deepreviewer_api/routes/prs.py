@@ -23,6 +23,7 @@ from reviewer_core.agent import (
 from reviewer_core.github_gateway import (
     GitHubGateway,
     approve_pr_workflow_runs,
+    cap_unified_diff_cleanly,
     execute_human_github_approve_pr,
     execute_human_github_merge,
     fetch_public_or_authed_open_pulls,
@@ -1597,7 +1598,7 @@ async def _execute_review_in_background(
                             repo.name,
                             pr.pr_number,
                             access_token=user_github_token,
-                            include_diff=not bool(run.raw_diff),
+                            include_diff=(not bool(run.raw_diff) or len(run.raw_diff) == 150_000),
                             request_timeout=12.0,
                         )
                     )
@@ -1605,7 +1606,7 @@ async def _execute_review_in_background(
                     pr.ci_summary_json = ci_summary
                     pr.timeline_json = timeline_data
                     run.ci_summary_json = ci_summary
-                    if fetched_diff and not run.raw_diff:
+                    if fetched_diff and (not run.raw_diff or len(run.raw_diff) == 150_000):
                         run.raw_diff = fetched_diff
                         pr.raw_diff_cache = fetched_diff
                     if snap.head_sha:
@@ -1649,6 +1650,12 @@ async def _execute_review_in_background(
                     await gw.aclose()
             if pr.head_sha:
                 run.head_sha = pr.head_sha
+            if run.raw_diff and (
+                not pr.raw_diff_cache
+                or len(pr.raw_diff_cache) == 150_000
+                or len(run.raw_diff) > len(pr.raw_diff_cache)
+            ):
+                pr.raw_diff_cache = run.raw_diff
             if waived_rule_ids:
                 new_findings = list(
                     (
@@ -1775,7 +1782,7 @@ async def start_or_rereview_pull_request(
                 async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as hc:
                     d_resp = await hc.get(f"{pr.html_url}.diff")
                     if d_resp.status_code == 200:
-                        raw_diff = d_resp.text[:150_000]
+                        raw_diff = cap_unified_diff_cleanly(d_resp.text)
                         pr.raw_diff_cache = raw_diff
             except Exception as exc:
                 logger.debug("Public diff fallback skipped for #%s: %s", pr.pr_number, exc)
