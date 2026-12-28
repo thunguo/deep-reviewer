@@ -12,9 +12,11 @@ import httpx
 from dbos import DBOS, DBOSConfig, Queue  # noqa: F401
 from reviewer_core.agent import (
     ReviewPipelineOrchestrator,
+    apply_pr_terminal_state,
     diagnose_pr_ci_and_persist,
     is_ci_diagnosis_fresh,
     preserve_fresh_diagnosis,
+    resolve_best_repo_github_token,
     run_proactive_auto_review_batch,
 )
 from reviewer_core.config import Settings
@@ -27,7 +29,6 @@ from reviewer_core.github_gateway import (
 )
 from reviewer_core.persistence import (
     DatabaseManager,
-    GitHubCredential,
     PatrolReport,
     PullRequestRecord,
     Repository,
@@ -223,6 +224,14 @@ class StaggeredPRMergePoller:
         )
         try:
             resp = await http_client.get(path, headers=headers)
+            if resp.status_code == 401 and "Authorization" in headers:
+                logger.warning(
+                    "PR merge poll got 401 for %s#%d; retrying unauthenticated",
+                    f"{owner}/{repo}",
+                    pr_number,
+                )
+                anon_headers = {k: v for k, v in headers.items() if k != "Authorization"}
+                resp = await http_client.get(path, headers=anon_headers)
             rem_hdr = resp.headers.get("x-ratelimit-remaining")
             remaining = int(rem_hdr) if (rem_hdr and rem_hdr.isdigit()) else None
 
@@ -315,15 +324,8 @@ class StaggeredPRMergePoller:
                 await asyncio.sleep(effective_stagger + jitter)
 
             if repo.tenant_id not in token_cache:
-                cred = (
-                    await session.execute(
-                        select(GitHubCredential).where(GitHubCredential.user_id == repo.tenant_id)
-                    )
-                ).scalar_one_or_none()
-                token_cache[repo.tenant_id] = (
-                    self.cipher.decrypt(cred.encrypted_access_token, associated_data=repo.tenant_id)
-                    if cred
-                    else None
+                token_cache[repo.tenant_id] = await resolve_best_repo_github_token(
+                    session, self.cipher, repo
                 )
 
             status_kind, data, remaining = await self._fetch_pr_state(
@@ -450,12 +452,9 @@ class DBOSRuntimeController:
             async with db.session() as session:
                 repos = list((await session.execute(select(Repository).where(Repository.patrol_enabled.is_(True)))).scalars().all())
                 for repo in repos:
-                    cred = (
-                        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == repo.tenant_id))
-                    ).scalar_one_or_none()
-                    if not cred:
+                    token = await resolve_best_repo_github_token(session, cipher, repo)
+                    if not token:
                         continue
-                    token = cipher.decrypt(cred.encrypted_access_token, associated_data=repo.tenant_id)
                     async with GitHubGateway(token) as gw:
                         await patrol_service.run_patrol_for_repo(session, repository=repo, github_gateway=gw)
                         count += 1
@@ -493,20 +492,8 @@ class DBOSRuntimeController:
                 repos = list((await session.execute(select(Repository))).scalars().all())
                 repo_tasks: list[tuple[str, str, str, str | None]] = []
                 for repo in repos:
-                    cred = (
-                        await session.execute(
-                            select(GitHubCredential).where(
-                                GitHubCredential.user_id == repo.tenant_id
-                            )
-                        )
-                    ).scalar_one_or_none()
-                    tok = (
-                        cipher.decrypt(cred.encrypted_access_token, associated_data=repo.tenant_id)
-                        if cred
-                        else None
-                    )
-                    if tok and not tok.startswith("gho_demo_"):
-                        repo_tasks.append((repo.id, repo.owner, repo.name, tok))
+                    tok = await resolve_best_repo_github_token(session, cipher, repo)
+                    repo_tasks.append((repo.id, repo.owner, repo.name, tok))
 
             for repo_id, owner, name, tok in repo_tasks:
                 async with db.session() as sess:
@@ -546,11 +533,19 @@ class DBOSRuntimeController:
                         async with db.session() as up_sess:
                             pr_row = await up_sess.get(PullRequestRecord, pid)
                             if pr_row is not None:
-                                pr_row.state = "merged" if snap.merged else snap.state
+                                is_terminal = await apply_pr_terminal_state(
+                                    up_sess,
+                                    pr=pr_row,
+                                    snap=snap,
+                                    repo_full_name=f"{owner}/{name}",
+                                    lifecycle=lifecycle,
+                                )
+                                if not is_terminal:
+                                    pr_row.state = "merged" if snap.merged else snap.state
                                 if new_sha and pr_row.head_sha != new_sha:
                                     pr_row.head_sha = new_sha
                                     pr_row.raw_diff_cache = ""
-                                if snap.mergeable is not None:
+                                if not is_terminal and snap.mergeable is not None:
                                     pr_row.has_conflict = (
                                         snap.mergeable is False or snap.mergeable_state == "dirty"
                                     )

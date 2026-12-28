@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from reviewer_core.agent import (
     ModelRouterFactory,
+    apply_pr_terminal_state,
     diagnose_pr_ci_and_persist,
     generate_pr_digest_and_persist,
     generate_semantic_conflict_draft,
@@ -18,6 +19,7 @@ from reviewer_core.agent import (
     is_pr_digest_fresh,
     preserve_fresh_diagnosis,
     push_conflict_draft_to_pr_branch,
+    reconcile_closed_or_merged_prs,
     run_proactive_auto_review_batch,
 )
 from reviewer_core.github_gateway import (
@@ -28,6 +30,7 @@ from reviewer_core.github_gateway import (
     execute_human_github_merge,
     fetch_public_or_authed_open_pulls,
     fetch_pull_request_full_context,
+    fetch_single_pull_state_summary,
     parse_unified_diff,
 )
 from reviewer_core.persistence import (
@@ -77,6 +80,7 @@ logger = logging.getLogger(__name__)
 _BACKGROUND_REVIEW_TASKS: set[asyncio.Task[Any]] = set()
 _ACTIVE_CI_DIAGNOSIS_PR_IDS: set[str] = set()
 _ACTIVE_PR_DIGEST_PR_IDS: set[str] = set()
+_PR_STATE_CHECK_TS: dict[str, float] = {}
 _AUTO_REVIEW_SCAN_LOCK = asyncio.Lock()
 
 GITHUB_WRITE_PERMISSIONS = {"admin", "maintain", "write"}
@@ -208,6 +212,13 @@ def _schedule_staggered_repo_enrichment(
                         async with container.db.session() as up_sess:
                             pr_row = await up_sess.get(PullRequestRecord, pid)
                             if pr_row is not None:
+                                await apply_pr_terminal_state(
+                                    up_sess,
+                                    pr=pr_row,
+                                    snap=snap,
+                                    repo_full_name=f"{owner}/{name}",
+                                    lifecycle=container.lifecycle,
+                                )
                                 pr_row.ci_status = str(merged_ci.get("overall") or pr_row.ci_status)
                                 pr_row.ci_summary_json = merged_ci
                                 pr_row.timeline_json = tl_data
@@ -1063,19 +1074,25 @@ async def sync_repository_pull_requests(
 
     user_token = await get_user_own_decrypted_github_token(user, container, session)
     synced_count = 0
+    reconciled_merged = 0
+    reconciled_closed = 0
     source = "cached"
 
     for repo in targets:
+        live_fetch_ok = False
+        per_page = 100
+        max_pages = 10
         try:
             snapshots = await fetch_public_or_authed_open_pulls(
                 repo.owner,
                 repo.name,
                 access_token=user_token,
-                per_page=100,
-                max_pages=10,
+                per_page=per_page,
+                max_pages=max_pages,
                 request_timeout=12.0,
             )
             source = "github_live"
+            live_fetch_ok = True
         except Exception as exc:
             logger.warning("GitHub open PR sync failed for %s: %s", repo.full_name, exc)
             snapshots = []
@@ -1190,11 +1207,29 @@ async def sync_repository_pull_requests(
                 existing.github_updated_at = snap.updated_at
                 synced_count += 1
 
+        if live_fetch_ok:
+            rec_stats = await reconcile_closed_or_merged_prs(
+                session,
+                repo=repo,
+                live_open_numbers={s.number for s in snapshots},
+                access_token=user_token,
+                lifecycle=container.lifecycle,
+                sync_complete=len(snapshots) < (per_page * max_pages),
+            )
+            reconciled_merged += rec_stats["merged"]
+            reconciled_closed += rec_stats["closed"]
+
     await session.flush()
     if source == "github_live" and user_token and not user_token.startswith("gho_demo_"):
         for repo in targets:
             _schedule_staggered_repo_enrichment(container, repo.id, user_token)
-    return {"ok": True, "source": source, "synced_count": synced_count}
+    return {
+        "ok": True,
+        "source": source,
+        "synced_count": synced_count,
+        "reconciled_merged": reconciled_merged,
+        "reconciled_closed": reconciled_closed,
+    }
 
 
 @router.post("/auto-review-scan")
@@ -1264,6 +1299,7 @@ async def get_pull_request_detail(
     timeline_has_merge_gate = bool(
         isinstance(pr.timeline_json, dict) and isinstance(pr.timeline_json.get("merge_gate"), dict)
     )
+    full_context_refreshed = False
     if (
         (
             not pr.raw_diff_cache
@@ -1286,6 +1322,14 @@ async def get_pull_request_detail(
                 include_diff=not bool(pr.raw_diff_cache),
                 request_timeout=12.0,
             )
+            full_context_refreshed = True
+            await apply_pr_terminal_state(
+                session,
+                pr=pr,
+                snap=snap,
+                repo_full_name=repo.full_name,
+                lifecycle=container.lifecycle,
+            )
             if snap.additions or snap.deletions or snap.changed_files:
                 pr.additions = snap.additions
                 pr.deletions = snap.deletions
@@ -1293,7 +1337,7 @@ async def get_pull_request_detail(
             if snap.head_repo_full_name:
                 pr.head_repo_full_name = snap.head_repo_full_name
             pr.maintainer_can_modify = snap.maintainer_can_modify
-            if snap.mergeable is not None:
+            if pr.state == "open" and snap.mergeable is not None:
                 pr.has_conflict = snap.mergeable is False or snap.mergeable_state == "dirty"
             merged_ci = preserve_fresh_diagnosis(
                 ci_summary, pr.ci_summary_json, head_sha=snap.head_sha or pr.head_sha
@@ -1306,6 +1350,39 @@ async def get_pull_request_detail(
             await session.flush()
         except Exception as exc:
             logger.debug("On-demand full PR context skipped for %s#%d: %s", repo.full_name, pr.pr_number, exc)
+
+    # Lightweight GitHub state freshness check (at most once per 120s per PR) so PRs merged/closed
+    # directly on GitHub immediately reflect their real state when opened even if diff/CI were cached.
+    if (
+        not full_context_refreshed
+        and pr.state == "open"
+        and pr.html_url.startswith("https://github.com/")
+        and not is_demo_token
+    ):
+        now_ts = datetime.now(UTC).timestamp()
+        last_chk = _PR_STATE_CHECK_TS.get(pr.id, 0.0)
+        if now_ts - last_chk >= 120.0:
+            _PR_STATE_CHECK_TS[pr.id] = now_ts
+            try:
+                state_snap = await fetch_single_pull_state_summary(
+                    repo.owner,
+                    repo.name,
+                    pr.pr_number,
+                    access_token=user_token,
+                    request_timeout=8.0,
+                )
+                if state_snap is not None:
+                    changed = await apply_pr_terminal_state(
+                        session,
+                        pr=pr,
+                        snap=state_snap,
+                        repo_full_name=repo.full_name,
+                        lifecycle=container.lifecycle,
+                    )
+                    if changed:
+                        await session.flush()
+            except Exception as st_exc:
+                logger.debug("Lightweight PR state check skipped for %s#%d: %s", repo.full_name, pr.pr_number, st_exc)
 
     # Proactive CI Failure Auto-Diagnosis: if PR has failing CI checks and no fresh diagnosis yet, start immediately in background!
     if (
@@ -2377,8 +2454,16 @@ async def refresh_pull_request_from_github(
         head_changed = bool(snap.head_sha and pr.head_sha and snap.head_sha != pr.head_sha)
         pr.title = snap.title or pr.title
         pr.body = snap.body or pr.body
-        pr.state = "merged" if snap.merged else snap.state
-        pr.draft = snap.draft
+        is_terminal = await apply_pr_terminal_state(
+            session,
+            pr=pr,
+            snap=snap,
+            repo_full_name=repo.full_name,
+            lifecycle=container.lifecycle,
+        )
+        if not is_terminal:
+            pr.state = "merged" if snap.merged else snap.state
+            pr.draft = snap.draft
         if snap.base_sha:
             pr.base_sha = snap.base_sha
         if snap.head_sha:

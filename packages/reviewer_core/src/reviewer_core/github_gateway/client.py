@@ -64,6 +64,8 @@ class PullRequestSnapshot:
     merge_state_status: str = ""
     review_decision: str = ""
     merge_gate_hint: dict[str, Any] | None = None
+    merged_at: str = ""
+    merged_by: str = ""
 
 
 _BRANCH_POLICY_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
@@ -841,6 +843,8 @@ class GitHubGateway:
             author_avatar_url=str(
                 user_obj.get("avatar_url") or f"https://avatars.githubusercontent.com/{author_login}"
             ),
+            merged_at=str(data.get("merged_at") or ""),
+            merged_by=str((data.get("merged_by") or {}).get("login") or ""),
         )
 
 
@@ -1157,7 +1161,13 @@ async def fetch_public_or_authed_open_pulls(
                 )
 
         results: list[PullRequestSnapshot] = []
+        auth_stripped = False
         for page in range(1, max_pages + 1):
+            req_headers = {"Authorization": ""} if auth_stripped else None
+            if auth_stripped:
+                # Explicitly omit Authorization header when retrying anonymously on public repos
+                client.headers.pop("Authorization", None)
+                req_headers = None
             resp = await client.get(
                 f"/repos/{owner}/{repo}/pulls",
                 params={
@@ -1167,7 +1177,26 @@ async def fetch_public_or_authed_open_pulls(
                     "per_page": capped_per_page,
                     "page": page,
                 },
+                headers=req_headers,
             )
+            if resp.status_code == 401 and has_live_token and not auth_stripped:
+                logger.warning(
+                    "GitHub REST open PR fetch got 401 for %s/%s; retrying unauthenticated for public repo",
+                    owner,
+                    repo,
+                )
+                auth_stripped = True
+                client.headers.pop("Authorization", None)
+                resp = await client.get(
+                    f"/repos/{owner}/{repo}/pulls",
+                    params={
+                        "state": "open",
+                        "sort": "updated",
+                        "direction": "desc",
+                        "per_page": capped_per_page,
+                        "page": page,
+                    },
+                )
             resp.raise_for_status()
             items = resp.json()
             if not isinstance(items, list) or not items:
@@ -1176,6 +1205,44 @@ async def fetch_public_or_authed_open_pulls(
             if len(items) < capped_per_page:
                 break
         return results
+
+
+async def fetch_single_pull_state_summary(
+    owner: str,
+    repo: str,
+    pr_number: int,
+    *,
+    access_token: str | None = None,
+    request_timeout: float = 10.0,
+) -> PullRequestSnapshot | None:
+    """Lightweight single-PR state fetch (`open`/`closed`/`merged`, `merged_by`, `merged_at`) with 401 public fallback."""
+    headers: dict[str, str] = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "DeepReviewer-Cloud/1.0",
+    }
+    has_live_token = bool(access_token and not access_token.startswith("gho_demo_"))
+    if has_live_token:
+        headers["Authorization"] = f"Bearer {access_token}"
+
+    guard = NoMergeGuardTransport()
+    async with httpx.AsyncClient(
+        base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=request_timeout
+    ) as client:
+        resp = await client.get(f"/repos/{owner}/{repo}/pulls/{pr_number}")
+        if resp.status_code == 401 and has_live_token:
+            logger.warning(
+                "GitHub single PR state fetch got 401 for %s/%s#%d; retrying unauthenticated",
+                owner,
+                repo,
+                pr_number,
+            )
+            client.headers.pop("Authorization", None)
+            resp = await client.get(f"/repos/{owner}/{repo}/pulls/{pr_number}")
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return GitHubGateway._to_pr_snapshot(resp.json())
 
 
 async def fetch_public_or_authed_pull_detail_and_ci(
@@ -1193,7 +1260,8 @@ async def fetch_public_or_authed_pull_detail_and_ci(
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "DeepReviewer-Cloud/1.0",
     }
-    if access_token and not access_token.startswith("gho_demo_"):
+    has_live_token = bool(access_token and not access_token.startswith("gho_demo_"))
+    if has_live_token:
         headers["Authorization"] = f"Bearer {access_token}"
 
     guard = NoMergeGuardTransport()
@@ -1201,6 +1269,15 @@ async def fetch_public_or_authed_pull_detail_and_ci(
         base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=request_timeout
     ) as client:
         pr_resp = await client.get(f"/repos/{owner}/{repo}/pulls/{pr_number}")
+        if pr_resp.status_code == 401 and has_live_token:
+            logger.warning(
+                "GitHub PR detail fetch got 401 for %s/%s#%d; retrying unauthenticated",
+                owner,
+                repo,
+                pr_number,
+            )
+            client.headers.pop("Authorization", None)
+            pr_resp = await client.get(f"/repos/{owner}/{repo}/pulls/{pr_number}")
         pr_resp.raise_for_status()
         snap = GitHubGateway._to_pr_snapshot(pr_resp.json())
 
@@ -1411,18 +1488,30 @@ async def fetch_pull_request_full_context(
                 logger.debug("Diff fetch skipped for %s/%s#%d: %s", owner, repo, pr_number, exc)
 
         if has_live_token:
-            resp = await client.post(
-                "/graphql",
-                json={
-                    "query": _PR_FULL_CONTEXT_GRAPHQL_QUERY,
-                    "variables": {"owner": owner, "name": repo, "number": pr_number},
-                },
-            )
-            resp.raise_for_status()
-            body = resp.json()
-            repo_node = (body.get("data") or {}).get("repository") or {}
-            allowed_methods = _allowed_methods_from_repo_node(repo_node)
-            pr_node = repo_node.get("pullRequest")
+            gql_ok = False
+            try:
+                resp = await client.post(
+                    "/graphql",
+                    json={
+                        "query": _PR_FULL_CONTEXT_GRAPHQL_QUERY,
+                        "variables": {"owner": owner, "name": repo, "number": pr_number},
+                    },
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                gql_ok = True
+            except Exception as gql_exc:
+                logger.warning(
+                    "GitHub GraphQL full context failed for %s/%s#%d, falling back to REST: %s",
+                    owner,
+                    repo,
+                    pr_number,
+                    gql_exc,
+                )
+                body = {}
+            repo_node = ((body.get("data") or {}).get("repository") or {}) if gql_ok else {}
+            allowed_methods = _allowed_methods_from_repo_node(repo_node) if gql_ok else []
+            pr_node = repo_node.get("pullRequest") if gql_ok else None
             if isinstance(pr_node, dict):
                 author_obj = pr_node.get("author") or {}
                 author_login = str(author_obj.get("login") or "ghost")
@@ -1622,6 +1711,8 @@ async def fetch_pull_request_full_context(
                     merge_state_status=merge_state_raw,
                     review_decision=review_decision_raw,
                     merge_gate_hint=merge_gate_info,
+                    merged_at=str(pr_node.get("mergedAt") or ""),
+                    merged_by=str(((pr_node.get("mergedBy") or {}).get("login")) or ""),
                 )
                 return snap, ci_summary, timeline, raw_diff
 

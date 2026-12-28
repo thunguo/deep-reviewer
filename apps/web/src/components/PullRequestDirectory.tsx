@@ -82,7 +82,7 @@ export function PullRequestDirectory({
       MERGED: 0,
     };
     for (const p of prs) {
-      if (p.has_unpublished_review_draft) c.DRAFT_READY++;
+      if (p.state === "open" && p.has_unpublished_review_draft) c.DRAFT_READY++;
       if (p.review_stage === "UNREVIEWED") c.UNREVIEWED++;
       else if (
         p.review_stage === "AWAITING_RESOLUTION" ||
@@ -91,7 +91,7 @@ export function PullRequestDirectory({
       ) {
         c.AWAITING_RESOLUTION++;
       } else if (p.review_stage === "READY_TO_MERGE") c.READY_TO_MERGE++;
-      else if (p.review_stage === "MERGED") c.MERGED++;
+      else if (p.review_stage === "MERGED" || p.review_stage === "CLOSED") c.MERGED++;
     }
     return c;
   }, [prs]);
@@ -99,7 +99,10 @@ export function PullRequestDirectory({
   const filteredPrs = useMemo(() => {
     const q = query.trim().toLowerCase();
     return prs.filter((p) => {
-      if (stageFilter === "DRAFT_READY" && !p.has_unpublished_review_draft)
+      if (
+        stageFilter === "DRAFT_READY" &&
+        !(p.state === "open" && p.has_unpublished_review_draft)
+      )
         return false;
       if (stageFilter === "UNREVIEWED" && p.review_stage !== "UNREVIEWED")
         return false;
@@ -113,7 +116,12 @@ export function PullRequestDirectory({
       }
       if (stageFilter === "READY_TO_MERGE" && p.review_stage !== "READY_TO_MERGE")
         return false;
-      if (stageFilter === "MERGED" && p.review_stage !== "MERGED") return false;
+      if (
+        stageFilter === "MERGED" &&
+        p.review_stage !== "MERGED" &&
+        p.review_stage !== "CLOSED"
+      )
+        return false;
 
       if (!q) return true;
       return (

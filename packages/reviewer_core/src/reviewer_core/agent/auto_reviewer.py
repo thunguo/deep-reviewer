@@ -8,14 +8,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from reviewer_core.agent.ci_diagnoser import preserve_fresh_diagnosis
 from reviewer_core.agent.deep_reviewer import ReviewPipelineOrchestrator
 from reviewer_core.config import Settings
 from reviewer_core.github_gateway import (
     GitHubGateway,
+    PullRequestSnapshot,
     fetch_public_or_authed_open_pulls,
     fetch_pull_request_full_context,
+    fetch_single_pull_state_summary,
 )
 from reviewer_core.persistence import (
     DatabaseManager,
@@ -25,10 +28,217 @@ from reviewer_core.persistence import (
     ReviewRun,
     ReviewStatus,
     TenantSetting,
+    User,
+    Workspace,
+    WorkspaceStatus,
 )
+from reviewer_core.sandbox import WorkspaceLifecycleService
 from reviewer_core.security import TokenCipher
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_iso_datetime(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+async def resolve_best_repo_github_token(
+    session: AsyncSession,
+    cipher: TokenCipher,
+    repo: Repository,
+) -> str | None:
+    """Resolve the best live GitHub token for background polling (prefers Classic PAT over OAuth token)."""
+    tenant_cred = (
+        await session.execute(
+            select(GitHubCredential).where(GitHubCredential.user_id == repo.tenant_id)
+        )
+    ).scalar_one_or_none()
+
+    def _extract_live_token(cred: GitHubCredential | None, user_id: str) -> str | None:
+        if cred is None:
+            return None
+        if cred.encrypted_pat_token:
+            try:
+                pat = cipher.decrypt(cred.encrypted_pat_token, associated_data=user_id)
+                if pat and not pat.startswith("gho_demo_"):
+                    return pat
+            except Exception as exc:
+                logger.debug("Failed to decrypt PAT for user %s: %s", user_id, exc)
+        if cred.encrypted_access_token:
+            try:
+                tok = cipher.decrypt(cred.encrypted_access_token, associated_data=user_id)
+                if tok and not tok.startswith("gho_demo_"):
+                    return tok
+            except Exception as exc:
+                logger.debug("Failed to decrypt OAuth token for user %s: %s", user_id, exc)
+        return None
+
+    token = _extract_live_token(tenant_cred, repo.tenant_id)
+    if token:
+        return token
+
+    # Fallback: try most recently updated admin/maintainer credential for read-only background sync
+    rows = (
+        await session.execute(
+            select(GitHubCredential, User.id)
+            .join(User, User.id == GitHubCredential.user_id)
+            .where(User.role.in_(["admin", "maintainer"]))
+            .order_by(GitHubCredential.updated_at.desc())
+            .limit(5)
+        )
+    ).all()
+    for cred, uid in rows:
+        fallback_tok = _extract_live_token(cred, uid)
+        if fallback_tok:
+            return fallback_tok
+    return None
+
+
+async def apply_pr_terminal_state(
+    session: AsyncSession,
+    *,
+    pr: PullRequestRecord,
+    snap: PullRequestSnapshot,
+    repo_full_name: str,
+    lifecycle: WorkspaceLifecycleService | None = None,
+) -> bool:
+    """Apply `merged` or `closed` state from GitHub snapshot and destroy any active/suspended workspaces.
+
+    Returns True if the PR transitioned into a terminal state (`merged` / `closed`).
+    """
+    is_merged = bool(snap.merged or snap.state == "merged" or snap.merged_at)
+    is_closed = str(snap.state or "").lower() == "closed"
+    if not is_merged and not is_closed:
+        return False
+
+    pr.state = "merged" if is_merged else "closed"
+    pr.draft = False
+    pr.has_conflict = False
+    pr.auto_review_eligible_reason = None
+    if is_merged:
+        if snap.merged_by:
+            pr.merged_by_login = snap.merged_by
+        parsed_merged_at = _parse_iso_datetime(snap.merged_at)
+        if parsed_merged_at is not None:
+            pr.merged_at = parsed_merged_at
+        elif pr.merged_at is None:
+            pr.merged_at = datetime.now(UTC)
+
+    if lifecycle is not None:
+        ws_rows = list(
+            (
+                await session.execute(
+                    select(Workspace).where(
+                        Workspace.repository_id == pr.repository_id,
+                        Workspace.pr_number == pr.pr_number,
+                        Workspace.status != WorkspaceStatus.DESTROYED.value,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        reason = "PR_MERGED" if is_merged else "PR_CLOSED"
+        for ws in ws_rows:
+            try:
+                await lifecycle.destroy_workspace(
+                    session, ws, reason=reason, repo_full_name=repo_full_name
+                )
+            except Exception as ws_exc:
+                logger.warning(
+                    "Failed to destroy workspace %s after %s#%d became %s: %s",
+                    ws.id,
+                    repo_full_name,
+                    pr.pr_number,
+                    pr.state,
+                    ws_exc,
+                )
+    return True
+
+
+async def reconcile_closed_or_merged_prs(
+    session: AsyncSession,
+    *,
+    repo: Repository,
+    live_open_numbers: set[int],
+    access_token: str | None,
+    lifecycle: WorkspaceLifecycleService | None = None,
+    sync_complete: bool = True,
+    max_checks: int = 30,
+) -> dict[str, int]:
+    """Reconcile locally-open PRs that disappeared from GitHub's open PR list (merged or closed on GitHub)."""
+    if not sync_complete:
+        return {"checked": 0, "merged": 0, "closed": 0}
+
+    stmt = select(PullRequestRecord).where(
+        PullRequestRecord.repository_id == repo.id,
+        PullRequestRecord.state == "open",
+    )
+    if live_open_numbers:
+        stmt = stmt.where(PullRequestRecord.pr_number.not_in(live_open_numbers))
+    missing_open_prs = list(
+        (
+            await session.execute(
+                stmt.order_by(PullRequestRecord.pr_number.desc()).limit(max_checks)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not missing_open_prs:
+        return {"checked": 0, "merged": 0, "closed": 0}
+
+    checked = 0
+    merged_cnt = 0
+    closed_cnt = 0
+
+    for idx, pr_rec in enumerate(missing_open_prs):
+        if idx > 0:
+            await asyncio.sleep(0.35)
+        try:
+            snap = await fetch_single_pull_state_summary(
+                repo.owner,
+                repo.name,
+                pr_rec.pr_number,
+                access_token=access_token,
+                request_timeout=10.0,
+            )
+            checked += 1
+            if snap is None:
+                continue
+            changed = await apply_pr_terminal_state(
+                session,
+                pr=pr_rec,
+                snap=snap,
+                repo_full_name=repo.full_name,
+                lifecycle=lifecycle,
+            )
+            if changed:
+                if pr_rec.state == "merged":
+                    merged_cnt += 1
+                else:
+                    closed_cnt += 1
+                logger.info(
+                    "Reconciled %s#%d from open -> %s (merged_by=%s)",
+                    repo.full_name,
+                    pr_rec.pr_number,
+                    pr_rec.state,
+                    pr_rec.merged_by_login or "-",
+                )
+        except Exception as exc:
+            logger.warning(
+                "Failed to reconcile missing open PR %s#%d: %s",
+                repo.full_name,
+                pr_rec.pr_number,
+                exc,
+            )
+
+    return {"checked": checked, "merged": merged_cnt, "closed": closed_cnt}
 
 
 async def sync_open_prs_for_repository(
@@ -36,14 +246,17 @@ async def sync_open_prs_for_repository(
     *,
     repo: Repository,
     access_token: str | None,
+    lifecycle: WorkspaceLifecycleService | None = None,
 ) -> int:
-    """Sync live open PRs (including new PRs & new head commits) via single GraphQL query."""
+    """Sync live open PRs (including new PRs, new commits, AND PRs merged/closed on GitHub)."""
+    per_page = 100
+    max_pages = 5
     snaps = await fetch_public_or_authed_open_pulls(
         repo.owner,
         repo.name,
         access_token=access_token,
-        per_page=100,
-        max_pages=5,
+        per_page=per_page,
+        max_pages=max_pages,
         request_timeout=15.0,
     )
     synced = 0
@@ -161,6 +374,16 @@ async def sync_open_prs_for_repository(
                 existing.labels_json = snap.labels or existing.labels_json
                 existing.github_updated_at = snap.updated_at
                 synced += 1
+
+        # Reconcile locally-open PRs that were merged or closed directly on GitHub
+        await reconcile_closed_or_merged_prs(
+            session,
+            repo=repo,
+            live_open_numbers={s.number for s in snaps},
+            access_token=access_token,
+            lifecycle=lifecycle,
+            sync_complete=len(snaps) < (per_page * max_pages),
+        )
         await session.flush()
     return synced
 
@@ -194,18 +417,7 @@ async def run_proactive_auto_review_batch(
         repos = list((await session.execute(repo_stmt)).scalars().all())
         repo_tokens: list[tuple[Repository, str | None]] = []
         for repo in repos:
-            cred = (
-                await session.execute(
-                    select(GitHubCredential).where(GitHubCredential.user_id == repo.tenant_id)
-                )
-            ).scalar_one_or_none()
-            tok = (
-                cipher.decrypt(cred.encrypted_access_token, associated_data=repo.tenant_id)
-                if cred
-                else None
-            )
-            if tok and tok.startswith("gho_demo_"):
-                tok = None
+            tok = await resolve_best_repo_github_token(session, cipher, repo)
             repo_tokens.append((repo, tok))
 
     reviewed_prs: list[dict[str, Any]] = []
@@ -215,12 +427,16 @@ async def run_proactive_auto_review_batch(
         if len(reviewed_prs) >= limit:
             break
 
-        # 1. Sync latest PRs & head SHAs from GitHub first so newly opened PRs / new pushes are immediately caught
-        if tok:
-            try:
-                await sync_open_prs_for_repository(db, repo=repo, access_token=tok)
-            except Exception as exc:
-                logger.warning("Auto-review GitHub sync skipped for %s: %s", repo.full_name, exc)
+        # 1. Sync latest PRs & reconcile GitHub-merged/closed PRs (works with PAT/OAuth or public fallback)
+        try:
+            await sync_open_prs_for_repository(
+                db,
+                repo=repo,
+                access_token=tok,
+                lifecycle=orchestrator.lifecycle,
+            )
+        except Exception as exc:
+            logger.warning("Auto-review GitHub sync skipped for %s: %s", repo.full_name, exc)
 
         # 2. Identify eligible open, non-Draft PRs needing initial review or incremental review for new commit
         candidates: list[tuple[str, int, str]] = []

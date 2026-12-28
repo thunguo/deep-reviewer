@@ -12,6 +12,7 @@ from reviewer_core.github_gateway.client import (
     fetch_public_or_authed_open_pulls,
     fetch_public_or_authed_pull_detail_and_ci,
     fetch_pull_request_full_context,
+    fetch_single_pull_state_summary,
     format_conflict_comment_markdown,
     parse_asf_yaml_branch_policy,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "fetch_public_or_authed_open_pulls",
     "fetch_public_or_authed_pull_detail_and_ci",
     "fetch_pull_request_full_context",
+    "fetch_single_pull_state_summary",
     "find_enclosing_go_symbols",
     "format_conflict_comment_markdown",
     "is_protected_branch",

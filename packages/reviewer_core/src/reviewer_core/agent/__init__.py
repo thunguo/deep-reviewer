@@ -1,6 +1,9 @@
 """Agent orchestration public exports."""
 
 from reviewer_core.agent.auto_reviewer import (
+    apply_pr_terminal_state,
+    reconcile_closed_or_merged_prs,
+    resolve_best_repo_github_token,
     run_proactive_auto_review_batch,
     sync_open_prs_for_repository,
 )
@@ -78,6 +81,7 @@ __all__ = [
     "SixDimensionScorecard",
     "SoftBudgetGuardMiddleware",
     "SubAgentGuardAndQuotaMiddleware",
+    "apply_pr_terminal_state",
     "build_composite_backend",
     "build_deep_reviewer_agent",
     "build_deterministic_pr_digest",
@@ -100,6 +104,8 @@ __all__ = [
     "parse_model_spec_with_effort",
     "preserve_fresh_diagnosis",
     "push_conflict_draft_to_pr_branch",
+    "reconcile_closed_or_merged_prs",
+    "resolve_best_repo_github_token",
     "run_deterministic_pack_audit",
     "run_proactive_auto_review_batch",
     "strip_generated_diff_noise",
