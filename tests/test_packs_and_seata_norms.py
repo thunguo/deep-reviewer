@@ -15,7 +15,7 @@ from pack_sdk import (
     validate_wip_title,
 )
 
-PACKS_DIR = Path("/Users/macbook/seata-go-reviewer/packs")
+PACKS_DIR = Path(__file__).resolve().parents[1] / "packs"
 
 
 def test_pack_registry_loads_seata_go_and_generic_packs() -> None:

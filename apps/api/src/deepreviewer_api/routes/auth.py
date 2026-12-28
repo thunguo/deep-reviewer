@@ -228,7 +228,7 @@ async def _seed_community_ecosystem(
             patrol_enabled=True,
             patrol_cron="0 9 * * *",
             is_community_shared=True,
-            clone_url="/Users/macbook/seata-go-reviewer/repos/incubator-seata-go",
+            clone_url="https://github.com/apache/incubator-seata-go.git",
         )
         session.add(repo)
         await session.flush()

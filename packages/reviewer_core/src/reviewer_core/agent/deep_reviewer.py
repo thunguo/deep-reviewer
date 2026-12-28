@@ -882,7 +882,9 @@ class ReviewPipelineOrchestrator:
             companion_mounts: dict[str, str] = {}
             resolved_samples = samples_local_dir
             if resolved_samples is None:
-                default_local_samples = Path("/Users/macbook/seata-go-reviewer/repos/incubator-seata-go-samples")
+                default_local_samples = (
+                    self.settings.packs_dir.parent / "repos" / "incubator-seata-go-samples"
+                )
                 if pack.pack_id == "seata-go" and default_local_samples.exists():  # noqa: ASYNC240
                     resolved_samples = default_local_samples
             if resolved_samples and resolved_samples.exists():  # noqa: ASYNC240

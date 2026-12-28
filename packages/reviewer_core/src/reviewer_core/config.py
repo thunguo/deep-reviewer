@@ -9,6 +9,8 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[4]
+
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and .env."""
@@ -61,9 +63,9 @@ class Settings(BaseSettings):
     docker_oci_runtime: str = ""
     opensandbox_server_url: str = "http://localhost:8090"
     opensandbox_api_key: str = ""
-    workspace_root_dir: Path = Field(default=Path("/Users/macbook/seata-go-reviewer/.data/workspaces"))
-    git_mirror_root_dir: Path = Field(default=Path("/Users/macbook/seata-go-reviewer/.data/mirrors"))
-    packs_dir: Path = Field(default=Path("/Users/macbook/seata-go-reviewer/packs"))
+    workspace_root_dir: Path = Field(default_factory=lambda: _PROJECT_ROOT / ".data" / "workspaces")
+    git_mirror_root_dir: Path = Field(default_factory=lambda: _PROJECT_ROOT / ".data" / "mirrors")
+    packs_dir: Path = Field(default_factory=lambda: _PROJECT_ROOT / "packs")
     workspace_suspend_ttl_hours: int = 48
     max_concurrent_reviews: int = 4
 
