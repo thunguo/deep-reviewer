@@ -73,7 +73,7 @@ jobs:
           fi
 
       - name: Manage uptime incident issue (open on outage / auto-close on recovery)
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           HEALTHY: ${{ steps.probe.outputs.healthy }}
           FAILED_LIST: ${{ steps.probe.outputs.failed_list }}
