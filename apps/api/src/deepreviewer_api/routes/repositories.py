@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from reviewer_core.forge import normalize_github_api_base
-from reviewer_core.persistence import Repository, User
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from reviewer_core.forge import derive_gitlab_web_base, normalize_github_api_base
+from reviewer_core.persistence import Repository, User, record_audit_event
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from deepreviewer_api.deps import (
     get_optional_github_gateway,
     require_admin,
 )
+from deepreviewer_api.rate_limit import extract_client_ip
 from deepreviewer_api.schemas.api import CreateRepoRequest, UpdateRepoRequest
 
 router = APIRouter(prefix="/api/repos", tags=["repositories"])
@@ -69,13 +70,21 @@ async def list_repositories(
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_repository(
     req: CreateRepoRequest,
+    request: Request,
     user: Annotated[User, Depends(require_admin)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
     if "/" not in req.full_name:
-        raise HTTPException(status_code=400, detail="full_name must be in `owner/repo` format")
-    owner, name = [p.strip() for p in req.full_name.split("/", 1)]
+        raise HTTPException(
+            status_code=400,
+            detail="full_name must be in `owner/repo` (or GitLab `group/subgroup/repo`) format",
+        )
+    cleaned_full = req.full_name.strip().strip("/")
+    if req.forge_type == "gitlab":
+        owner, name = [p.strip() for p in cleaned_full.rsplit("/", 1)]
+    else:
+        owner, name = [p.strip() for p in cleaned_full.split("/", 1)]
     full_name = f"{owner}/{name}"
 
     existing = (
@@ -90,11 +99,14 @@ async def create_repository(
 
     pack = container.pack_registry.resolve_for_repo(full_name, preferred_pack_id=req.pack_id)
     forge_base = req.forge_api_base_url.strip() if req.forge_api_base_url else None
-    clone_host = "https://github.com"
-    if forge_base:
-        norm = normalize_github_api_base(forge_base)
-        if norm.endswith("/api/v3"):
-            clone_host = norm[: -len("/api/v3")]
+    if req.forge_type == "gitlab":
+        clone_host = derive_gitlab_web_base(forge_base)
+    else:
+        clone_host = "https://github.com"
+        if forge_base:
+            norm = normalize_github_api_base(forge_base)
+            if norm.endswith("/api/v3"):
+                clone_host = norm[: -len("/api/v3")]
     enc_wh_secret = (
         container.cipher.encrypt(req.webhook_secret.strip(), associated_data=f"repo:{full_name}")
         if req.webhook_secret and req.webhook_secret.strip()
@@ -126,6 +138,16 @@ async def create_repository(
     )
     session.add(repo)
     await session.flush()
+    await record_audit_event(
+        session,
+        action="REPO_ADDED",
+        actor=user,
+        resource_type="repository",
+        resource_id=repo.id,
+        summary=f"Added {repo.forge_type} repository `{repo.full_name}`",
+        metadata={"forge_type": repo.forge_type, "full_name": repo.full_name},
+        ip_address=extract_client_ip(request),
+    )
     return {"repository": _serialize_repo(repo)}
 
 

@@ -19,7 +19,12 @@ from reviewer_core.agent import (
     resolve_effective_repo_role,
 )
 from reviewer_core.config import Settings, get_settings
-from reviewer_core.forge import GitHubForgeProvider, normalize_github_api_base
+from reviewer_core.forge import (
+    ForgeProvider,
+    GitHubForgeProvider,
+    GitLabForgeProvider,
+    normalize_github_api_base,
+)
 from reviewer_core.github_gateway import GitHubGateway, check_user_github_repo_permission
 from reviewer_core.observability import TraceEventBus
 from reviewer_core.persistence import (
@@ -248,6 +253,23 @@ async def get_optional_github_gateway(
     return GitHubGateway(token, api_base=resolved_base)
 
 
+async def get_user_own_decrypted_gitlab_token(
+    user: User,
+    container: AppContainer,
+    session: AsyncSession,
+) -> tuple[str | None, str | None]:
+    """Return `(gitlab_pat, gitlab_base_url)` belonging strictly to `user`."""
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is None or not cred.encrypted_gitlab_pat_token:
+        return None, None
+    pat = container.cipher.decrypt(
+        cred.encrypted_gitlab_pat_token, associated_data=f"gitlab:{user.id}"
+    )
+    return (pat or None), (cred.gitlab_base_url or None)
+
+
 async def get_optional_forge_provider(
     user: User,
     repo: Repository,
@@ -255,8 +277,17 @@ async def get_optional_forge_provider(
     session: AsyncSession,
     *,
     prefer_pat: bool = False,
-) -> GitHubForgeProvider | None:
+) -> ForgeProvider | None:
     """Return a ForgeProvider bound strictly to `user`'s own token and `repo`'s forge base URL."""
+    if (repo.forge_type or "github").strip().lower() == "gitlab":
+        gl_token, gl_base = await get_user_own_decrypted_gitlab_token(user, container, session)
+        if not gl_token:
+            return None
+        return GitLabForgeProvider(
+            gl_token,
+            api_base_url=repo.forge_api_base_url or gl_base or None,
+            ca_bundle=container.settings.forge_ca_bundle or None,
+        )
     token = await get_user_own_decrypted_github_token(
         user, container, session, prefer_pat=prefer_pat
     )
@@ -265,6 +296,7 @@ async def get_optional_forge_provider(
     return GitHubForgeProvider(
         token,
         api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url or None,
+        ca_bundle=container.settings.forge_ca_bundle or None,
     )
 
 
@@ -278,9 +310,27 @@ async def resolve_user_own_github_repo_permission(
     container: AppContainer,
     session: AsyncSession,
 ) -> str:
-    """Determine `user`'s OWN GitHub account permission (`admin`|`maintain`|`write`|`triage`|`read`) on `repo`."""
-    token = await get_user_own_decrypted_github_token(user, container, session)
+    """Determine `user`'s OWN forge account permission (`admin`|`maintain`|`write`|`triage`|`read`) on `repo`."""
     cached = dict(user.github_repo_permissions_json or {})
+    if (repo.forge_type or "github").strip().lower() == "gitlab":
+        gl_token, gl_base = await get_user_own_decrypted_gitlab_token(user, container, session)
+        if gl_token:
+            try:
+                async with GitLabForgeProvider(
+                    gl_token,
+                    api_base_url=repo.forge_api_base_url or gl_base or None,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
+                ) as gl:
+                    perm = await gl.get_repo_permission(repo.owner, repo.name)
+                cached[repo.full_name] = perm
+                user.github_repo_permissions_json = cached
+                await session.flush()
+                return perm
+            except Exception as exc:
+                logger.debug("Falling back to cached GitLab repo permission for %s: %s", repo.full_name, exc)
+        return cached.get(repo.full_name, "admin" if user.role == UserRole.ADMIN.value else "read")
+
+    token = await get_user_own_decrypted_github_token(user, container, session)
     if token and not token.startswith("gho_demo_"):
         try:
             perm = await check_user_github_repo_permission(

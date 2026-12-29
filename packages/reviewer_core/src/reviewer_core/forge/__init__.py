@@ -1,4 +1,4 @@
-"""Pluggable Git Forge abstraction exports (GitHub.com, GHES, and future GitLab/Gitea providers)."""
+"""Pluggable Git Forge abstraction exports (GitHub.com, GHES, GitLab.com, and Self-Hosted GitLab CE/EE)."""
 
 from reviewer_core.forge.base import ForgeProvider
 from reviewer_core.forge.github import (
@@ -11,15 +11,27 @@ from reviewer_core.forge.github import (
     is_live_forge_pr_url,
     normalize_github_api_base,
 )
+from reviewer_core.forge.gitlab import (
+    GITLAB_API_BASE,
+    GitLabForgeProvider,
+    derive_gitlab_web_base,
+    encode_gitlab_project,
+    normalize_gitlab_api_base,
+)
 
 __all__ = [
+    "GITLAB_API_BASE",
     "ForgeProvider",
     "GitHubForgeProvider",
+    "GitLabForgeProvider",
     "build_forge_provider",
     "build_httpx_ssl_verify",
     "derive_forge_graphql_url",
     "derive_forge_oauth_urls",
     "derive_forge_web_base",
+    "derive_gitlab_web_base",
+    "encode_gitlab_project",
     "is_live_forge_pr_url",
     "normalize_github_api_base",
+    "normalize_gitlab_api_base",
 ]

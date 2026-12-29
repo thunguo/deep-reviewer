@@ -22,18 +22,22 @@ def _sanitize_key(raw: str) -> str:
 def build_ephemeral_git_auth_args(
     repo_url: str,
     access_token: str | None,
+    *,
+    forge_type: str = "github",
 ) -> list[str]:
     """Build ephemeral `-c http.extraHeader=...` flags for HTTPS private repos without EVER writing tokens to `.git/config`.
 
     Matches GitHub Actions `actions/checkout` zero-persistence auth discipline so read-only mirror mounts
     inside untrusted PR sandboxes never contain credentials.
+    Uses `oauth2:<pat>` for GitLab and `x-access-token:<pat>` for GitHub/GHES.
     """
     tok = (access_token or "").strip()
     if not tok or tok.startswith("gho_demo_"):
         return []
     if not repo_url.strip().lower().startswith(("https://", "http://")):
         return []
-    basic = base64.b64encode(f"x-access-token:{tok}".encode()).decode("ascii")
+    username = "oauth2" if (forge_type or "").strip().lower() == "gitlab" else "x-access-token"
+    basic = base64.b64encode(f"{username}:{tok}".encode()).decode("ascii")
     return ["-c", f"http.extraHeader=AUTHORIZATION: basic {basic}"]
 
 

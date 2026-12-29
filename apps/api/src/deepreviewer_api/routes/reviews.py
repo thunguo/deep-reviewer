@@ -645,74 +645,108 @@ async def publish_review_to_github(
                 + "\n".join(overflow_notes)
             )
 
-        gw = await get_optional_github_gateway(
-            user,
-            container,
-            session,
-            prefer_pat=True,
-            api_base_url=repo.forge_api_base_url,
-        )
         published_mode = f"authenticated_as_@{user.github_login}"
         github_review_id: int | None = None
         fallback_folded_inline = False
-        if gw is not None and run.head_sha:
-            try:
-                async with gw:
-                    try:
-                        gh_resp = await gw.publish_review(
+
+        if (repo.forge_type or "github").strip().lower() == "gitlab":
+            from reviewer_core.forge import GitLabForgeProvider
+
+            from deepreviewer_api.deps import get_user_own_decrypted_gitlab_token
+
+            gl_token, gl_base = await get_user_own_decrypted_gitlab_token(
+                user, container, session
+            )
+            if gl_token:
+                try:
+                    async with GitLabForgeProvider(
+                        gl_token,
+                        api_base_url=repo.forge_api_base_url or gl_base or None,
+                        ca_bundle=container.settings.forge_ca_bundle or None,
+                    ) as gl:
+                        gl_resp = await gl.publish_review(
                             repo.owner,
                             repo.name,
                             run.pr_number,
-                            commit_id=run.head_sha,
                             body=summary_body,
-                            comments=inline_comments,
                             event=req.event,
+                            comments=inline_comments,
+                            commit_id=run.head_sha or "",
                         )
-                    except httpx.HTTPStatusError as first_exc:
-                        if first_exc.response.status_code == 422 and inline_comments:
-                            # Gracefully fold unresolvable inline comments into review body and retry once
-                            folded_heading = (
-                                "### 行内评论汇总（GitHub Diff 行号已偏移，自动折叠至正文）"
-                                if is_zh_pub
-                                else "### Inline Review Findings (folded into summary due to shifted diff lines)"
-                            )
-                            folded_lines = [
-                                f"- **`{c.get('path')}:L{c.get('line')}`**\n  {c.get('body')}"
-                                for c in inline_comments
-                            ]
-                            folded_body = (
-                                summary_body.rstrip()
-                                + f"\n\n---\n{folded_heading}\n"
-                                + "\n".join(folded_lines)
-                            )
+                    github_review_id = gl_resp.get("id")
+                    fallback_folded_inline = bool(gl_resp.get("fallback_folded_inline"))
+                    published_mode = f"gitlab_live_as_@{user.github_login}"
+                except httpx.HTTPStatusError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=f"GitLab publish review failed (HTTP {exc.response.status_code}): {exc.response.text[:300]}",
+                    ) from exc
+        else:
+            gw = await get_optional_github_gateway(
+                user,
+                container,
+                session,
+                prefer_pat=True,
+                api_base_url=repo.forge_api_base_url,
+            )
+            if gw is not None and run.head_sha:
+                try:
+                    async with gw:
+                        try:
                             gh_resp = await gw.publish_review(
                                 repo.owner,
                                 repo.name,
                                 run.pr_number,
                                 commit_id=run.head_sha,
-                                body=folded_body,
-                                comments=[],
+                                body=summary_body,
+                                comments=inline_comments,
                                 event=req.event,
                             )
-                            fallback_folded_inline = True
-                        else:
-                            raise
-                    github_review_id = gh_resp.get("id")
-                    published_mode = f"github_live_as_@{user.github_login}"
-            except httpx.HTTPStatusError as exc:
-                err_text = exc.response.text[:400]
-                if exc.response.status_code == 403 and "OAuth App access restrictions" in err_text:
+                        except httpx.HTTPStatusError as first_exc:
+                            if first_exc.response.status_code == 422 and inline_comments:
+                                # Gracefully fold unresolvable inline comments into review body and retry once
+                                folded_heading = (
+                                    "### 行内评论汇总（GitHub Diff 行号已偏移，自动折叠至正文）"
+                                    if is_zh_pub
+                                    else "### Inline Review Findings (folded into summary due to shifted diff lines)"
+                                )
+                                folded_lines = [
+                                    f"- **`{c.get('path')}:L{c.get('line')}`**\n  {c.get('body')}"
+                                    for c in inline_comments
+                                ]
+                                folded_body = (
+                                    summary_body.rstrip()
+                                    + f"\n\n---\n{folded_heading}\n"
+                                    + "\n".join(folded_lines)
+                                )
+                                gh_resp = await gw.publish_review(
+                                    repo.owner,
+                                    repo.name,
+                                    run.pr_number,
+                                    commit_id=run.head_sha,
+                                    body=folded_body,
+                                    comments=[],
+                                    event=req.event,
+                                )
+                                fallback_folded_inline = True
+                            else:
+                                raise
+                        github_review_id = gh_resp.get("id")
+                        published_mode = f"github_live_as_@{user.github_login}"
+                except httpx.HTTPStatusError as exc:
+                    err_text = exc.response.text[:400]
+                    if exc.response.status_code == 403 and "OAuth App access restrictions" in err_text:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail=(
+                                f"`{repo.owner}` 组织开启了 OAuth App 写权限限制。请在左下角个人菜单绑定你本人的 "
+                                "GitHub Classic PAT（ghp_ 开头，勾选 public_repo + workflow）后即可发布 Review 与行内评论。"
+                            ),
+                        ) from exc
                     raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail=(
-                            f"`{repo.owner}` 组织开启了 OAuth App 写权限限制。请在左下角个人菜单绑定你本人的 "
-                            "GitHub Classic PAT（ghp_ 开头，勾选 public_repo + workflow）后即可发布 Review 与行内评论。"
-                        ),
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=f"GitHub 发布 Review 失败（HTTP {exc.response.status_code}）：{err_text}",
                     ) from exc
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"GitHub 发布 Review 失败（HTTP {exc.response.status_code}）：{err_text}",
-                ) from exc
 
         now = datetime.now(UTC)
         if not run.published_at:

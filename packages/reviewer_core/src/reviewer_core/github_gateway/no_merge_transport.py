@@ -18,8 +18,14 @@ _REST_PR_MERGE_PATH_RE = re.compile(r"^/repos/[^/]+/[^/]+/pulls/\d+/merge/?$", r
 _REST_BRANCH_MERGE_PATH_RE = re.compile(r"^/repos/[^/]+/[^/]+/merges/?$", re.IGNORECASE)
 _REST_GIT_REF_HEADS_RE = re.compile(r"^/repos/[^/]+/[^/]+/git/refs/heads/(.+)$", re.IGNORECASE)
 _REST_CONTENTS_PATH_RE = re.compile(r"^/repos/[^/]+/[^/]+/contents/", re.IGNORECASE)
+_GITLAB_MR_MERGE_PATH_RE = re.compile(
+    r"^/api/v4/projects/.+/merge_requests/\d+/merge/?$", re.IGNORECASE
+)
+_GITLAB_COMMITS_PATH_RE = re.compile(
+    r"^/api/v4/projects/.+/repository/commits/?$", re.IGNORECASE
+)
 _GRAPHQL_FORBIDDEN_RE = re.compile(
-    r"\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b",
+    r"\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch|mergeRequestAccept)\b",
     re.IGNORECASE,
 )
 
@@ -54,10 +60,10 @@ def validate_outbound_github_request(
     # Normalize GitHub Enterprise Server `/api/v3` prefix so Zero-Trust guards cover GHES identically
     path = raw_path[len("/api/v3") :] if raw_path.lower().startswith("/api/v3/") else raw_path
 
-    # 1. Block REST PR merge endpoints (PUT/POST/PATCH /repos/{o}/{r}/pulls/{n}/merge)
-    if _REST_PR_MERGE_PATH_RE.match(path):
+    # 1. Block REST PR merge endpoints (GitHub & GitLab)
+    if _REST_PR_MERGE_PATH_RE.match(path) or _GITLAB_MR_MERGE_PATH_RE.match(raw_path):
         raise MergeOperationForbiddenError(
-            f"Blocked by Zero-Trust Policy: PR merge endpoint `{method} {path}` is permanently forbidden."
+            f"Blocked by Zero-Trust Policy: PR/MR merge endpoint `{method} {raw_path}` is permanently forbidden."
         )
 
     # 2. Block REST repository merge API (/repos/{o}/{r}/merges)
@@ -66,7 +72,7 @@ def validate_outbound_github_request(
             f"Blocked by Zero-Trust Policy: repository merge endpoint `{method} {path}` is permanently forbidden."
         )
 
-    # 3. Block direct Git Ref mutations on protected branches
+    # 3. Block direct Git Ref mutations & direct file commits on protected branches (GitHub & GitLab)
     if method in {"POST", "PUT", "PATCH", "DELETE"}:
         ref_match = _REST_GIT_REF_HEADS_RE.match(path)
         if ref_match and is_protected_branch(ref_match.group(1), protected_branches):
@@ -74,14 +80,13 @@ def validate_outbound_github_request(
                 f"Blocked by Zero-Trust Policy: mutating protected ref `{ref_match.group(1)}` via `{method} {path}` is forbidden."
             )
 
-        # Block direct file commits via Contents API to protected branches
-        if _REST_CONTENTS_PATH_RE.match(path) and request.content:
+        if (_REST_CONTENTS_PATH_RE.match(path) or _GITLAB_COMMITS_PATH_RE.match(raw_path)) and request.content:
             try:
                 body_obj = json.loads(request.content.decode("utf-8", errors="ignore"))
                 target_branch = str(body_obj.get("branch", ""))
                 if not target_branch or is_protected_branch(target_branch, protected_branches):
                     raise MergeOperationForbiddenError(
-                        f"Blocked by Zero-Trust Policy: direct commit via Contents API to protected/default branch `{target_branch or '<default>'}` is forbidden."
+                        f"Blocked by Zero-Trust Policy: direct commit API to protected/default branch `{target_branch or '<default>'}` is forbidden."
                     )
             except json.JSONDecodeError:
                 pass

@@ -218,3 +218,159 @@ async def github_webhook(
             }
 
     return {"ok": True, "action": "ignored", "event": x_github_event}
+
+
+@router.post("/gitlab")
+async def gitlab_webhook(
+    request: Request,
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    x_gitlab_event: Annotated[str | None, Header(alias="X-Gitlab-Event")] = None,
+    x_gitlab_token: Annotated[str | None, Header(alias="X-Gitlab-Token")] = None,
+) -> dict[str, Any]:
+    """Optional GitLab Merge Request Webhook receiver verified via constant-time `X-Gitlab-Token`."""
+    from reviewer_core.forge import derive_gitlab_web_base
+
+    payload = await request.json()
+    project = payload.get("project") or {}
+    repo_full_name = str(project.get("path_with_namespace") or "").strip()
+
+    repo_row: Repository | None = None
+    if repo_full_name:
+        repo_row = (
+            await session.execute(
+                select(Repository)
+                .where(
+                    Repository.full_name == repo_full_name,
+                    Repository.forge_type == "gitlab",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    effective_secret = ""
+    if repo_row is not None:
+        if repo_row.webhook_enabled and repo_row.encrypted_webhook_secret:
+            effective_secret = container.cipher.decrypt(
+                repo_row.encrypted_webhook_secret,
+                associated_data=f"repo:{repo_row.full_name}",
+            )
+        elif not repo_row.webhook_enabled:
+            return {
+                "ok": True,
+                "action": "ignored_webhook_disabled",
+                "mode": "zero_webhook_polling",
+                "repository": repo_full_name,
+            }
+
+    if effective_secret and not hmac.compare_digest(effective_secret, str(x_gitlab_token or "")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid GitLab webhook token",
+        )
+
+    event_kind = str(payload.get("object_kind") or "").lower()
+    if event_kind == "merge_request" or (x_gitlab_event or "").lower() == "merge request hook":
+        attrs = payload.get("object_attributes") or {}
+        action = str(attrs.get("action") or "").lower()
+        mr_iid = int(attrs.get("iid") or 0)
+        mr_state = str(attrs.get("state") or "opened").lower()
+
+        if (action in {"close", "merge"} or mr_state in {"closed", "merged"}) and repo_full_name and mr_iid > 0:
+            merged = action == "merge" or mr_state == "merged"
+            if repo_row is not None:
+                pr_rec = (
+                    await session.execute(
+                        select(PullRequestRecord).where(
+                            PullRequestRecord.repository_id == repo_row.id,
+                            PullRequestRecord.pr_number == mr_iid,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if pr_rec is not None:
+                    pr_rec.state = "merged" if merged else "closed"
+                    if merged:
+                        actor = (payload.get("user") or {}).get("username")
+                        if actor:
+                            pr_rec.merged_by_login = str(actor)
+                        pr_rec.merged_at = datetime.now(UTC)
+                    await session.flush()
+
+            destroyed = await container.lifecycle.destroy_for_closed_pr(
+                session,
+                repo_full_name=repo_full_name,
+                pr_number=mr_iid,
+                merged=merged,
+            )
+            return {
+                "ok": True,
+                "action": "workspaces_destroyed",
+                "reason": "MR_MERGED" if merged else "MR_CLOSED",
+                "destroyed_workspace_ids": destroyed,
+            }
+
+        if action in {"open", "reopen", "update"} and repo_full_name and mr_iid > 0:
+            queued_auto_review = False
+            if repo_row is not None:
+                last_commit = attrs.get("last_commit") or {}
+                head_sha = str(last_commit.get("id") or attrs.get("sha") or "")
+                is_draft = bool(attrs.get("draft") or attrs.get("work_in_progress"))
+                web_base = derive_gitlab_web_base(repo_row.forge_api_base_url)
+                author_login = str((payload.get("user") or {}).get("username") or "contributor")
+
+                pr_rec = (
+                    await session.execute(
+                        select(PullRequestRecord).where(
+                            PullRequestRecord.repository_id == repo_row.id,
+                            PullRequestRecord.pr_number == mr_iid,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if pr_rec is None:
+                    pr_rec = PullRequestRecord(
+                        repository_id=repo_row.id,
+                        pr_number=mr_iid,
+                        title=str(attrs.get("title") or f"MR !{mr_iid}"),
+                        body=str(attrs.get("description") or ""),
+                        author_login=author_login,
+                        state="open",
+                        draft=is_draft,
+                        html_url=str(
+                            attrs.get("url")
+                            or f"{web_base}/{repo_row.full_name}/-/merge_requests/{mr_iid}"
+                        ),
+                        base_branch=str(attrs.get("target_branch") or repo_row.default_branch),
+                        head_branch=str(attrs.get("source_branch") or ""),
+                        head_sha=head_sha,
+                    )
+                    session.add(pr_rec)
+                else:
+                    pr_rec.state = "open"
+                    pr_rec.draft = is_draft
+                    if attrs.get("title"):
+                        pr_rec.title = str(attrs["title"])
+                    if attrs.get("description") is not None:
+                        pr_rec.body = str(attrs["description"])
+                    if head_sha and head_sha != pr_rec.head_sha:
+                        pr_rec.head_sha = head_sha
+                        pr_rec.raw_diff_cache = ""
+                await session.flush()
+
+                if (
+                    repo_row.auto_review_enabled
+                    and not is_draft
+                    and not bool(payload.get("_skip_bg_review"))
+                ):
+                    _schedule_webhook_auto_review(container, repository_id=repo_row.id)
+                    queued_auto_review = True
+
+            return {
+                "ok": True,
+                "action": "mr_synced_and_queued" if queued_auto_review else "mr_synced",
+                "event_action": action,
+                "repository": repo_full_name,
+                "pr_number": mr_iid,
+                "auto_review_queued": queued_auto_review,
+            }
+
+    return {"ok": True, "action": "ignored", "event": x_gitlab_event or event_kind}

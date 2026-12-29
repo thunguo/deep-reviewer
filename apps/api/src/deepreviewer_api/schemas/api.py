@@ -72,6 +72,11 @@ class UpdateSettingsRequest(BaseModel):
     budget_alert_ratio: float | None = Field(default=None, ge=0.1, le=1.0)
     contributor_daily_review_limit: int | None = Field(default=None, ge=0, le=500)
     default_ui_language: str | None = Field(default=None, pattern="^(auto|zh-CN|en-US)$")
+    fallback_llm_provider_preset: str | None = None
+    fallback_llm_base_url: str | None = None
+    fallback_llm_api_key: str | None = None
+    fallback_llm_tier: str | None = Field(default=None, pattern="^(economy|balanced|deep)$")
+    retention_days: int | None = Field(default=None, ge=7, le=3650)
 
 
 class CreateRepoRequest(BaseModel):
@@ -83,7 +88,7 @@ class CreateRepoRequest(BaseModel):
     auto_publish_reviews: bool = False
     is_community_shared: bool = False
     clone_url: str | None = None
-    forge_type: str = Field(default="github", pattern="^(github)$")
+    forge_type: str = Field(default="github", pattern="^(github|gitlab)$")
     forge_api_base_url: str | None = None
     review_language: str = Field(default="auto", pattern="^(auto|en|zh)$")
     sandbox_mode: str = Field(default="auto", pattern="^(auto|custom_image|readonly_no_sandbox)$")

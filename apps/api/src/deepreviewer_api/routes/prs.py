@@ -1334,18 +1334,37 @@ async def sync_repository_pull_requests(
         per_page = 100
         max_pages = 10
         try:
-            snapshots = await fetch_public_or_authed_open_pulls(
-                repo.owner,
-                repo.name,
-                access_token=user_token,
-                per_page=per_page,
-                max_pages=max_pages,
-                request_timeout=12.0,
-            )
-            source = "github_live"
-            live_fetch_ok = True
+            if (repo.forge_type or "github").strip().lower() == "gitlab":
+                from reviewer_core.forge import GitLabForgeProvider
+
+                from deepreviewer_api.deps import get_user_own_decrypted_gitlab_token
+
+                gl_token, gl_base = await get_user_own_decrypted_gitlab_token(
+                    user, container, session
+                )
+                async with GitLabForgeProvider(
+                    gl_token or "",
+                    api_base_url=repo.forge_api_base_url or gl_base or None,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
+                ) as gl:
+                    snapshots = await gl.list_open_pulls(
+                        repo.owner, repo.name, per_page=per_page
+                    )
+                source = "gitlab_live"
+                live_fetch_ok = True
+            else:
+                snapshots = await fetch_public_or_authed_open_pulls(
+                    repo.owner,
+                    repo.name,
+                    access_token=user_token,
+                    per_page=per_page,
+                    max_pages=max_pages,
+                    request_timeout=12.0,
+                )
+                source = "github_live"
+                live_fetch_ok = True
         except Exception as exc:
-            logger.warning("GitHub open PR sync failed for %s: %s", repo.full_name, exc)
+            logger.warning("Forge open PR/MR sync failed for %s: %s", repo.full_name, exc)
             snapshots = []
 
         existing_repo_pr_count = int(
@@ -2664,6 +2683,35 @@ async def human_approve_pull_request(
             ),
         )
 
+    if (repo.forge_type or "github").strip().lower() == "gitlab":
+        from reviewer_core.forge import GitLabForgeProvider
+
+        from deepreviewer_api.deps import get_user_own_decrypted_gitlab_token
+
+        gl_token, gl_base = await get_user_own_decrypted_gitlab_token(user, container, session)
+        if not gl_token:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Please bind your personal GitLab PAT before approving GitLab Merge Requests.",
+            )
+        async with GitLabForgeProvider(
+            gl_token,
+            api_base_url=repo.forge_api_base_url or gl_base or None,
+            ca_bundle=container.settings.forge_ca_bundle or None,
+        ) as gl:
+            gl_res = await gl.approve_merge_request(repo.owner, repo.name, pr.pr_number)
+        detail = await get_pull_request_detail(
+            pr_id=pr.id, user=user, container=container, session=session
+        )
+        return {
+            "ok": True,
+            "mode": "gitlab_live",
+            "approved_by_login": user.github_login,
+            "github_review_id": gl_res.get("id"),
+            "github_review_url": pr.html_url,
+            **detail,
+        }
+
     own_token = await get_user_own_decrypted_github_token(
         user, container, session, prefer_pat=True
     )
@@ -2897,7 +2945,32 @@ async def human_merge_pull_request(
 
     mode = "demo_authenticated_as_self"
     merge_sha: str | None = None
-    if not own_token.startswith("gho_demo_"):
+    if (repo.forge_type or "github").strip().lower() == "gitlab":
+        from reviewer_core.forge import GitLabForgeProvider
+
+        from deepreviewer_api.deps import get_user_own_decrypted_gitlab_token
+
+        gl_token, gl_base = await get_user_own_decrypted_gitlab_token(user, container, session)
+        if not gl_token:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Please bind your personal GitLab PAT before merging GitLab Merge Requests.",
+            )
+        async with GitLabForgeProvider(
+            gl_token,
+            api_base_url=repo.forge_api_base_url or gl_base or None,
+            ca_bundle=container.settings.forge_ca_bundle or None,
+        ) as gl:
+            gl_merge = await gl.human_merge_merge_request(
+                repo.owner,
+                repo.name,
+                pr.pr_number,
+                squash=(req.merge_method == "squash"),
+                commit_message=req.commit_title or f"{pr.title} (!{pr.pr_number})",
+            )
+        mode = "gitlab_live"
+        merge_sha = str(gl_merge.get("merge_commit_sha") or gl_merge.get("sha") or "") or None
+    elif not own_token.startswith("gho_demo_"):
         try:
             gh_res = await execute_human_github_merge(
                 repo.owner,

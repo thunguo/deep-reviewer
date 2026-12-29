@@ -878,6 +878,9 @@ def _serialize_user_profile(user: User, cred: GitHubCredential | None) -> dict[s
         "github_scopes": cred.scopes if cred else "",
         "has_personal_pat": bool(cred and cred.encrypted_pat_token),
         "personal_pat_scopes": cred.pat_scopes if cred else "",
+        "has_gitlab_pat": bool(cred and cred.encrypted_gitlab_pat_token),
+        "gitlab_base_url": cred.gitlab_base_url if cred else None,
+        "gitlab_username": cred.gitlab_username if cred else None,
         "rate_limit_remaining": cred.rate_limit_remaining if cred else 0,
         "github_repo_permissions": user.github_repo_permissions_json or {},
         "can_manage_platform": user.role == UserRole.ADMIN.value,
@@ -1263,5 +1266,108 @@ async def delete_personal_github_pat(
     if cred is not None:
         cred.encrypted_pat_token = None
         cred.pat_scopes = ""
+        await session.flush()
+    return {"ok": True, "user": _serialize_user_profile(user, cred)}
+
+
+class BindGitLabPATRequest(BaseModel):
+    token: str
+    base_url: str | None = None
+
+
+@router.post("/gitlab-pat")
+async def bind_personal_gitlab_pat(
+    req: BindGitLabPATRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Bind the logged-in user's OWN GitLab Personal Access Token (`glpat-...`) with AES-256-GCM encryption."""
+    from reviewer_core.forge import GitLabForgeProvider, normalize_gitlab_api_base
+
+    raw_pat = req.token.strip()
+    if not raw_pat or len(raw_pat) < 12:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a valid GitLab Personal Access Token (e.g. glpat-...).",
+        )
+    api_base = normalize_gitlab_api_base(req.base_url)
+    try:
+        async with GitLabForgeProvider(
+            raw_pat,
+            api_base_url=api_base,
+            ca_bundle=container.settings.forge_ca_bundle or None,
+        ) as gl:
+            gl_user = await gl.get_authenticated_user()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"GitLab PAT verification failed against {api_base}: {exc}",
+        ) from exc
+
+    gl_username = str(gl_user.get("login") or "")
+    encrypted_gl = container.cipher.encrypt(raw_pat, associated_data=f"gitlab:{user.id}")
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is None:
+        cred = GitHubCredential(
+            user_id=user.id,
+            encrypted_access_token=container.cipher.encrypt("gho_demo_gitlab_only", associated_data=user.id),
+            encrypted_gitlab_pat_token=encrypted_gl,
+            gitlab_base_url=api_base,
+            gitlab_username=gl_username,
+        )
+        session.add(cred)
+    else:
+        cred.encrypted_gitlab_pat_token = encrypted_gl
+        cred.gitlab_base_url = api_base
+        cred.gitlab_username = gl_username
+
+    # Refresh permissions for tracked GitLab repos
+    repos = list(
+        (
+            await session.execute(
+                select(Repository).where(Repository.forge_type == "gitlab")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    perms = dict(user.github_repo_permissions_json or {})
+    async with GitLabForgeProvider(
+        raw_pat,
+        api_base_url=api_base,
+        ca_bundle=container.settings.forge_ca_bundle or None,
+    ) as gl:
+        for repo in repos:
+            try:
+                perms[repo.full_name] = await gl.get_repo_permission(repo.owner, repo.name)
+            except Exception as exc:
+                logger.debug("GitLab permission refresh skipped for %s: %s", repo.full_name, exc)
+    user.github_repo_permissions_json = perms
+    await session.flush()
+
+    return {
+        "ok": True,
+        "gitlab_username": gl_username,
+        "gitlab_base_url": api_base,
+        "user": _serialize_user_profile(user, cred),
+    }
+
+
+@router.delete("/gitlab-pat")
+async def delete_personal_gitlab_pat(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Remove the logged-in user's bound personal GitLab PAT."""
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is not None:
+        cred.encrypted_gitlab_pat_token = None
+        cred.gitlab_base_url = None
+        cred.gitlab_username = None
         await session.flush()
     return {"ok": True, "user": _serialize_user_profile(user, cred)}

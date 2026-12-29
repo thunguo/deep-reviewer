@@ -165,8 +165,14 @@ def build_forge_provider(
     *,
     api_base_url: str | None = None,
     ca_bundle: str | None = None,
-) -> GitHubForgeProvider:
+) -> Any:
     kind = (forge_type or "github").strip().lower()
+    if kind == "gitlab":
+        from reviewer_core.forge.gitlab import GitLabForgeProvider
+
+        return GitLabForgeProvider(
+            access_token, api_base_url=api_base_url, ca_bundle=ca_bundle
+        )
     if kind != "github":
-        raise ValueError(f"Unsupported forge_type `{kind}` in v1.1 (only `github` is implemented)")
+        raise ValueError(f"Unsupported forge_type `{kind}` (supported: `github`, `gitlab`)")
     return GitHubForgeProvider(access_token, api_base_url=api_base_url, ca_bundle=ca_bundle)
