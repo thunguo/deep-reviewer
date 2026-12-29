@@ -412,3 +412,102 @@ class GitMirrorWorktreeManager:
 
     async def aremove_worktree(self, mirror_path: Path | None, worktree_path: Path) -> None:
         await asyncio.to_thread(self.remove_worktree, mirror_path, worktree_path)
+
+
+TRUSTED_CONFIG_PATHSPECS: tuple[str, ...] = (
+    ".deepreviewer",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".github/copilot-instructions.md",
+)
+
+
+def detect_untrusted_config_modifications(changed_paths: list[str]) -> list[str]:
+    """Return any PR-modified paths that touch reviewer configuration or agent instructions."""
+    hits: list[str] = []
+    for raw in changed_paths:
+        norm = raw.strip()
+        while norm.startswith("./"):
+            norm = norm[2:]
+        norm = norm.lstrip("/")
+        if not norm:
+            continue
+        if (
+            norm == ".deepreviewer"
+            or norm.startswith(".deepreviewer/")
+            or norm in {"AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"}
+        ):
+            hits.append(norm)
+    return sorted(set(hits))
+
+
+def export_trusted_base_config(
+    git_dir: Path | None,
+    base_sha: str | None,
+    dest_dir: Path,
+    *,
+    max_file_bytes: int = 256_000,
+) -> Path | None:
+    """Materialize ONLY trusted reviewer config & instruction files from `base_sha` into `dest_dir`.
+
+    Prevents untrusted Fork PRs from injecting malicious `.deepreviewer/pack.yaml` (`preflight_commands`)
+    or indirect Prompt Injection via modified `AGENTS.md` / `CLAUDE.md` / `SKILL.md` files.
+    Rejects symlinks (`120000`) and path traversal cleanly.
+    """
+    if git_dir is None or not git_dir.exists() or not base_sha or not base_sha.strip():
+        return None
+    sha = base_sha.strip()
+    git_env = {
+        "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    proc = subprocess.run(
+        ["git", "ls-tree", "-r", sha, "--", *TRUSTED_CONFIG_PATHSPECS],
+        cwd=str(git_dir),
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    root_resolved = dest_dir.resolve()
+    exported_any = False
+
+    for line in proc.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        meta, rel_path = line.split("\t", 1)
+        parts = meta.split()
+        if len(parts) < 3:
+            continue
+        mode, obj_type, blob_oid = parts[0], parts[1], parts[2]
+        # Strictly allow regular files only (never symlinks 120000 or submodules 160000)
+        if obj_type != "blob" or mode not in {"100644", "100755"}:
+            continue
+        rel_clean = rel_path.strip().lstrip("/")
+        if not rel_clean or ".." in Path(rel_clean).parts:
+            continue
+        target = (dest_dir / rel_clean).resolve()
+        if target != root_resolved and root_resolved not in target.parents:
+            continue
+
+        blob = subprocess.run(
+            ["git", "cat-file", "-p", blob_oid],
+            cwd=str(git_dir),
+            env=git_env,
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+        if blob.returncode != 0:
+            continue
+        content = blob.stdout[:max_file_bytes]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        exported_any = True
+
+    return dest_dir if exported_any else None

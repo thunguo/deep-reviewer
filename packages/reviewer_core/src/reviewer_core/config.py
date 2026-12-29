@@ -78,6 +78,7 @@ class Settings(BaseSettings):
 
     # Sandbox & Workspace Runtime
     sandbox_driver: Literal["docker_isolated_pod", "opensandbox", "local_worktree"] = "docker_isolated_pod"
+    sandbox_network_mode: Literal["bridge", "none"] = "bridge"
     docker_host: str = ""
     docker_oci_runtime: str = ""
     opensandbox_server_url: str = "http://localhost:8090"

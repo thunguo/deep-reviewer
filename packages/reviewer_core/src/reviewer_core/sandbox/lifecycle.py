@@ -67,6 +67,7 @@ class WorkspaceLifecycleService:
         companion_mounts: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
         sandbox_mode_override: str | None = None,
+        sandbox_network_mode_override: str | None = None,
         git_access_token: str | None = None,
         ca_bundle: str | None = None,
     ) -> tuple[Workspace, SandboxHandle, MergePreparationResult]:
@@ -204,6 +205,11 @@ class WorkspaceLifecycleService:
                 target_runtime = ReadonlyNoSandboxRuntime()
                 ws.driver = target_runtime.driver_name
 
+            effective_network_mode = (
+                sandbox_network_mode_override
+                or getattr(repository, "sandbox_network_mode", "bridge")
+                or "bridge"
+            )
             try:
                 handle = await arun_runtime_call(
                     target_runtime.provision,
@@ -215,6 +221,7 @@ class WorkspaceLifecycleService:
                     mem_limit=plan.mem_limit,
                     nano_cpus=plan.nano_cpus,
                     pids_limit=plan.pids_limit,
+                    network_mode=effective_network_mode,
                 )
             except Exception as prov_exc:
                 if isinstance(target_runtime, DockerIsolatedPodRuntime):

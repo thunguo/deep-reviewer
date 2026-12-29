@@ -40,6 +40,7 @@ def _serialize_repo(repo: Repository) -> dict[str, Any]:
         "forge_api_base_url": repo.forge_api_base_url,
         "review_language": repo.review_language or "auto",
         "sandbox_mode": repo.sandbox_mode or "auto",
+        "sandbox_network_mode": repo.sandbox_network_mode or "bridge",
         "sandbox_image_override": repo.sandbox_image_override,
         "auto_review_enabled": bool(repo.auto_review_enabled),
         "webhook_enabled": bool(repo.webhook_enabled),
@@ -115,6 +116,7 @@ async def create_repository(
         forge_api_base_url=forge_base,
         review_language=req.review_language,
         sandbox_mode=req.sandbox_mode,
+        sandbox_network_mode=req.sandbox_network_mode,
         sandbox_image_override=(req.sandbox_image_override or "").strip() or None,
         auto_review_enabled=req.auto_review_enabled,
         webhook_enabled=req.webhook_enabled,
@@ -156,6 +158,8 @@ async def update_repository(
         repo.review_language = req.review_language
     if req.sandbox_mode is not None:
         repo.sandbox_mode = req.sandbox_mode
+    if req.sandbox_network_mode is not None:
+        repo.sandbox_network_mode = req.sandbox_network_mode
     if req.sandbox_image_override is not None:
         repo.sandbox_image_override = req.sandbox_image_override.strip() or None
     if req.auto_review_enabled is not None:

@@ -265,6 +265,7 @@ class WorkspaceRuntime(abc.ABC):
         mem_limit: str | None = None,
         nano_cpus: int | None = None,
         pids_limit: int | None = None,
+        network_mode: str | None = None,
     ) -> SandboxHandle: ...
 
     @abc.abstractmethod
@@ -287,6 +288,48 @@ class WorkspaceRuntime(abc.ABC):
 
     @abc.abstractmethod
     def destroy(self, handle: SandboxHandle) -> None: ...
+
+
+_CLOUD_METADATA_BLOCK_HOSTS: dict[str, str] = {
+    "metadata.google.internal": "127.0.0.1",
+    "metadata": "127.0.0.1",
+    "instance-data": "127.0.0.1",
+}
+
+
+def build_docker_pause_run_kwargs(
+    *,
+    workspace_id: str,
+    network_mode: str | None = None,
+) -> dict[str, Any]:
+    """Build hardened Docker `containers.run` kwargs for the per-PR pause network namespace holder.
+
+    - `network_mode == "none"`: 100% air-gapped (zero outbound internet, LAN, or metadata access).
+    - `network_mode == "bridge"` (default): normal isolated bridge with cloud metadata hostnames blackholed.
+    """
+    effective_net = (network_mode or "bridge").strip().lower()
+    if effective_net not in {"bridge", "none"}:
+        effective_net = "bridge"
+
+    kwargs: dict[str, Any] = {
+        "command": ["sleep", "infinity"],
+        "name": f"deepreviewer-pause-{workspace_id[:16]}",
+        "detach": True,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "mem_limit": "64m",
+        "pids_limit": 32,
+        "labels": {
+            "deepreviewer.workspace_id": workspace_id,
+            "deepreviewer.role": "pause",
+            "deepreviewer.network_mode": effective_net,
+        },
+    }
+    if effective_net == "none":
+        kwargs["network_mode"] = "none"
+    else:
+        kwargs["extra_hosts"] = dict(_CLOUD_METADATA_BLOCK_HOSTS)
+    return kwargs
 
 
 class DockerIsolatedPodRuntime(WorkspaceRuntime):
@@ -346,6 +389,7 @@ class DockerIsolatedPodRuntime(WorkspaceRuntime):
         mem_limit: str | None = None,
         nano_cpus: int | None = None,
         pids_limit: int | None = None,
+        network_mode: str | None = None,
     ) -> SandboxHandle:
         client = self._get_client()
         pause_img = self._ensure_image(self._pause_image)
@@ -353,16 +397,11 @@ class DockerIsolatedPodRuntime(WorkspaceRuntime):
         safe_env = sanitize_sandbox_env(extra_env)
 
         # 1. Create per-PR isolated network namespace holder (no host ports -> zero port collisions across parallel PRs)
-        pause = client.containers.run(
-            pause_img,
-            command=["sleep", "infinity"],
-            name=f"deepreviewer-pause-{workspace_id[:16]}",
-            detach=True,
-            cap_drop=["ALL"],
-            mem_limit="64m",
-            pids_limit=32,
-            labels={"deepreviewer.workspace_id": workspace_id, "deepreviewer.role": "pause"},
+        pause_kwargs = build_docker_pause_run_kwargs(
+            workspace_id=workspace_id,
+            network_mode=network_mode,
         )
+        pause = client.containers.run(pause_img, **pause_kwargs)
 
         # 2. Mount PR worktree + git worktree common mirror dir (ro) + optional companion repos (NEVER mount docker.sock!)
         resolved_wt = worktree_path.resolve()
@@ -539,6 +578,7 @@ class OpenSandboxRuntime(WorkspaceRuntime):
         mem_limit: str | None = None,
         nano_cpus: int | None = None,
         pids_limit: int | None = None,
+        network_mode: str | None = None,
     ) -> SandboxHandle:
         raise NotImplementedError(
             f"OpenSandbox cluster runtime configured for {self.server_url}; install `opensandbox` SDK and connect "
@@ -646,6 +686,7 @@ class ReadonlyNoSandboxRuntime(WorkspaceRuntime):
         mem_limit: str | None = None,
         nano_cpus: int | None = None,
         pids_limit: int | None = None,
+        network_mode: str | None = None,
     ) -> SandboxHandle:
         return SandboxHandle(
             workspace_id=workspace_id,
@@ -713,6 +754,7 @@ class LocalWorktreeRuntime(WorkspaceRuntime):
         mem_limit: str | None = None,
         nano_cpus: int | None = None,
         pids_limit: int | None = None,
+        network_mode: str | None = None,
     ) -> SandboxHandle:
         return SandboxHandle(
             workspace_id=workspace_id,

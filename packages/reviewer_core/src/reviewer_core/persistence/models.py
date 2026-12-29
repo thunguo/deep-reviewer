@@ -167,6 +167,7 @@ class Repository(Base):
     forge_api_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     review_language: Mapped[str] = mapped_column(String(16), default="auto")
     sandbox_mode: Mapped[str] = mapped_column(String(32), default="auto")
+    sandbox_network_mode: Mapped[str] = mapped_column(String(16), default="bridge")
     sandbox_image_override: Mapped[str | None] = mapped_column(String(255), nullable=True)
     auto_review_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     webhook_enabled: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -87,6 +87,7 @@ class CreateRepoRequest(BaseModel):
     forge_api_base_url: str | None = None
     review_language: str = Field(default="auto", pattern="^(auto|en|zh)$")
     sandbox_mode: str = Field(default="auto", pattern="^(auto|custom_image|readonly_no_sandbox)$")
+    sandbox_network_mode: str = Field(default="bridge", pattern="^(bridge|none)$")
     sandbox_image_override: str | None = None
     auto_review_enabled: bool = True
     webhook_enabled: bool = False
@@ -104,6 +105,7 @@ class UpdateRepoRequest(BaseModel):
     forge_api_base_url: str | None = None
     review_language: str | None = Field(default=None, pattern="^(auto|en|zh)$")
     sandbox_mode: str | None = Field(default=None, pattern="^(auto|custom_image|readonly_no_sandbox)$")
+    sandbox_network_mode: str | None = Field(default=None, pattern="^(bridge|none)$")
     sandbox_image_override: str | None = None
     auto_review_enabled: bool | None = None
     webhook_enabled: bool | None = None
