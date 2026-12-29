@@ -82,3 +82,23 @@ Verified via `tests/test_v1_phase1_core.py::test_alembic_0002_upgrade_downgrade_
 4. Rebuild/restart API, Worker, and Web services (existing `.env` with `SUB2API_*` and `GITHUB_OAUTH_*` requires **zero mandatory changes**).
 5. Verify `https://seata.thunguo.space/api/health` (`"status": "ok"`, `"zero_trust_no_merge": true`) and `https://seata.thunguo.space/api/setup/status` (`"deployment_mode": "community"`, `"onboarding_completed": true`).
 6. Tag `v1.0.0` (`git tag v1.0.0 && git push origin v1.0.0`) to trigger `.github/workflows/release-images.yml` and publish `linux/amd64,linux/arm64` images to GHCR (`ghcr.io/thunguo/deep-reviewer-{api,worker,web}:latest` and `:1.0.0`).
+
+---
+
+## 5. DeepReviewer v1.1 Verification Addendum (`bea6735..dev`)
+
+Following the `/grill-me` capability audit, 6 targeted product & engineering upgrades were completed on `dev` (`main` remains untouched at `391e19a`):
+
+### 5.1 v1.1 Milestone Commits
+- **M1 (`8d8b86a`, `ThunGuo <tew@apache.org>`)**: Private repo zero-leak ephemeral Git HTTP header auth (`-c http.extraHeader=AUTHORIZATION: basic <b64>` + log redaction, zero `.git/config` credential persistence), full GHES routing across API/Poller/CI/OAuth (`derive_forge_oauth_urls`, `derive_forge_graphql_url`, `is_live_forge_pr_url`), and optional `FORGE_CA_BUNDLE` TLS CA propagation (`httpx` + `GIT_SSL_CAINFO`).
+- **M2 (`3fa5f19`, `ThunGuo <tew@apache.org>`)**: 5-language `$0` deterministic sandbox pre-flight (`Go` / `Python` in-memory `compile` / `TypeScript` / `Rust` / `Java` + `pack.yaml` `preflight_commands`), universal cross-language risk tiering & large-PR priority ranker/overflow chunker (`rank_and_chunk_large_diff`), `deep_reviewer.py` EN/ZH user prompt language alignment, DB stale-run recovery (`recover_stale_review_runs`) + PostgreSQL advisory lock concurrency guard, Solo ops CLI (`deepreviewer_api.cli reset-password` / `regenerate-setup-token`), and `GET/PUT /api/repos/{repo_id}/memory`.
+- **M3 (`07bce93`, `ThunGuo <tew@apache.org>`)**: Maintainer interactive review upgrades (`PATCH /api/prs/{pr_id}/findings/{finding_id}` inline finding editor + `POST /api/prs/{pr_id}/findings` manual human inline diff comments bundled atomically into one GitHub Review), `RepoProfileEditor` **Learned Memory (`AGENTS.md`)** tab, universalized & bilingualized `format.ts` (zero Seata/Go1.20/ASF bias), 100% zero-CJK-leak bilingual refactor across all 19 frontend components, and upgraded `scripts/check_i18n.py --strict-ui` CI hard gate.
+
+### 5.2 v1.1 Hard Quality Gate & Live Visual Audit Results
+- `python3 scripts/check_i18n.py --strict-ui`: **PASSED** — **719 symmetric keys** across `zh-CN.ts` and `en-US.ts`, **0 raw CJK literals** across all frontend components, `format.ts`, and `api.ts`.
+- `uv run ruff check packages apps tests scripts`: **PASSED (0 issues)**.
+- `uv run mypy packages apps`: **PASSED (72 source files, 0 issues)**.
+- `uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py`: **PASSED (68/68)** — including 7 new v1.1 integration & unit tests (`test_v1_1_private_repo_ghes.py`: 3, `test_v1_1_multilang_ops.py`: 3, `test_v1_1_interactive_findings.py`: 1).
+- `cd apps/web && npm run typecheck && npm run lint && npm run build`: **PASSED (0 TS errors, 0 ESLint warnings, Next.js 15.5.31 production build succeeded)**.
+- **Live Playwright Audit (Headless Chrome against real Postgres 16 + FastAPI + Next.js on `127.0.0.1:3013`)**:
+  - Verified 6 live views (`v1_1_01_prs_dark_en.png`, `v1_1_02_studio_edit_light_en.png`, `v1_1_03_diff_manual_dark_en.png`, `v1_1_04_settings_light_en.png`, `v1_1_05_memory_tab_light_en.png`, `v1_1_06_studio_dark_zh.png`), confirming **0 console errors**, **0 page errors**, **0 HTTP 5xx**, and **0 CJK leaks** across all English UI chrome (`totalLeaks: 0`), with Finding inline editing, Manual Diff Comment creation, and the Learned Memory (`AGENTS.md`) tab verified end-to-end.

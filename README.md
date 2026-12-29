@@ -24,15 +24,15 @@ Unlike SaaS bots that spam every PR under a fake bot account, DeepReviewer runs 
 
 ## Why DeepReviewer?
 
-| Pain Point with SaaS Review Bots | How DeepReviewer v1.0 Solves It |
+| Pain Point with SaaS Review Bots | How DeepReviewer v1.1 Solves It |
 | --- | --- |
-| Requires org-admin GitHub App / Webhook installation (blocked in Apache, CNCF, enterprise orgs) | **Zero-Webhook First**: smart staggered ETag polling (`304 Not Modified` uses zero GitHub rate limit). Optional per-repo Webhook toggle still available if desired. |
-| Posts noisy bot comments that maintainers feel embarrassed to own | **Authentic Per-User Identity**: every review draft stays private until *you* curate, dismiss false positives, and publish as `@your-handle` via AES-256-GCM encrypted PAT/OAuth. |
+| Requires org-admin GitHub App / Webhook installation (blocked in Apache, CNCF, enterprise orgs) | **Zero-Webhook First + Full GHES & Private Repo Support**: smart staggered ETag polling (`304 Not Modified` uses zero rate limit), ephemeral zero-leak Git header auth for private repos (PAT never written to `.git/config`), full GitHub Enterprise Server routing + custom `FORGE_CA_BUNDLE`, and optional per-repo Webhook toggle. |
+| Posts noisy bot comments that maintainers feel embarrassed to own | **Authentic Per-User Identity + Inline Editing & Manual Comments**: every review draft stays private until *you* curate, inline-edit AI findings, add your own manual line-anchored comments on the Diff, dismiss false positives into `AGENTS.md` memory, and publish atomically as `@your-handle`. |
 | Fear of AI accidentally merging a PR | **Zero-Trust Physical No-Merge Guard**: `NoMergeGuardTransport` physically intercepts and blocks all GitHub & GHES merge endpoints at the HTTP transport layer. |
-| Generic shallow reviews that ignore project architecture | **`.deepreviewer/` + `AGENTS.md` + 1-Click AI Auto-Bootstrap**: auto-reads repo guidelines, or scans manifests/CI/recent fix commits (hard-capped ≤ \$0.30) to synthesize editable `pack.yaml`, `rubric.md`, and `SKILL.md` bundles exportable as `.deepreviewer.zip`. |
-| Heavy custom Docker image setup for every repo | **3-Tier Adaptive Sandbox**: custom image / `.devcontainer` → auto-detected official lightweight language image (`1536m` RAM / `1.5` CPU / `256` PIDs cap) → zero-Docker `readonly_no_sandbox` static mode. |
+| Generic shallow reviews that ignore project architecture or drop large PR tails | **`.deepreviewer/` + `AGENTS.md` Memory UI + Universal Risk & Large-PR Ranker**: auto-reads repo guidelines, synthesizes editable `pack.yaml` / `rubric.md` / `SKILL.md` (≤ \$0.30 cap, exportable as `.deepreviewer.zip`), exposes an in-app **Learned Memory (`AGENTS.md`)** editor, and prioritizes high-risk production files with an overflow manifest so large PR tails are never silently dropped. |
+| Heavy custom Docker image setup for every repo | **3-Tier Adaptive Sandbox + 5-Language `$0` Pre-Flight**: custom image / `.devcontainer` → auto-detected official lightweight language image (`1536m` RAM / `1.5` CPU / `256` PIDs) running deterministic pre-flight checks for Go, Python, TypeScript, Rust, and Java (plus custom `pack.yaml` `preflight_commands`) → zero-Docker `readonly_no_sandbox` static mode. |
 | Locked into one expensive LLM vendor or gateway | **7 Native Provider Presets + 3 Cost Tiers + Budget Guardrails**: OpenAI, Anthropic, Google Gemini, DeepSeek, OpenRouter, local Ollama, or Custom Gateway — with strict vendor protocol isolation and daily/monthly USD pause caps. |
-| Maintainers read in Chinese but maintain English global OSS repos | **Decoupled Reading vs. Publishing Language**: full `zh-CN` / `en-US` UI; internal AI PR digest follows your UI language while published GitHub comments follow each repo's `review_language` (`auto` / `en` / `zh`) with an explicit badge beside the Publish button. |
+| Maintainers read in Chinese but maintain English global OSS repos | **100% Zero-CJK-Leak Bilingual UI + Decoupled Publish Language**: full `zh-CN` / `en-US` UI enforced by CI (`check_i18n.py --strict-ui`); internal AI PR digest follows your UI language while published GitHub comments strictly follow each repo's `review_language` (`auto` / `en` / `zh`) with an explicit badge beside Publish. |
 
 ---
 
@@ -112,9 +112,21 @@ uv run mypy packages apps
 uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py
 
 # Frontend setup & checks
-python3 scripts/check_i18n.py
+python3 scripts/check_i18n.py --strict-ui
 cd apps/web && npm ci && npm run typecheck && npm run lint && npm run build
 ```
+
+### Self-Hosted Operations CLI (Solo Password Reset & Enterprise CA)
+
+```bash
+# Reset forgotten Solo Quickstart admin password cleanly in PostgreSQL
+docker compose -f docker-compose.quickstart.yml exec api uv run --no-sync python -m deepreviewer_api.cli reset-password
+
+# Regenerate a one-time Setup Token for an incomplete Solo instance
+docker compose -f docker-compose.quickstart.yml exec api uv run --no-sync python -m deepreviewer_api.cli regenerate-setup-token
+```
+
+For internal GitHub Enterprise Server instances using a private root CA, set `FORGE_CA_BUNDLE=/path/to/ca-bundle.pem` on the `api` and `worker` services — it is propagated automatically to both `httpx` and `GIT_SSL_CAINFO`.
 
 ---
 

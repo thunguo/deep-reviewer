@@ -31,8 +31,12 @@
 - **仓库级规范自动发现 + 一键 AI 建档**：严格按 `.deepreviewer/ > AI 建档规范 > 内置专家套件 > Generic` 优先级加载，并自动吸收仓库内 `AGENTS.md` / `CLAUDE.md`；支持预算硬帽 ≤ \$0.30 的一键自动建档、页内编辑器与 `.deepreviewer.zip` 一键导出。
 - **三层自适应沙箱**：自定义镜像 / `.devcontainer` → 自动识别 Go / Python / Node / Rust / Java 官方轻量镜像（`1536m` 内存 / `1.5` CPU / `256` PIDs 资源限额）→ 无 Docker 或手动切换时的 `readonly_no_sandbox` 纯只读静态分析模式。
 - **7 套主流 LLM 预设 + 3 档路由 + 日/月预算熔断**：原生支持 OpenAI、Anthropic、Gemini、DeepSeek、OpenRouter、本地 Ollama 与 Custom 网关，严格按厂商能力隔离协议参数，支持日/月美元预算 80% 预警与 100% 自动预审熔断。
-- **中英双语界面 + 阅读导读与仓库发评语言解耦**：工作台支持一键切换中文 / English，内部 5 秒变更导读跟随个人界面语言，而提交至 GitHub 的正式 Review 评论按每个仓库的 `review_language`（`auto` / `en` / `zh`）生成，并在提交按钮旁给出显式语言提示。
+- **私有仓库零泄露克隆 + GHES 全链路贯通**：私有仓拉取通过瞬时 `-c http.extraHeader=AUTHORIZATION: basic <b64>` 注入凭据（绝不落盘 `.git/config`，隔离沙箱零凭据泄露）；全链路支持 GitHub Enterprise Server（含 GraphQL / OAuth 自动推导）与企业内网自签名 CA（`FORGE_CA_BUNDLE`）。
+- **维护者交互审阅台（编辑 AI 意见 + 人工行内补评 + 记忆库可视化）**：发布前支持直接在卡片内微调 AI 意见的严重度、标题、正文与 Suggestion 代码，支持在任意 Diff 文件行号手动新增人工评论并一并打包进同一次原子 GitHub Review；`Settings → AI 规范建档` 内置 **已学习记忆 (`AGENTS.md`)** 可视化编辑页签。
+- **五语言 `$0` 确定性预检 + 通用风险分级 + 大 PR 防截断**：自动对 Go / Python / TypeScript / Rust / Java 运行零 Token 编译与静态预检（支持 `pack.yaml` `preflight_commands` 自定义覆写）；跨语言识别 Auth/Crypto/SQL/并发高危改动，大 PR 按风险权重优先保留完整 Diff 并生成溢出索引，杜绝尾部漏审。
+- **中英 100% 真双语界面 + 阅读导读与仓库发评语言解耦**：由 CI 门禁 `python3 scripts/check_i18n.py --strict-ui` 强保证前后端零裸中文残留；内部 5 秒变更导读跟随个人界面语言，而提交至 GitHub 的正式 Review 评论严格遵循仓库 `review_language`（`auto` / `en` / `zh`）。
 - **5 套高信号出站通知渠道**：原生支持 Slack、Discord、飞书（含签名校验）、Telegram 与通用 JSON HMAC Webhook，仅推送自动预审草稿就绪、每日巡检摘要与预算预警 3 类高信号事件，支持幂等防重与一键测试。
+- **自托管运维加固**：内置 DB 级超 20 分钟孤儿审查任务自动回收与 PostgreSQL Advisory Lock 并发防重；提供 `python -m deepreviewer_api.cli reset-password` / `regenerate-setup-token` 命令行工具一键重置 Solo 管理员密码。
 
 ---
 
@@ -70,9 +74,12 @@ uv run ruff check packages apps tests scripts
 uv run mypy packages apps
 uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py
 
-# 前端中英字典对称门禁与生产构建
-python3 scripts/check_i18n.py
+# 前端中英字典对称与零裸中文门禁 + 生产构建
+python3 scripts/check_i18n.py --strict-ui
 cd apps/web && npm ci && npm run typecheck && npm run lint && npm run build
+
+# Solo 忘记管理员密码时一键重置
+docker compose -f docker-compose.quickstart.yml exec api uv run --no-sync python -m deepreviewer_api.cli reset-password
 ```
 
 ---
