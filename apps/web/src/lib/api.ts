@@ -4,6 +4,7 @@ import type {
   ConflictItem,
   FindingResolutionStatus,
   LLMProviderPresetItem,
+  NotificationChannelItem,
   PatrolReportItem,
   PullRequestDetailResponse,
   PullRequestItem,
@@ -450,4 +451,40 @@ export const api = {
   listPatrolReports: () => apiFetch<{ reports: PatrolReportItem[] }>("/api/patrol/reports"),
   runPatrolNow: (repoId: string) =>
     apiFetch<{ report: PatrolReportItem }>(`/api/patrol/run/${repoId}`, { method: "POST" }),
+
+  listNotificationChannels: () =>
+    apiFetch<{ channels: NotificationChannelItem[] }>("/api/notifications/channels"),
+  createNotificationChannel: (payload: {
+    name: string;
+    channel_type: "slack" | "discord" | "feishu" | "telegram" | "webhook";
+    target_url: string;
+    signing_secret?: string;
+    repository_id?: string | null;
+    events?: string[];
+    enabled?: boolean;
+  }) =>
+    apiFetch<{ ok: boolean; channel: NotificationChannelItem }>("/api/notifications/channels", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateNotificationChannel: (
+    channelId: string,
+    payload: { name?: string; enabled?: boolean; events?: string[] }
+  ) =>
+    apiFetch<{ ok: boolean; channel: NotificationChannelItem }>(
+      `/api/notifications/channels/${channelId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteNotificationChannel: (channelId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/notifications/channels/${channelId}`, {
+      method: "DELETE",
+    }),
+  testNotificationChannel: (channelId: string) =>
+    apiFetch<{
+      ok: boolean;
+      delivery: { status: string; http_status?: number | null; error_message?: string | null };
+    }>(`/api/notifications/channels/${channelId}/test`, { method: "POST" }),
 };

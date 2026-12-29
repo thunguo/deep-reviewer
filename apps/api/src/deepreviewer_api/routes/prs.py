@@ -2774,6 +2774,7 @@ async def regenerate_pr_semantic_digest(
         pr_id=pr.id,
         run_id=latest_run.id if latest_run else None,
         force=True,
+        digest_language=user.ui_language or "zh-CN",
     )
     return {"ok": True, "pr_digest": digest}
 

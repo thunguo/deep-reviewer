@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
+  Bell,
   Box,
   ChevronDown,
   ChevronRight,
@@ -10,14 +11,19 @@ import {
   Layers,
   Plus,
   RefreshCw,
+  Send,
   Sparkles,
   Trash2,
+  Webhook,
   Zap,
 } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { RepoProfileEditor } from "@/components/RepoProfileEditor";
 import type {
   LLMProviderPresetItem,
+  NotificationChannelItem,
   RepositoryItem,
   SkillPackItem,
   TenantSettingsData,
@@ -73,7 +79,16 @@ export function SettingsConsole({
   onDestroyWorkspace,
   onReapExpiredWorkspaces,
 }: SettingsConsoleProps) {
+  const { t } = useI18n();
   const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
+  const [channels, setChannels] = useState<NotificationChannelItem[]>([]);
+  const [newChName, setNewChName] = useState("");
+  const [newChType, setNewChType] = useState<
+    "slack" | "discord" | "feishu" | "telegram" | "webhook"
+  >("slack");
+  const [newChUrl, setNewChUrl] = useState("");
+  const [newChSecret, setNewChSecret] = useState("");
+  const [channelBusy, setChannelBusy] = useState<string | null>(null);
   const [newRepoName, setNewRepoName] = useState("");
   const [newRepoForgeUrl, setNewRepoForgeUrl] = useState("");
   const [newRepoReviewLang, setNewRepoReviewLang] = useState<"auto" | "en" | "zh">("auto");
@@ -109,7 +124,62 @@ export function SettingsConsole({
       .listLLMPresets()
       .then((res) => setPresets(res.presets))
       .catch(() => {});
+    api
+      .listNotificationChannels()
+      .then((res) => setChannels(res.channels))
+      .catch(() => {});
   }, []);
+
+  async function handleCreateChannel() {
+    if (!newChName.trim() || !newChUrl.trim()) return;
+    setChannelBusy("create");
+    try {
+      const res = await api.createNotificationChannel({
+        name: newChName.trim(),
+        channel_type: newChType,
+        target_url: newChUrl.trim(),
+        signing_secret: newChSecret.trim() || undefined,
+      });
+      setChannels((prev) => [res.channel, ...prev]);
+      setNewChName("");
+      setNewChUrl("");
+      setNewChSecret("");
+      toast.success(`已添加通知渠道 ${res.channel.name}`);
+    } catch (err) {
+      toast.error(`添加失败: ${(err as Error).message}`);
+    } finally {
+      setChannelBusy(null);
+    }
+  }
+
+  async function handleTestChannel(channelId: string) {
+    setChannelBusy(`test-${channelId}`);
+    try {
+      const res = await api.testNotificationChannel(channelId);
+      if (res.ok) {
+        toast.success(`测试通知已送达 (HTTP ${res.delivery.http_status || 200})`);
+      } else {
+        toast.error(res.delivery.error_message || "测试通知投递失败");
+      }
+    } catch (err) {
+      toast.error(`测试失败: ${(err as Error).message}`);
+    } finally {
+      setChannelBusy(null);
+    }
+  }
+
+  async function handleDeleteChannel(channelId: string) {
+    setChannelBusy(`del-${channelId}`);
+    try {
+      await api.deleteNotificationChannel(channelId);
+      setChannels((prev) => prev.filter((c) => c.id !== channelId));
+      toast.success("已删除通知渠道");
+    } catch (err) {
+      toast.error(`删除失败: ${(err as Error).message}`);
+    } finally {
+      setChannelBusy(null);
+    }
+  }
 
   useEffect(() => {
     if (settings) {
@@ -180,11 +250,13 @@ export function SettingsConsole({
     <div className="mx-auto max-w-[1160px] space-y-7 px-7 py-7">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-          系统设置
+          {t("settings.title")}
         </h1>
         {settings?.deployment_mode && (
           <QuietBadge tone="cobalt">
-            {settings.deployment_mode === "solo" ? "单人极简模式 (Solo)" : "社区/团队模式 (Community)"}
+            {settings.deployment_mode === "solo"
+              ? t("settings.modeSolo")
+              : t("settings.modeCommunity")}
           </QuietBadge>
         )}
       </div>
@@ -563,10 +635,26 @@ export function SettingsConsole({
                       }
                       className="h-7 rounded border border-border bg-background px-2 text-[11px]"
                     >
-                      <option value="auto">沙箱: 自动</option>
-                      <option value="readonly_no_sandbox">沙箱: 只读</option>
-                      <option value="custom_image">沙箱: 自定义</option>
+                      <option value="auto">{t("settings.sandboxAuto")}</option>
+                      <option value="readonly_no_sandbox">{t("settings.sandboxReadonly")}</option>
+                      <option value="custom_image">{t("settings.sandboxCustom")}</option>
                     </select>
+                    <Button
+                      type="button"
+                      variant={r.webhook_enabled ? "secondary" : "ghost"}
+                      size="xs"
+                      onClick={() =>
+                        onUpdateRepo(r.id, { webhook_enabled: !r.webhook_enabled })
+                      }
+                      className="h-7 text-[11px]"
+                    >
+                      <Webhook className="h-3 w-3" />
+                      <span>
+                        {r.webhook_enabled
+                          ? t("settings.webhookToggleOn")
+                          : t("settings.webhookToggleOff")}
+                      </span>
+                    </Button>
                   </>
                 )}
               </div>
@@ -581,7 +669,7 @@ export function SettingsConsole({
                   }
                 >
                   <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                  <span>AI 规范建档</span>
+                  <span>{t("settings.aiBootstrapBtn")}</span>
                 </Button>
 
                 {repositories.length > 1 && (
@@ -601,7 +689,117 @@ export function SettingsConsole({
         </div>
       </section>
 
-      {/* 3. Domain Skill Packs & Sandbox Containers */}
+      {/* 3. Outbound High-Signal Notifications */}
+      <section className="surface-card space-y-4 rounded-xl p-6">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4 text-[var(--ai-accent)]" />
+            <h2 className="text-base font-semibold text-foreground">
+              {t("settings.notificationsSection")}
+            </h2>
+          </div>
+          <QuietBadge tone="neutral">{channels.length}</QuietBadge>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.notificationsDesc")}
+        </p>
+
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
+          <Input
+            value={newChName}
+            onChange={(e) => setNewChName(e.target.value)}
+            placeholder={t("settings.channelNamePlaceholder")}
+            className="h-9 text-xs md:col-span-3"
+          />
+          <select
+            value={newChType}
+            onChange={(e) =>
+              setNewChType(
+                e.target.value as "slack" | "discord" | "feishu" | "telegram" | "webhook"
+              )
+            }
+            className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
+          >
+            <option value="slack">Slack</option>
+            <option value="discord">Discord</option>
+            <option value="feishu">飞书 / Lark</option>
+            <option value="telegram">Telegram</option>
+            <option value="webhook">JSON HMAC</option>
+          </select>
+          <Input
+            value={newChUrl}
+            onChange={(e) => setNewChUrl(e.target.value)}
+            placeholder={t("settings.channelUrlPlaceholder")}
+            className="h-9 font-mono-code text-xs md:col-span-3"
+          />
+          <Input
+            type="password"
+            value={newChSecret}
+            onChange={(e) => setNewChSecret(e.target.value)}
+            placeholder={t("settings.channelSecretPlaceholder")}
+            className="h-9 font-mono-code text-xs md:col-span-2"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            className="h-9 md:col-span-2"
+            disabled={channelBusy === "create" || !newChName.trim() || !newChUrl.trim()}
+            onClick={handleCreateChannel}
+          >
+            <Plus className="h-4 w-4" />
+            <span>{t("settings.addChannel")}</span>
+          </Button>
+        </div>
+
+        {channels.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+            {t("settings.noChannels")}
+          </div>
+        ) : (
+          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+            {channels.map((ch) => (
+              <div
+                key={ch.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-foreground">{ch.name}</span>
+                  <QuietBadge tone="cobalt" className="font-mono-code uppercase">
+                    {ch.channel_type}
+                  </QuietBadge>
+                  <span className="font-mono-code text-[11px] text-muted-foreground">
+                    {ch.events.join(" · ")}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={channelBusy === `test-${ch.id}`}
+                    onClick={() => handleTestChannel(ch.id)}
+                  >
+                    <Send className="h-3 w-3" />
+                    <span>{t("settings.testChannel")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={channelBusy === `del-${ch.id}`}
+                    onClick={() => handleDeleteChannel(ch.id)}
+                    aria-label={t("common.delete")}
+                  >
+                    <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 4. Domain Skill Packs & Sandbox Containers */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section className="surface-card space-y-4 rounded-xl p-6">
           <div className="flex items-center gap-2">

@@ -50,6 +50,10 @@ from reviewer_core.agent.cost_middleware import (
     SoftBudgetGuardMiddleware,
     SubAgentGuardAndQuotaMiddleware,
 )
+from reviewer_core.agent.language import (
+    build_publish_language_instruction,
+    resolve_review_language,
+)
 from reviewer_core.agent.model_router import ModelRouterFactory
 from reviewer_core.agent.pr_digest import (
     build_deterministic_pr_digest,
@@ -223,6 +227,7 @@ def build_deep_reviewer_agent(
     worktree_path: Path | None = None,
     usage_tracker: TokenUsageAccumulator | None = None,
     on_rubric_eval: Callable[[Any], None] | None = None,
+    review_language: str = "en",
 ) -> Any:
     """Assemble the cost-optimized DeepAgents harness with 100% static KV-cache prefix, 24h cache retention,
     Manus runtime subagent masking + max-1 quota, chunked observation masking, AST symbol reader, and USD budget guard."""
@@ -517,8 +522,9 @@ def build_deep_reviewer_agent(
         "and AT MOST ONCE each (pack all relevant questions and file paths into that single delegation prompt). "
         "If `Active Specialists` is NONE, perform the complete review directly without calling `task`.\n"
         "4. Prefer `read_go_symbol` and `grep` over broad `read_file`. NEVER re-read `/skills/` files for rules already listed below.\n"
-        "5. Synthesize a crisp, high-signal Chinese Markdown report where every P0/P1/P2 finding has exact `file:line`, "
+        "5. Synthesize a crisp, high-signal Markdown report where every P0/P1/P2 finding has exact `file:line`, "
         "concrete failure sequence, and actionable fix. Do not duplicate resolved GitHub review threads.\n"
+        f"   {build_publish_language_instruction('zh' if review_language == 'zh' else 'en')}\n"
         "6. Conclude with one of the 5 Merge Readiness Verdicts: READY_TO_MERGE, READY_WITH_MINOR_NITS, "
         "NEEDS_AUTHOR_CHANGES, CONFLICT_OR_CI_BLOCKED, or ARCHITECTURE_HIGH_RISK."
         + static_domain_block
@@ -896,6 +902,12 @@ class ReviewPipelineOrchestrator:
         )
         review_run.status = ReviewStatus.RUNNING.value
         review_run.started_at = datetime.now(UTC)
+        resolved_review_lang = resolve_review_language(
+            repository.review_language,
+            pr_title=review_run.pr_title,
+            pr_body=review_run.pr_body,
+        )
+        review_run.review_language_used = resolved_review_lang
         await session.flush()
 
         workspace = None
@@ -1277,6 +1289,7 @@ class ReviewPipelineOrchestrator:
                     worktree_path=merge_res.worktree_path,
                     usage_tracker=usage_tracker,
                     on_rubric_eval=lambda ev: rubric_evals.append(dict(ev)),
+                    review_language=resolved_review_lang,
                 )
                 callbacks = build_tracing_callbacks(
                     self.settings,

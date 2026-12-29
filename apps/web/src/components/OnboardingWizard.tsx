@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Cpu,
+  Globe,
   KeyRound,
   Lock,
   Moon,
@@ -14,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import type { LLMProviderPresetItem } from "@/lib/types";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +32,7 @@ export function OnboardingWizard({
   onToggleTheme,
   onCompleted,
 }: OnboardingWizardProps) {
+  const { locale, toggleLocale, t } = useI18n();
   const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
   const [setupToken, setSetupToken] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
@@ -138,13 +141,24 @@ export function OnboardingWizard({
 
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center bg-shell px-4 py-10 text-foreground">
-      <div className="fixed right-5 top-5">
+      <div className="fixed right-5 top-5 flex items-center gap-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={toggleLocale}
+          className="gap-1.5 font-mono-code text-xs"
+          aria-label={t("common.language")}
+        >
+          <Globe className="h-3.5 w-3.5" />
+          <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
+        </Button>
         <Button
           type="button"
           variant="ghost"
           size="icon"
           onClick={onToggleTheme}
-          aria-label={darkTheme ? "Switch to light mode" : "Switch to dark mode"}
+          aria-label={darkTheme ? t("common.lightTheme") : t("common.darkTheme")}
         >
           {darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </Button>
@@ -157,11 +171,11 @@ export function OnboardingWizard({
               <div className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-[var(--ai-accent)]" />
                 <h1 className="text-xl font-semibold tracking-[-0.02em]">
-                  DeepReviewer 60 秒快速初始化
+                  {t("onboarding.title")}
                 </h1>
               </div>
               <p className="mt-1.5 text-sm text-muted-foreground">
-                默认单人极简模式：无需配置 GitHub OAuth App 或仓库 Webhook，贴入 1 个 PAT + 1 个 LLM Key 即可审查第一个真实 PR。
+                {t("onboarding.subtitle")}
               </p>
             </div>
             <QuietBadge tone="emerald">Self-Hosted v1.0</QuietBadge>

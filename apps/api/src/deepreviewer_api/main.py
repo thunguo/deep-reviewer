@@ -19,6 +19,7 @@ from deepreviewer_api.routes import (
     admin,
     auth,
     conflicts_and_patrol,
+    notifications,
     prs,
     repo_profiles,
     repositories,
@@ -149,6 +150,7 @@ def create_app(
     app.include_router(reviews.router)
     app.include_router(workspaces.router)
     app.include_router(conflicts_and_patrol.router)
+    app.include_router(notifications.router)
     app.include_router(webhooks.router)
     return app
 

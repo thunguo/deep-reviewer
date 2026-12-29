@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   GitPullRequest,
+  Globe,
   Moon,
   RefreshCw,
   Search,
@@ -15,6 +16,7 @@ import {
 import { toast } from "sonner";
 import type { FindingResolutionStatus, UserRole } from "@/lib/types";
 import { api, getStoredToken, setStoredToken } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { getRoleMeta, getVerdictMeta } from "@/lib/format";
 import { AdminUsersView } from "@/components/AdminUsersView";
 import { MatrixLoader } from "@/components/beautifului/primitives";
@@ -47,6 +49,7 @@ function getInitialDarkTheme() {
 
 export function WorkbenchApp() {
   const qc = useQueryClient();
+  const { locale, setLocale, toggleLocale, t } = useI18n();
   const [darkTheme, setDarkTheme] = useState(getInitialDarkTheme);
   const [token, setToken] = useState<string | null>(null);
   const [authHydrated, setAuthHydrated] = useState(false);
@@ -162,7 +165,10 @@ export function WorkbenchApp() {
     if (user && !isViewAllowedForRole(activeView, user.role)) {
       setActiveView("prs");
     }
-  }, [user, activeView]);
+    if (user?.ui_language === "zh-CN" || user?.ui_language === "en-US") {
+      setLocale(user.ui_language);
+    }
+  }, [user, activeView, setLocale]);
 
   const reposQuery = useQuery({
     queryKey: ["repos", token],
@@ -904,9 +910,20 @@ export function WorkbenchApp() {
           <Button
             type="button"
             variant="ghost"
+            size="sm"
+            onClick={toggleLocale}
+            className="gap-1 font-mono-code text-xs"
+            aria-label={t("common.language")}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>{locale === "zh-CN" ? "EN" : "中"}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
             size="icon"
             onClick={() => setCommandOpen(true)}
-            aria-label="搜索"
+            aria-label={t("common.search")}
           >
             <Search className="h-4 w-4" />
           </Button>

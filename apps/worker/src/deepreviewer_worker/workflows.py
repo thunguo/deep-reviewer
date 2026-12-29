@@ -27,6 +27,7 @@ from reviewer_core.github_gateway import (
     fetch_public_or_authed_open_pulls,
     fetch_pull_request_full_context,
 )
+from reviewer_core.notifications import NotificationDispatcher, NotificationEvent
 from reviewer_core.persistence import (
     DatabaseManager,
     PatrolReport,
@@ -197,6 +198,32 @@ class PatrolService:
         )
         session.add(report)
         await session.flush()
+
+        # Dispatch high-signal daily patrol summary notification (idempotent per repo+date)
+        try:
+            dispatcher = NotificationDispatcher(cipher=self.cipher)
+            await dispatcher.dispatch_event(
+                session,
+                event=NotificationEvent(
+                    event_type="patrol_summary",
+                    title=f"Daily PR Patrol — {repository.full_name} ({today})",
+                    summary=(
+                        f"Scanned {len(prs)} open PR(s): {conflicted_count} conflict(s), "
+                        f"{ci_failing_count} CI failing, {missing_rn_count} missing release-note."
+                    ),
+                    repo_full_name=repository.full_name,
+                    severity="warning" if (conflicted_count or ci_failing_count) else "info",
+                    fields={
+                        "Open PRs": str(len(prs)),
+                        "Conflicts": str(conflicted_count),
+                        "CI Failing": str(ci_failing_count),
+                    },
+                ),
+                idempotency_key=f"patrol:{repository.id}:{today}",
+                repository_id=repository.id,
+            )
+        except Exception as notify_exc:
+            logger.debug("Patrol notification dispatch skipped: %s", notify_exc)
         return report
 
 

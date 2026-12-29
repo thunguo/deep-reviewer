@@ -19,6 +19,7 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  Globe,
   History,
   Lock,
   MessageSquare,
@@ -44,6 +45,7 @@ import {
   getVerdictMeta,
   workspaceTone,
 } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import {
   FloatingSelectionDock,
   MatrixLoader,
@@ -196,6 +198,7 @@ export function ReviewStudio({
   onPublishConflict,
   onNotify,
 }: ReviewStudioProps) {
+  const { t } = useI18n();
   const [lens, setLens] = useState<StudioLens>("walkthrough");
   const [focusFile, setFocusFile] = useState<string | null>(null);
   const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
@@ -1113,8 +1116,8 @@ export function ReviewStudio({
               {renderApprovalBadge()}
 
               {detail.sandbox_mode_used === "readonly_no_sandbox" && (
-                <span title="当前审查以无容器只读静态分析模式执行（未运行编译与测试沙箱）">
-                  <QuietBadge tone="amber">静态只读模式</QuietBadge>
+                <span title={t("studio.readonlyTooltip")}>
+                  <QuietBadge tone="amber">{t("studio.readonlyBadge")}</QuietBadge>
                 </span>
               )}
 
@@ -1652,24 +1655,47 @@ export function ReviewStudio({
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
                         {pr.state === "open" && !summaryPublished && (
-                          <Tooltip
-                            content={`将以当前登录账号 @${user?.github_login || "me"} 的身份把审查总结与已选行内意见提交至 GitHub（不含左栏内部变更导读）`}
-                          >
-                            <Button
-                              type="button"
-                              variant="default"
-                              size="sm"
-                              disabled={busyAction === "publish"}
-                              onClick={() => onPublishSelected("COMMENT")}
+                          <>
+                            <Tooltip
+                              content={t("studio.publishLangTooltip", {
+                                lang:
+                                  (detail.review_language_used ||
+                                    detail.repo_review_language) === "zh"
+                                    ? "ZH"
+                                    : "EN",
+                              })}
                             >
-                              <Send className="h-3.5 w-3.5" />
-                              <span>
-                                {busyAction === "publish"
-                                  ? "正在提交..."
-                                  : `以 @${user?.github_login || "me"} 提交 Review`}
+                              <span className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/70 px-2 py-1 font-mono-code text-[11px] text-muted-foreground">
+                                <Globe className="h-3 w-3" />
+                                <span>
+                                  {(detail.review_language_used ||
+                                    detail.repo_review_language) === "zh"
+                                    ? t("studio.publishLangZh")
+                                    : t("studio.publishLangEn")}
+                                </span>
                               </span>
-                            </Button>
-                          </Tooltip>
+                            </Tooltip>
+                            <Tooltip
+                              content={`将以当前登录账号 @${user?.github_login || "me"} 的身份把审查总结与已选行内意见提交至 GitHub（不含左栏内部变更导读）`}
+                            >
+                              <Button
+                                type="button"
+                                variant="default"
+                                size="sm"
+                                disabled={busyAction === "publish"}
+                                onClick={() => onPublishSelected("COMMENT")}
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                <span>
+                                  {busyAction === "publish"
+                                    ? t("studio.publishing")
+                                    : t("studio.publishBtn", {
+                                        login: user?.github_login || "me",
+                                      })}
+                                </span>
+                              </Button>
+                            </Tooltip>
+                          </>
                         )}
 
                         {(hasConflict || failingCiCount > 0) && (

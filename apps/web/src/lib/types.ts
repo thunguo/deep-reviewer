@@ -616,3 +616,16 @@ export interface RepoSkillProfileData {
   updated_at?: string | null;
   max_bootstrap_budget_usd: number;
 }
+
+export interface NotificationChannelItem {
+  id: string;
+  repository_id?: string | null;
+  name: string;
+  channel_type: "slack" | "discord" | "feishu" | "telegram" | "webhook";
+  has_target_url: boolean;
+  has_signing_secret: boolean;
+  events: string[];
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}

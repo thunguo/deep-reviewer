@@ -21,6 +21,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from reviewer_core.agent.language import normalize_ui_language
 from reviewer_core.agent.model_router import ModelRouterFactory
 from reviewer_core.config import Settings
 from reviewer_core.github_gateway import parse_unified_diff
@@ -60,6 +61,7 @@ def normalize_pr_digest(
     head_sha: str = "",
     model: str = "",
     allowed_files: list[str] | None = None,
+    language: str = "zh-CN",
 ) -> dict[str, Any] | None:
     """Validate and normalize a structured PR semantic digest dict."""
     if not isinstance(raw, dict):
@@ -104,6 +106,7 @@ def normalize_pr_digest(
     return {
         "status": "COMPLETED",
         "head_sha": head_sha or str(raw.get("head_sha") or ""),
+        "language": normalize_ui_language(str(raw.get("language") or language)),
         "scope_tag": scope_tag,
         "intent": intent[:360],
         "changes": changes,
@@ -152,14 +155,21 @@ def is_pr_digest_fresh(
     digest: dict[str, Any] | None,
     *,
     head_sha: str,
+    language: str | None = None,
 ) -> bool:
-    """Return True if `digest` is COMPLETED (or actively RUNNING) for the current `head_sha`."""
+    """Return True if `digest` is COMPLETED (or actively RUNNING) for the current `head_sha` and language."""
     if not isinstance(digest, dict) or not digest:
         return False
     status = str(digest.get("status") or "")
     if status not in {"COMPLETED", "RUNNING"}:
         return False
     if head_sha and digest.get("head_sha") and digest.get("head_sha") != head_sha:
+        return False
+    if (
+        language
+        and digest.get("language")
+        and normalize_ui_language(str(digest.get("language"))) != normalize_ui_language(language)
+    ):
         return False
     if status == "COMPLETED":
         return bool(digest.get("intent") or digest.get("changes"))
@@ -182,8 +192,11 @@ def build_deterministic_pr_digest(
     raw_diff: str,
     head_sha: str = "",
     affected_symbols: dict[str, list[str]] | None = None,
+    digest_language: str = "zh-CN",
 ) -> dict[str, Any]:
-    """Fast, zero-LLM fallback semantic digest grounded in PR title, body, diff paths, and Go AST symbols."""
+    """Fast, zero-LLM fallback semantic digest grounded in PR title, body, diff paths, and AST symbols."""
+    lang = normalize_ui_language(digest_language)
+    is_en = lang == "en-US"
     title = (pr_title or "").strip()
     title_low = title.lower()
     if any(k in title_low for k in ("fix", "bug", "panic", "error", "修复")):
@@ -215,9 +228,13 @@ def build_deterministic_pr_digest(
 
     intent = title
     if body_hint and body_hint.lower() not in title_low:
-        intent = f"{title}：{body_hint}" if title else body_hint
+        intent = f"{title}: {body_hint}" if is_en else (f"{title}：{body_hint}" if title else body_hint)
     if not intent:
-        intent = "该 PR 未填写明确说明，以下基于代码 Diff 提取变更范围。"
+        intent = (
+            "No explicit PR description provided; summary derived from code diff."
+            if is_en
+            else "该 PR 未填写明确说明，以下基于代码 Diff 提取变更范围。"
+        )
 
     parsed_files = parse_unified_diff(raw_diff or "")
     by_area: dict[str, list[Any]] = {}
@@ -236,12 +253,23 @@ def build_deterministic_pr_digest(
         if affected_symbols:
             for fp in file_paths:
                 sym_notes.extend(affected_symbols.get(fp, [])[:2])
-        verb = "新增" if new_cnt == len(files_in_area) else "修改"
-        sym_suffix = f"（涉及 {', '.join(sym_notes[:3])}）" if sym_notes else ""
+        verb = ("Added" if new_cnt == len(files_in_area) else "Modified") if is_en else (
+            "新增" if new_cnt == len(files_in_area) else "修改"
+        )
+        sym_suffix = (
+            f" (touches {', '.join(sym_notes[:3])})"
+            if (sym_notes and is_en)
+            else (f"（涉及 {', '.join(sym_notes[:3])}）" if sym_notes else "")
+        )
+        summary_line = (
+            f"{verb} {len(files_in_area)} file(s) (+{added}/-{removed} lines){sym_suffix}"
+            if is_en
+            else f"{verb} {len(files_in_area)} 个文件（+{added}/-{removed} 行）{sym_suffix}"
+        )
         changes.append(
             {
                 "area": area,
-                "summary": f"{verb} {len(files_in_area)} 个文件（+{added}/-{removed} 行）{sym_suffix}",
+                "summary": summary_line,
                 "files": file_paths,
             }
         )
@@ -250,15 +278,27 @@ def build_deterministic_pr_digest(
         f.path.startswith(("benchmark/", "docs/", ".github/")) or f.path.endswith(("_test.go", ".md"))
         for f in parsed_files
     )
-    impact_note = (
-        "变更仅涉及测试、基准或文档/配置，未改动生产核心执行路径。"
-        if all_non_prod
-        else (f"共改动 {len(parsed_files)} 个文件，建议重点关注核心逻辑与并发边界。" if parsed_files else "")
-    )
+    if is_en:
+        impact_note = (
+            "Changes touch tests, benchmarks, or docs/config only; core runtime paths unaffected."
+            if all_non_prod
+            else (
+                f"Touches {len(parsed_files)} file(s); review core logic and concurrency boundaries carefully."
+                if parsed_files
+                else ""
+            )
+        )
+    else:
+        impact_note = (
+            "变更仅涉及测试、基准或文档/配置，未改动生产核心执行路径。"
+            if all_non_prod
+            else (f"共改动 {len(parsed_files)} 个文件，建议重点关注核心逻辑与并发边界。" if parsed_files else "")
+        )
 
     return {
         "status": "COMPLETED",
         "head_sha": head_sha,
+        "language": lang,
         "scope_tag": scope_tag,
         "intent": intent[:360],
         "changes": changes,
@@ -281,8 +321,10 @@ async def generate_pr_semantic_digest(
     tenant_sub2api_url: str | None = None,
     tenant_sub2api_key: str | None = None,
     model_overrides: dict[str, str] | None = None,
+    digest_language: str = "zh-CN",
 ) -> dict[str, Any]:
-    """Generate a high-signal Chinese semantic digest (intent + semantic changes) using a fast LLM, with deterministic fallback."""
+    """Generate a high-signal internal semantic digest in the viewer's UI language (`zh-CN` or `en-US`)."""
+    lang = normalize_ui_language(digest_language)
     parsed_files = parse_unified_diff(raw_diff or "")
     changed_paths = [pf.path for pf in parsed_files]
 
@@ -295,7 +337,6 @@ async def generate_pr_semantic_digest(
                 tenant_api_key=tenant_sub2api_key,
                 role_overrides=model_overrides,
             )
-            # Use static_auditor (fast/lightweight model like gpt-6-luna) for quick 3-5s digest generation
             llm = router_factory.build_model("static_auditor", temperature=0.1)
             model_name = router_factory.spec_for_role("static_auditor")
 
@@ -303,37 +344,57 @@ async def generate_pr_semantic_digest(
                 f"- {pf.path} (+{len(pf.added_lines)}/-{len(pf.removed_lines)}{', NEW' if pf.is_added else ''})"
                 for pf in parsed_files[:30]
             ]
-            prompt = (
-                f"你是一位资深的开源仓库维护者助手。请帮维护者「5 秒一眼看懂」以下 Pull Request（仅作为平台内部阅读导读，不会发布到 GitHub）：\n\n"
-                f"仓库：{repo_full_name} PR #{pr_number}\n"
-                f"标题：{pr_title}\n"
-                f"作者描述：\n{(pr_body or '（空）')[:3000]}\n\n"
-                f"变更文件列表：\n" + ("\n".join(file_summary_lines) or "无") + "\n\n"
-                f"代码 Diff（截断至 18KB）：\n{(raw_diff or '')[:18000]}\n\n"
-                f"请严格输出纯 JSON（不要输出其他多余文本或 Markdown 解释），Schema 如下：\n"
-                f"{{\n"
-                f'  "scope_tag": "bugfix|feature|refactor|perf|benchmark|test|docs|ci|chore",\n'
-                f'  "intent": "1-2句凝练中文，直击本质说清楚作者为什么要提这个PR、解决什么问题（避免照搬模板废话）",\n'
-                f'  "changes": [\n'
-                f'    {{"area": "所属模块/子系统简名（如 pkg/rm/tcc 或 Saga 压测）", "summary": "一句语义化中文说明为了达成意图在这里做了什么改动", "files": ["精确变更文件路径"]}}\n'
-                f"  ],\n"
-                f'  "impact_note": "可选的一句影响面提示（例如：仅改动基准测试与文档，不影响生产核心链路；或：触及 AT 回滚主链路，需关注并发与错误类型兼容）"\n'
-                f"}}\n"
-                f"要求：`changes` 限制在 2-5 条，按语义而非逐行罗列，让维护者无需先看代码也能立刻掌握全局。"
-            )
+            if lang == "en-US":
+                prompt = (
+                    f"You are an open-source maintainer assistant. Produce a 5-second internal reading digest "
+                    f"for the following Pull Request (internal comprehension only — NEVER published to GitHub):\n\n"
+                    f"Repository: {repo_full_name} PR #{pr_number}\n"
+                    f"Title: {pr_title}\n"
+                    f"Author description:\n{(pr_body or '(empty)')[:3000]}\n\n"
+                    f"Changed files:\n" + ("\n".join(file_summary_lines) or "none") + "\n\n"
+                    f"Diff (truncated to 18KB):\n{(raw_diff or '')[:18000]}\n\n"
+                    f"Return ONLY valid JSON matching this schema (write all strings in concise English):\n"
+                    f"{{\n"
+                    f'  "scope_tag": "bugfix|feature|refactor|perf|benchmark|test|docs|ci|chore",\n'
+                    f'  "intent": "1-2 concise English sentences explaining WHY this PR exists and what problem it solves",\n'
+                    f'  "changes": [\n'
+                    f'    {{"area": "module or subsystem name", "summary": "one clear English sentence describing the semantic change", "files": ["exact/file/path"]}}\n'
+                    f"  ],\n"
+                    f'  "impact_note": "optional one-line blast radius or risk note in English"\n'
+                    f"}}\n"
+                    f"Keep `changes` to 2-5 semantic groups."
+                )
+            else:
+                prompt = (
+                    f"你是一位资深的开源仓库维护者助手。请帮维护者「5 秒一眼看懂」以下 Pull Request（仅作为平台内部阅读导读，不会发布到 GitHub）：\n\n"
+                    f"仓库：{repo_full_name} PR #{pr_number}\n"
+                    f"标题：{pr_title}\n"
+                    f"作者描述：\n{(pr_body or '（空）')[:3000]}\n\n"
+                    f"变更文件列表：\n" + ("\n".join(file_summary_lines) or "无") + "\n\n"
+                    f"代码 Diff（截断至 18KB）：\n{(raw_diff or '')[:18000]}\n\n"
+                    f"请严格输出纯 JSON（不要输出其他多余文本或 Markdown 解释），Schema 如下：\n"
+                    f"{{\n"
+                    f'  "scope_tag": "bugfix|feature|refactor|perf|benchmark|test|docs|ci|chore",\n'
+                    f'  "intent": "1-2句凝练中文，直击本质说清楚作者为什么要提这个PR、解决什么问题（避免照搬模板废话）",\n'
+                    f'  "changes": [\n'
+                    f'    {{"area": "所属模块/子系统简名（如 pkg/rm/tcc 或 Saga 压测）", "summary": "一句语义化中文说明为了达成意图在这里做了什么改动", "files": ["精确变更文件路径"]}}\n'
+                    f"  ],\n"
+                    f'  "impact_note": "可选的一句影响面提示（例如：仅改动基准测试与文档，不影响生产核心链路；或：触及 AT 回滚主链路，需关注并发与错误类型兼容）"\n'
+                    f"}}\n"
+                    f"要求：`changes` 限制在 2-5 条，按语义而非逐行罗列，让维护者无需先看代码也能立刻掌握全局。"
+                )
             digest_callbacks = build_tracing_callbacks(
                 settings,
                 trace_name=f"pr-digest:{repo_full_name}#{pr_number}",
                 session_id=f"{repo_full_name}#pr-{pr_number}",
                 tags=[repo_full_name, "pr-digest"],
-                metadata={"pr_number": pr_number, "head_sha": head_sha},
+                metadata={"pr_number": pr_number, "head_sha": head_sha, "language": lang},
             )
             try:
                 ai_msg = await llm.ainvoke(prompt, config={"callbacks": digest_callbacks} if digest_callbacks else None)
             finally:
                 flush_tracing_callbacks(digest_callbacks)
             raw_text = str(ai_msg.content or "").strip()
-            # Extract JSON object even if model wrapped it in ```json ... ```
             fence_match = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", raw_text, re.IGNORECASE)
             json_str = fence_match.group(1) if fence_match else raw_text
             brace_start = json_str.find("{")
@@ -345,6 +406,7 @@ async def generate_pr_semantic_digest(
                     head_sha=head_sha,
                     model=model_name,
                     allowed_files=changed_paths,
+                    language=lang,
                 )
                 if normalized is not None:
                     return normalized
@@ -362,6 +424,7 @@ async def generate_pr_semantic_digest(
         raw_diff=raw_diff,
         head_sha=head_sha,
         affected_symbols=affected_symbols,
+        digest_language=lang,
     )
 
 
@@ -373,8 +436,10 @@ async def generate_pr_digest_and_persist(
     pr_id: str,
     run_id: str | None = None,
     force: bool = False,
+    digest_language: str = "zh-CN",
 ) -> dict[str, Any] | None:
     """Generate and persist `pr_digest_json` on PullRequestRecord (and latest ReviewRun if present)."""
+    lang = normalize_ui_language(digest_language)
     async with db.session() as session:
         pr = await session.get(PullRequestRecord, pr_id)
         if pr is None:
@@ -382,7 +447,9 @@ async def generate_pr_digest_and_persist(
         repo = await session.get(Repository, pr.repository_id)
         if repo is None:
             return None
-        if not force and is_pr_digest_fresh(pr.pr_digest_json, head_sha=pr.head_sha):
+        if not force and is_pr_digest_fresh(
+            pr.pr_digest_json, head_sha=pr.head_sha, language=lang
+        ):
             return pr.pr_digest_json
 
         t_setting = (
@@ -420,6 +487,7 @@ async def generate_pr_digest_and_persist(
         tenant_sub2api_url=sub2api_url,
         tenant_sub2api_key=custom_key,
         model_overrides=model_overrides,
+        digest_language=lang,
     )
 
     async with db.session() as up_sess:

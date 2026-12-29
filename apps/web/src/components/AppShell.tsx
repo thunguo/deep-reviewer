@@ -3,6 +3,7 @@
 import {
   ChevronDown,
   GitPullRequest,
+  Globe,
   KeyRound,
   LogOut,
   Moon,
@@ -23,6 +24,7 @@ import type {
   UserRole,
 } from "@/lib/types";
 import { getRoleMeta, getStageMeta } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { QuietBadge, StatusDot } from "@/components/ui/badge";
 import {
   DropdownMenu,
@@ -85,6 +87,7 @@ export function AppSidebar({
   onSwitchPersona,
   onSignOut,
 }: AppSidebarProps) {
+  const { locale, toggleLocale, t } = useI18n();
   const role: UserRole = user?.role || "contributor";
   const roleMeta = getRoleMeta(role);
   const repoFullName =
@@ -106,14 +109,14 @@ export function AppSidebar({
   }[] = [
     {
       id: "prs",
-      label: role === "contributor" ? "我的 PR" : "Pull Requests",
+      label: role === "contributor" ? t("nav.myPrs") : t("nav.pullRequests"),
       icon: GitPullRequest,
       badge: openPrCount || undefined,
       roles: ["admin", "maintainer", "contributor"],
     },
     {
       id: "patrol",
-      label: "每日巡检",
+      label: t("nav.patrol"),
       icon: ShieldCheck,
       roles: ["admin", "maintainer"],
     },
@@ -124,8 +127,8 @@ export function AppSidebar({
     label: string;
     icon: typeof Users;
   }[] = [
-    { id: "users", label: "成员权限", icon: Users },
-    { id: "settings", label: "系统设置", icon: Settings },
+    { id: "users", label: t("nav.users"), icon: Users },
+    { id: "settings", label: t("nav.settings"), icon: Settings },
   ];
 
   const visiblePrimaryNav = primaryNav.filter((item) => item.roles.includes(role));
@@ -443,7 +446,7 @@ export function AppSidebar({
             <DropdownMenuItem onSelect={onOpenPatDialog}>
               <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
               <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                <span>GitHub 写权限 PAT</span>
+                <span>{t("nav.patMenu")}</span>
                 <span
                   className={`text-xs ${
                     user?.has_personal_pat
@@ -451,7 +454,17 @@ export function AppSidebar({
                       : "text-[var(--tone-amber-fg)]"
                   }`}
                 >
-                  {user?.has_personal_pat ? "已绑定" : "未绑定"}
+                  {user?.has_personal_pat ? t("nav.patBound") : t("nav.patUnbound")}
+                </span>
+              </div>
+            </DropdownMenuItem>
+
+            <DropdownMenuItem onSelect={toggleLocale}>
+              <Globe className="h-3.5 w-3.5 text-muted-foreground" />
+              <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                <span>{t("common.language")}</span>
+                <span className="font-mono-code text-xs text-muted-foreground">
+                  {locale === "zh-CN" ? "中 → EN" : "EN → 中"}
                 </span>
               </div>
             </DropdownMenuItem>
@@ -460,12 +473,12 @@ export function AppSidebar({
               {darkTheme ? (
                 <>
                   <Sun className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>浅色外观</span>
+                  <span>{t("common.lightTheme")}</span>
                 </>
               ) : (
                 <>
                   <Moon className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>深色外观</span>
+                  <span>{t("common.darkTheme")}</span>
                 </>
               )}
             </DropdownMenuItem>
@@ -474,7 +487,7 @@ export function AppSidebar({
 
             <DropdownMenuItem destructive onSelect={onSignOut}>
               <LogOut className="h-3.5 w-3.5" />
-              <span>退出登录</span>
+              <span>{t("common.signOut")}</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

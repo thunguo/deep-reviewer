@@ -38,6 +38,11 @@ from reviewer_core.agent.deep_reviewer import (
     compute_verdict_and_scorecard,
     run_deterministic_pack_audit,
 )
+from reviewer_core.agent.language import (
+    build_publish_language_instruction,
+    normalize_ui_language,
+    resolve_review_language,
+)
 from reviewer_core.agent.model_router import (
     AgentRole,
     ModelRouterConfig,
@@ -110,6 +115,9 @@ __all__ = [
     "SoftBudgetGuardMiddleware",
     "SubAgentGuardAndQuotaMiddleware",
     "apply_pr_terminal_state",
+    "build_publish_language_instruction",
+    "normalize_ui_language",
+    "resolve_review_language",
     "build_composite_backend",
     "build_deep_reviewer_agent",
     "build_deterministic_pr_digest",

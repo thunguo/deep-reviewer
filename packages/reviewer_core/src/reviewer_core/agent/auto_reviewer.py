@@ -21,6 +21,7 @@ from reviewer_core.github_gateway import (
     fetch_pull_request_full_context,
     fetch_single_pull_state_summary,
 )
+from reviewer_core.notifications import NotificationDispatcher, NotificationEvent
 from reviewer_core.persistence import (
     DatabaseManager,
     GitHubCredential,
@@ -422,6 +423,29 @@ async def run_proactive_auto_review_batch(
                 budget.monthly_spent_usd,
                 budget.monthly_budget_usd,
             )
+            try:
+                today_key = datetime.now(UTC).strftime("%Y-%m-%d")
+                dispatcher = NotificationDispatcher(cipher=cipher)
+                await dispatcher.dispatch_event(
+                    session,
+                    event=NotificationEvent(
+                        event_type="budget_alert",
+                        title="DeepReviewer Budget Limit Reached (100%)",
+                        summary=(
+                            f"Background auto-review has been paused to protect your API budget. "
+                            f"Daily: ${budget.daily_spent_usd:.2f}, Monthly: ${budget.monthly_spent_usd:.2f}."
+                        ),
+                        url=settings.web_base_url,
+                        severity="critical",
+                        fields={
+                            "Daily Spend": f"${budget.daily_spent_usd:.2f}",
+                            "Monthly Spend": f"${budget.monthly_spent_usd:.2f}",
+                        },
+                    ),
+                    idempotency_key=f"budget_100:{today_key}",
+                )
+            except Exception as notify_exc:
+                logger.debug("Budget 100% alert skipped: %s", notify_exc)
             return {
                 "enabled": True,
                 "budget_paused": True,
@@ -666,6 +690,35 @@ async def run_proactive_auto_review_batch(
                     if pr_row.head_sha:
                         run_row.head_sha = pr_row.head_sha
                     await exec_sess.flush()
+
+                    # Dispatch high-signal review_draft_ready notification (idempotent per run_id)
+                    try:
+                        dispatcher = NotificationDispatcher(cipher=cipher)
+                        await dispatcher.dispatch_event(
+                            exec_sess,
+                            event=NotificationEvent(
+                                event_type="review_draft_ready",
+                                title=f"Review Draft Ready: {repo_row.full_name}#{pr_row.pr_number}",
+                                summary=f"{pr_row.title} — Verdict: {run_row.merge_verdict}",
+                                url=f"{settings.web_base_url.rstrip('/')}/?pr={pr_row.id}",
+                                repo_full_name=repo_row.full_name,
+                                severity=(
+                                    "warning"
+                                    if run_row.merge_verdict
+                                    in {"NEEDS_AUTHOR_CHANGES", "ARCHITECTURE_HIGH_RISK", "CONFLICT_OR_CI_BLOCKED"}
+                                    else "info"
+                                ),
+                                fields={
+                                    "Verdict": str(run_row.merge_verdict),
+                                    "Cost": f"${float(run_row.estimated_cost_usd or 0.0):.3f}",
+                                    "Author": f"@{pr_row.author_login}",
+                                },
+                            ),
+                            idempotency_key=f"review_draft:{run_row.id}",
+                            repository_id=repo_row.id,
+                        )
+                    except Exception as notify_exc:
+                        logger.debug("Review draft notification skipped: %s", notify_exc)
                     reviewed_prs.append(
                         {
                             "repository": repo_row.full_name,

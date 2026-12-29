@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, GitBranch, Lock, Moon, Sun } from "lucide-react";
+import { ArrowRight, GitBranch, Globe, Lock, Moon, Sun } from "lucide-react";
 import { API_BASE } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import type { AuthConfigData, SetupStatusData } from "@/lib/types";
 import { getRoleMeta } from "@/lib/format";
 import { QuietBadge } from "@/components/ui/badge";
@@ -28,6 +29,7 @@ export function LoginScreen({
   onSoloLogin,
   isBusy,
 }: LoginScreenProps) {
+  const { locale, toggleLocale, t } = useI18n();
   const [soloPassword, setSoloPassword] = useState("");
   const [soloError, setSoloError] = useState<string | null>(null);
 
@@ -50,14 +52,25 @@ export function LoginScreen({
 
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center bg-shell px-4 text-foreground">
-      {/* Theme Toggle */}
-      <div className="fixed right-5 top-5">
+      {/* Theme & Language Toggles */}
+      <div className="fixed right-5 top-5 flex items-center gap-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={toggleLocale}
+          className="gap-1.5 font-mono-code text-xs"
+          aria-label={t("common.language")}
+        >
+          <Globe className="h-3.5 w-3.5" />
+          <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
+        </Button>
         <Button
           type="button"
           variant="ghost"
           size="icon"
           onClick={onToggleTheme}
-          aria-label={darkTheme ? "切换浅色模式" : "切换深色模式"}
+          aria-label={darkTheme ? t("common.lightTheme") : t("common.darkTheme")}
         >
           {darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </Button>
@@ -85,10 +98,10 @@ export function LoginScreen({
             </div>
 
             <h1 className="mt-4 text-lg font-semibold tracking-[-0.02em] text-foreground">
-              DeepReviewer
+              {t("brand.name")}
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              零 Webhook · 自带身份的开源 AI PR 审查工作台
+              {t("brand.tagline")}
             </p>
           </div>
 
@@ -98,13 +111,13 @@ export function LoginScreen({
               <div>
                 <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   <Lock className="h-3.5 w-3.5" />
-                  <span>单人实例管理员密码</span>
+                  <span>{t("auth.soloPasswordLabel")}</span>
                 </label>
                 <Input
                   type="password"
                   value={soloPassword}
                   onChange={(e) => setSoloPassword(e.target.value)}
-                  placeholder="输入初始化时设置的密码"
+                  placeholder={t("auth.soloPasswordPlaceholder")}
                   className="h-10"
                 />
               </div>
@@ -112,7 +125,7 @@ export function LoginScreen({
                 <div className="text-xs text-[var(--tone-rose-fg)]">{soloError}</div>
               )}
               <Button type="submit" disabled={isBusy || !soloPassword} className="h-10 w-full">
-                <span>{isBusy ? "登录中..." : "登录工作台"}</span>
+                <span>{isBusy ? t("auth.loggingIn") : t("auth.soloLoginBtn")}</span>
               </Button>
             </form>
           )}
