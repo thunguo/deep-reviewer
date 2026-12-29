@@ -1,0 +1,50 @@
+# DeepReviewer CLI — GitHub Actions Headless PR Review & Code Scanning (SARIF 2.1.0)
+#
+# Copy this file to `.github/workflows/deepreviewer-cli.yml` in any repository to run
+# zero-Postgres, zero-Docker DeepReviewer checks ($0 deterministic secret/norm/AST audit
+# + optional LLM review when an API key secret is provided) and upload findings to the
+# GitHub Security -> Code Scanning tab.
+
+name: DeepReviewer CLI Audit
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  deepreviewer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR with full base history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run DeepReviewer CLI (SARIF 2.1.0)
+        env:
+          # Optional: configure any supported LLM provider key for AI review;
+          # omit to run in $0 deterministic mode (detect-secrets + pack norms + 5-lang AST).
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          uvx --from "git+https://github.com/thunguo/deep-reviewer.git#subdirectory=packages/reviewer_core" \
+            deepreviewer review \
+            --base "origin/${{ github.base_ref }}" \
+            --format sarif \
+            --output deepreviewer.sarif \
+            --fail-on p0
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: deepreviewer.sarif
+          category: deepreviewer

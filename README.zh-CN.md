@@ -36,7 +36,20 @@
 - **五语言官方 `tree-sitter` AST + 伴生测试文件 `$0` 自动关联 + 大 PR 防截断**：对 Go / Python / TypeScript-JS / Rust / Java 提取零 Token 外层完整函数/类体、`rg` 跨文件调用者图谱与 **伴生单测覆盖映射**，同步运行五语言编译/静态预检；大 PR 按风险权重优先保留完整 Diff 并生成溢出索引，杜绝尾部漏审。
 - **中英 100% 真双语（含后端合入门禁）+ 导读与发评语言解耦**：由 CI 门禁 `python3 scripts/check_i18n.py --strict-ui` 与 `X-UI-Language` 请求头强保证前后端零裸中文残留；内部 5 秒变更导读跟随个人界面语言，而提交至 GitHub 的正式 Review 评论严格遵循仓库 `review_language`（`auto` / `en` / `zh`）。
 - **5 套高信号出站通知渠道**：原生支持 Slack、Discord、飞书（含签名校验）、Telegram 与通用 JSON HMAC Webhook，仅推送自动预审草稿就绪、每日巡检摘要与预算预警 3 类高信号事件，支持幂等防重与一键测试。
-- **自托管运维加固**：内置 DB 级超 20 分钟孤儿审查任务自动回收与 PostgreSQL Advisory Lock 并发防重；提供 `python -m deepreviewer_api.cli reset-password` / `regenerate-setup-token` 命令行工具一键重置 Solo 管理员密码。
+- **本地 CLI 与无头 CI 审查引擎（`deepreviewer review` + SARIF 2.1.0）**：零 Postgres、零 Docker、零 OAuth，直接在终端或 GitHub Actions/GitLab CI 对 `--staged` 或 `--base origin/main` 复用同一套 `.deepreviewer/`、`AGENTS.md`、`$0` `detect-secrets` 密钥扫描与五语言 AST/伴生测试映射，支持 `terminal` / `markdown` / `json` / `sarif` 输出及 `--fail-on p0|p1|p2|none` 退出码门禁（详见 [`docs/github-actions-cli-sarif.yml`](docs/github-actions-cli-sarif.yml)）。
+- **自托管运维加固**：内置 DBOS Worker 定时孤儿任务回收、PostgreSQL Advisory Lock 并发防重、Solo 登录/Setup 防暴力破解（5 次/15 分钟 → HTTP 429）、GitHub Review 发布 `HTTP 422` 自动正文兜底与真实数据库探活 `/api/health/ready`；提供 `python -m deepreviewer_api.cli reset-password` 一键重置 Solo 管理员密码。
+
+---
+
+## 本地 CLI 快速预审（零数据库 / 零 Docker）
+
+```bash
+# 提 PR 前检查暂存区（未配 LLM Key 自动降级跑 $0 密钥+规范+AST 扫描，命中 P0 返回退出码 1）
+uv run deepreviewer review --staged --no-llm
+
+# 在 CI 中对比主干分支并输出标准 SARIF 2.1.0 上传 GitHub Code Scanning
+OPENAI_API_KEY=sk-... uv run deepreviewer review --base origin/main --format sarif --output deepreviewer.sarif
+```
 
 ---
 

@@ -116,7 +116,22 @@ python3 scripts/check_i18n.py --strict-ui
 cd apps/web && npm ci && npm run typecheck && npm run lint && npm run build
 ```
 
-### Self-Hosted Operations CLI (Solo Password Reset & Enterprise CA)
+### Self-Hosted Operations CLI & Local Headless Review CLI (`deepreviewer`)
+
+Run DeepReviewer directly in your terminal or CI with **zero Postgres and zero Docker** — reusing the exact same `.deepreviewer/`, `AGENTS.md`, `$0` `detect-secrets` scanner, 5-language `tree-sitter` AST + companion test coverage map, and 7 LLM provider presets:
+
+```bash
+# 1. Pre-commit / local working-tree $0 deterministic audit (exits 1 on P0 blockers)
+uv run deepreviewer review --staged --no-llm
+
+# 2. Compare branch against main with optional live LLM + SARIF 2.1.0 for GitHub Code Scanning
+OPENAI_API_KEY=sk-... uv run deepreviewer review --base origin/main --format sarif --output deepreviewer.sarif
+
+# 3. Run 5-language local compile/vet/lint pre-flight alongside review
+uv run deepreviewer review --base origin/main --preflight --format markdown
+```
+
+See [`docs/github-actions-cli-sarif.yml`](docs/github-actions-cli-sarif.yml) for a ready-to-use GitHub Actions Code Scanning workflow.
 
 ```bash
 # Reset forgotten Solo Quickstart admin password cleanly in PostgreSQL

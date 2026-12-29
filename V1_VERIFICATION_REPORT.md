@@ -150,3 +150,23 @@ Following the third `/grill-me` security, accuracy, and maintainer-workflow deep
     - Multi-facet PR triage filters + Maintainer `Batch AI Review (1)` selection bar verified in Dark EN and Dark ZH.
     - `SEATA-TX-010` overlapping seeded GitHub thread automatically shows amber `Existing Thread` badge and defaults to unchecked (`2 finding(s) will publish`).
     - Analytics `Export Markdown` / `Export CSV` buttons and Settings `Network: Bridge (No Metadata)` / `Air-Gapped (none)` selector verified cleanly with **0 console errors**, **0 page errors**, **0 HTTP 5xx**, and **0 CJK leaks**.
+
+---
+
+## 8. DeepReviewer v1.4 Verification Addendum (`954cd2b..dev`)
+
+Following the fourth `/grill-me` production-operations & ecosystem audit, three milestones were completed and verified on `dev` (`main` remains 100% untouched at `391e19a`):
+
+### 8.1 v1.4 Milestone Commits
+- **M1 (`4cf73ac`, `ThunGuo <tew@apache.org>`)**: Eliminated 4 production/GHES gaps — forwarded `repo.forge_api_base_url` + `FORGE_CA_BUNDLE` in `routes/reviews.py`, `daily_pr_patrol_cron`, and `staggered_pr_context_and_ci_diagnosis_cron`; localized GitHub publish overflow/supplemental headers strictly to repo `review_language`; added automatic `HTTP 422` inline-comment folding retry (`fallback_folded_inline: true`); registered DBOS `stale-review-run-reaper` (`*/10 * * * *`); added bounded sliding-window auth brute-force lockout (`5 failures / 15m -> HTTP 429 + Retry-After`) on `/api/auth/solo/login` and `/api/setup/solo/init`; upgraded `/api/health` + `/api/health/ready` to execute real PostgreSQL `SELECT 1` probes and wired `docker-compose.quickstart.yml`.
+- **M2 (`d4be7fb`, `ThunGuo <tew@apache.org>`)**: Added zero-DB, zero-Docker `deepreviewer review` console entrypoint (`reviewer_core.cli.{main,local_review,sarif}`) supporting `--staged`, `--base <ref>`, auto worktree diff, trusted `base_sha` config loading (`--trust-local-config` override), `$0` deterministic fallback when no LLM key is set, optional `--preflight` & 7-provider live LLM review, `terminal|markdown|json|sarif` (SARIF 2.1.0) outputs, and `--fail-on p0|p1|p2|none` exit codes.
+- **M3 (CI Template, Docs & Full Verification)**: Added `docs/github-actions-cli-sarif.yml`, updated `README.md` / `README.zh-CN.md` / `V1_VERIFICATION_REPORT.md`, and verified live `uv run deepreviewer review --base main --no-llm` across all 120 changed files (`0 findings`, valid SARIF 2.1.0).
+
+### 8.2 v1.4 Hard Quality Gate Results
+- `python3 scripts/check_i18n.py --strict-ui`: **PASSED** — **796 symmetric keys**, **0 raw CJK literals**.
+- `uv run ruff check packages apps tests scripts`: **PASSED (0 issues)**.
+- `uv run mypy packages apps`: **PASSED (82 source files, 0 issues)**.
+- `uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py`: **PASSED (85/85)** — including 3 new v1.4 tests (`test_v1_4_production_hardening.py`: 1, `test_v1_4_local_cli.py`: 2).
+- `cd apps/web && npm run typecheck && npm run lint && npm run build`: **PASSED (0 TS errors, 0 ESLint warnings)**.
+- `docker compose -f docker-compose.quickstart.yml config --quiet`: **PASSED**.
+- Live CLI verification: `uv run deepreviewer --version` (`deepreviewer 1.4.0`) and `uv run deepreviewer review --base main --no-llm --format sarif` validated as clean SARIF 2.1.0 JSON (`0 findings`).
