@@ -496,8 +496,149 @@ def build_pr_context_bundle(
             joined = "\n".join(caller_lines)[:caller_budget]
             parts.append("\n## Cross-File Callers ($0 ripgrep pre-extracted)\n" + joined)
 
+    # 3. Companion test file discovery ($0 coverage map across Go, Python, TS/JS, Rust, Java)
+    test_budget = max_chars - used_chars - 120
+    if test_budget > 260:
+        test_map_lines = discover_companion_tests(
+            worktree_path=worktree_path,
+            changed_paths=changed_paths,
+            max_files=8,
+        )
+        if test_map_lines:
+            joined_tests = "\n".join(test_map_lines)[:test_budget]
+            parts.append("\n## Companion Test Coverage Map ($0 pre-extracted)\n" + joined_tests)
+
     parts.append("</pr_context_bundle>")
     return "\n".join(parts)
+
+
+_GO_TEST_FN_RE = re.compile(r"^func\s+(Test[A-Za-z0-9_]+)\s*\(", re.MULTILINE)
+_PY_TEST_FN_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(", re.MULTILINE)
+_TS_TEST_FN_RE = re.compile(r"""\b(?:it|test|describe)\s*\(\s*["'`]([^"'`\n]{2,64})["'`]""")
+_RS_TEST_FN_RE = re.compile(r"#\[(?:tokio::)?test\]\s*(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(")
+_JAVA_TEST_FN_RE = re.compile(r"@Test(?:\([^)]*\))?\s+(?:public\s+|protected\s+)?void\s+([A-Za-z0-9_]+)\s*\(")
+
+
+def _extract_test_case_names(test_file: Path, lang: str, *, limit: int = 6) -> list[str]:
+    try:
+        src = test_file.read_text(encoding="utf-8", errors="ignore")[:32_000]
+    except OSError:
+        return []
+    if lang == "go":
+        matches = _GO_TEST_FN_RE.findall(src)
+    elif lang == "python":
+        matches = _PY_TEST_FN_RE.findall(src)
+    elif lang == "typescript":
+        matches = _TS_TEST_FN_RE.findall(src)
+    elif lang == "rust":
+        matches = _RS_TEST_FN_RE.findall(src)
+    elif lang == "java":
+        matches = _JAVA_TEST_FN_RE.findall(src)
+    else:
+        matches = []
+    return list(dict.fromkeys(matches))[:limit]
+
+
+def _find_companion_test_paths(worktree_path: Path, rel_path: str, lang: str) -> list[Path]:
+    p = Path(rel_path)
+    stem = p.stem
+    parent = p.parent
+    candidates: list[Path] = []
+
+    if lang == "go":
+        candidates.append(worktree_path / parent / f"{stem}_test.go")
+    elif lang == "python":
+        candidates.extend(
+            [
+                worktree_path / parent / f"test_{stem}.py",
+                worktree_path / parent / f"{stem}_test.py",
+                worktree_path / "tests" / f"test_{stem}.py",
+            ]
+        )
+        tests_root = worktree_path / "tests"
+        if tests_root.is_dir():
+            candidates.extend(sorted(tests_root.rglob(f"test_{stem}.py"))[:2])
+    elif lang == "typescript":
+        for ext in (p.suffix, ".ts", ".tsx", ".js"):
+            candidates.extend(
+                [
+                    worktree_path / parent / f"{stem}.test{ext}",
+                    worktree_path / parent / f"{stem}.spec{ext}",
+                    worktree_path / parent / "__tests__" / f"{stem}.test{ext}",
+                    worktree_path / parent / "__tests__" / f"{stem}.spec{ext}",
+                ]
+            )
+    elif lang == "rust":
+        src_self = worktree_path / rel_path
+        if src_self.is_file():
+            try:
+                if "#[cfg(test)]" in src_self.read_text(encoding="utf-8", errors="ignore"):
+                    candidates.append(src_self)
+            except OSError:
+                pass
+        tests_dir = worktree_path / "tests"
+        if tests_dir.is_dir():
+            candidates.extend(sorted(tests_dir.glob(f"*{stem}*.rs"))[:2])
+    elif lang == "java":
+        norm_s = rel_path.replace("\\", "/")
+        if "/src/main/" in norm_s or norm_s.startswith("src/main/"):
+            test_rel_base = norm_s.replace("src/main/", "src/test/", 1)
+            tp = Path(test_rel_base)
+            candidates.extend(
+                [
+                    worktree_path / tp.parent / f"{stem}Test.java",
+                    worktree_path / tp.parent / f"{stem}Tests.java",
+                ]
+            )
+
+    seen: set[Path] = set()
+    found: list[Path] = []
+    for c in candidates:
+        if c.is_file() and c not in seen:
+            seen.add(c)
+            found.append(c)
+    return found
+
+
+def discover_companion_tests(
+    *,
+    worktree_path: Path | None,
+    changed_paths: list[str],
+    max_files: int = 8,
+) -> list[str]:
+    """Locate companion test files for modified production files across Go, Python, TS/JS, Rust, and Java."""
+    if worktree_path is None or not worktree_path.exists():
+        return []
+
+    changed_set = {p.strip().lstrip("./") for p in changed_paths}
+    prod_files = [
+        p
+        for p in changed_paths
+        if not _is_non_production_path(p)
+        and not is_generated_or_noisy_path(p)
+        and detect_ast_language(p) is not None
+    ]
+    lines: list[str] = []
+    for rel_path in prod_files[:max_files]:
+        lang = detect_ast_language(rel_path)
+        if lang is None:
+            continue
+        companions = _find_companion_test_paths(worktree_path, rel_path, lang)
+        if not companions:
+            lines.append(f"- `{rel_path}` -> **NO companion test file found** (verify if new unit tests are needed)")
+            continue
+        entries: list[str] = []
+        for comp in companions[:2]:
+            comp_rel = comp.relative_to(worktree_path).as_posix()
+            is_inline_rust = comp_rel == rel_path and lang == "rust"
+            updated_flag = "inline `#[cfg(test)]`" if is_inline_rust else (
+                "updated in PR" if comp_rel in changed_set else "exists, NOT updated in PR"
+            )
+            cases = _extract_test_case_names(comp, lang)
+            case_note = f"; tests: {', '.join(cases)}" if cases else ""
+            entries.append(f"`{comp_rel}` ({updated_flag}{case_note})")
+        lines.append(f"- `{rel_path}` -> " + "; ".join(entries))
+    return lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -839,7 +980,7 @@ def build_pr_review_plan(
 
 
 HARD_STATIC_CATEGORIES = frozenset({"asf_compliance", "go120_compatibility", "test_quality"})
-HARD_STATIC_RULE_PREFIXES = ("SEATA-NORM-", "SEATA-GO120-", "SEATA-TEST-")
+HARD_STATIC_RULE_PREFIXES = ("SEATA-NORM-", "SEATA-GO120-", "SEATA-TEST-", "SEC-SECRET-")
 
 
 def is_hard_deterministic_finding(item: Any) -> bool:

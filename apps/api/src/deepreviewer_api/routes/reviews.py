@@ -9,6 +9,7 @@ from typing import Annotated, Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from reviewer_core.agent import check_contributor_daily_quota
+from reviewer_core.agent.finding_dedup import finding_overlaps_github_thread
 from reviewer_core.forge import derive_forge_web_base
 from reviewer_core.github_gateway import parse_unified_diff
 from reviewer_core.persistence import (
@@ -76,7 +77,19 @@ def _serialize_workspace(ws: Workspace | None) -> dict[str, Any] | None:
     }
 
 
-def _serialize_finding(f: ReviewFinding) -> dict[str, Any]:
+def _serialize_finding(
+    f: ReviewFinding,
+    *,
+    review_threads: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    has_existing_thread = finding_overlaps_github_thread(
+        file_path=f.file_path,
+        line_start=f.line_start,
+        line_end=f.line_end,
+        title=f.title,
+        body_markdown=f.body_markdown,
+        review_threads=review_threads,
+    )
     return {
         "id": f.id,
         "rule_id": f.rule_id,
@@ -99,6 +112,7 @@ def _serialize_finding(f: ReviewFinding) -> dict[str, Any]:
         "published_by_login": f.published_by_login,
         "github_comment_id": f.github_comment_id,
         "published_at": f.published_at.isoformat() if f.published_at else None,
+        "has_existing_github_thread": has_existing_thread,
     }
 
 

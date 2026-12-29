@@ -1842,7 +1842,13 @@ async def get_pull_request_detail(
                 selected_run.completed_at.isoformat() if selected_run.completed_at else None
             ),
             "created_at": selected_run.created_at.isoformat(),
-            "findings": [_serialize_finding(f) for f in sel_findings],
+            "findings": [
+                _serialize_finding(
+                    f,
+                    review_threads=(pr.timeline_json or {}).get("review_threads"),
+                )
+                for f in sel_findings
+            ],
             "conflicts": [
                 _serialize_conflict_item(
                     c, repo_full_name=repo.full_name, base_branch=selected_run.base_branch

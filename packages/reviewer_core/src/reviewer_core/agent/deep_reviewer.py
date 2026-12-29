@@ -54,6 +54,10 @@ from reviewer_core.agent.cost_middleware import (
     SoftBudgetGuardMiddleware,
     SubAgentGuardAndQuotaMiddleware,
 )
+from reviewer_core.agent.finding_dedup import (
+    dedup_static_and_llm_findings,
+    suppress_waived_prior_findings,
+)
 from reviewer_core.agent.language import (
     build_publish_language_instruction,
     resolve_review_language,
@@ -95,6 +99,7 @@ from reviewer_core.observability import (
 )
 from reviewer_core.persistence import (
     ConflictResolution,
+    FindingResolutionStatus,
     FindingStatus,
     LangGraphPersistence,
     MergeVerdict,
@@ -1842,20 +1847,63 @@ class ReviewPipelineOrchestrator:
             # Heuristic regex suspects (e.g. SEATA-TX-*) were fed into `<precomputed_facts>` for AI verification:
             # if disproved by AI (omitted from `review-findings-json`), they are NOT forced into the final findings list!
             if should_call_llm and llm_summary.strip():
-                merged_findings: list[FindingItem] = [
+                base_findings: list[FindingItem] = [
                     f for f in static_findings if is_hard_deterministic_finding(f)
                 ]
             else:
-                merged_findings = list(static_findings)
-            seen_finding_keys = {
-                (f.file_path or "", f.line_start or 0, f.title.lower()[:60])
-                for f in merged_findings
-            }
-            for lf in llm_findings:
-                k = (lf.file_path or "", lf.line_start or 0, lf.title.lower()[:60])
-                if k not in seen_finding_keys:
-                    seen_finding_keys.add(k)
-                    merged_findings.append(lf)
+                base_findings = list(static_findings)
+
+            # Layer 1: Deterministic static vs LLM deduplication
+            merged_findings, dup_suppressed = dedup_static_and_llm_findings(
+                base_findings, llm_findings
+            )
+
+            # Layer 2: Suppress findings previously marked FALSE_POSITIVE or WONT_FIX on this PR
+            prior_waived_rows = (
+                await session.execute(
+                    select(ReviewFinding)
+                    .join(ReviewRun, ReviewFinding.review_run_id == ReviewRun.id)
+                    .where(
+                        ReviewRun.repository_id == repository.id,
+                        ReviewRun.pr_number == review_run.pr_number,
+                        ReviewRun.id != review_run.id,
+                        ReviewFinding.resolution_status.in_(
+                            [
+                                FindingResolutionStatus.FALSE_POSITIVE.value,
+                                FindingResolutionStatus.WONT_FIX.value,
+                            ]
+                        ),
+                    )
+                )
+            ).scalars().all()
+            prior_waived_dicts = [
+                {
+                    "file_path": pf.file_path,
+                    "line_start": pf.line_start,
+                    "line_end": pf.line_end,
+                    "rule_id": pf.rule_id,
+                    "title": pf.title,
+                    "body_markdown": pf.body_markdown,
+                    "resolution_status": pf.resolution_status,
+                }
+                for pf in prior_waived_rows
+            ]
+            merged_findings, waived_suppressed = suppress_waived_prior_findings(
+                merged_findings, prior_waived_dicts
+            )
+            all_suppressed = dup_suppressed + waived_suppressed
+            if all_suppressed:
+                await self.event_bus.emit(
+                    session,
+                    review_run_id=review_run.id,
+                    tenant_id=review_run.tenant_id,
+                    event_type="stage",
+                    agent_name="chief_reviewer",
+                    title=(
+                        f"Deterministic noise suppression skipped {len(all_suppressed)} duplicate/waived finding(s)"
+                    ),
+                    payload={"suppressed": all_suppressed[:20]},
+                )
 
             # Compute 6-dimension Merge Readiness Verdict using all merged findings
             verdict, scorecard = compute_verdict_and_scorecard(
