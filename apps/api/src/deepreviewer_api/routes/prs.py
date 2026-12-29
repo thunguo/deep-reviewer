@@ -76,9 +76,11 @@ from deepreviewer_api.routes.reviews import _serialize_finding, _serialize_works
 from deepreviewer_api.schemas.api import (
     ApprovePullRequestPayload,
     AskPullRequestQuestionPayload,
+    CreateManualFindingRequest,
     MergePullRequestPayload,
     ResolveFindingRequest,
     SyncPullRequestsPayload,
+    UpdateFindingRequest,
 )
 
 router = APIRouter(prefix="/api/prs", tags=["pull-requests"])
@@ -2112,6 +2114,152 @@ async def resolve_or_feedback_finding(
     return {
         "ok": True,
         "memory_updated": memory_updated,
+        "finding": _serialize_finding(finding),
+    }
+
+
+@router.patch("/{pr_id}/findings/{finding_id}")
+async def update_pr_finding(
+    pr_id: str,
+    finding_id: str,
+    req: UpdateFindingRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Allow Maintainer/Admin/Repo Owner to inline-edit an unpublished finding before publishing to GitHub."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not (is_maintainer_or_admin_user(user) or repo.tenant_id == user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only repository maintainers, admins, or owners can edit review findings.",
+        )
+
+    finding = await session.get(ReviewFinding, finding_id)
+    if finding is None:
+        raise HTTPException(status_code=404, detail="Finding not found")
+    run = await session.get(ReviewRun, finding.review_run_id)
+    if run is None or run.repository_id != repo.id or run.pr_number != pr.pr_number:
+        raise HTTPException(status_code=404, detail="Finding does not belong to this PR")
+    if finding.status == FindingStatus.PUBLISHED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Published findings cannot be edited; add a new manual comment instead.",
+        )
+
+    if req.title is not None:
+        finding.title = req.title.strip()
+    if req.body_markdown is not None:
+        finding.body_markdown = req.body_markdown.strip()
+    if req.suggested_code is not None:
+        finding.suggested_code = req.suggested_code.strip() or None
+    if req.severity is not None:
+        finding.severity = req.severity
+
+    await session.flush()
+    return {
+        "ok": True,
+        "finding": _serialize_finding(finding),
+    }
+
+
+@router.post("/{pr_id}/findings", status_code=status.HTTP_201_CREATED)
+async def create_manual_pr_finding(
+    pr_id: str,
+    req: CreateManualFindingRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Allow Maintainer/Admin/Repo Owner to add a manual human inline comment to be bundled into the GitHub Review."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not (is_maintainer_or_admin_user(user) or repo.tenant_id == user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only repository maintainers, admins, or owners can add manual inline review comments.",
+        )
+
+    target_run: ReviewRun | None = None
+    if req.run_id:
+        cand = await session.get(ReviewRun, req.run_id)
+        if cand is None or cand.repository_id != repo.id or cand.pr_number != pr.pr_number:
+            raise HTTPException(status_code=404, detail="Review run not found for this PR")
+        target_run = cand
+    else:
+        target_run = (
+            await session.execute(
+                select(ReviewRun)
+                .where(
+                    ReviewRun.repository_id == repo.id,
+                    ReviewRun.pr_number == pr.pr_number,
+                )
+                .order_by(ReviewRun.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    if target_run is None:
+        web_base = derive_forge_web_base(
+            repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
+        now = datetime.now(UTC)
+        target_run = ReviewRun(
+            tenant_id=repo.tenant_id,
+            repository_id=repo.id,
+            triggered_by_user_id=user.id,
+            triggered_by_login=user.github_login,
+            pr_number=pr.pr_number,
+            pr_title=pr.title,
+            pr_author=pr.author_login,
+            pr_body=pr.body or "",
+            pr_url=pr.html_url or f"{web_base}/{repo.full_name}/pull/{pr.pr_number}",
+            base_branch=pr.base_branch,
+            base_sha=pr.base_sha,
+            head_sha=pr.head_sha,
+            trigger_source="human_manual",
+            status=ReviewStatus.COMPLETED.value,
+            merge_verdict=MergeVerdict.NEEDS_AUTHOR_CHANGES.value,
+            raw_diff=pr.raw_diff_cache or "",
+            summary_markdown=f"Manual review comments drafted by @{user.github_login}.",
+            started_at=now,
+            completed_at=now,
+        )
+        session.add(target_run)
+        await session.flush()
+
+    end_line = max(req.line_start, req.line_end or req.line_start)
+    finding = ReviewFinding(
+        review_run_id=target_run.id,
+        tenant_id=repo.tenant_id,
+        rule_id="HUMAN-REVIEW",
+        severity=req.severity,
+        category="human_review",
+        title=req.title.strip(),
+        body_markdown=req.body_markdown.strip(),
+        file_path=req.file_path.strip(),
+        line_start=req.line_start,
+        line_end=end_line,
+        side=req.side,
+        suggested_code=(req.suggested_code.strip() or None) if req.suggested_code else None,
+        source_agent=f"human:@{user.github_login}",
+        status=FindingStatus.PENDING.value,
+        resolution_status=FindingResolutionStatus.OPEN.value,
+    )
+    session.add(finding)
+    await session.flush()
+
+    return {
+        "ok": True,
+        "run_id": target_run.id,
         "finding": _serialize_finding(finding),
     }
 

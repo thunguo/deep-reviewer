@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ArrowRight, CheckCircle2, Clock, RefreshCw, XCircle } from "lucide-react";
+import { useI18n, type I18nKey } from "@/lib/i18n";
 import type { PatrolReportItem, RepositoryItem } from "@/lib/types";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,11 +18,11 @@ interface PatrolDashboardProps {
 
 type RiskFilter = "ALL" | "RISK" | "CONFLICT" | "CI" | "RELEASE_NOTE";
 
-const FLAG_LABELS: Record<string, { label: string; tone: "scarlet" | "amber" }> = {
-  MERGE_CONFLICT: { label: "合并冲突", tone: "scarlet" },
-  CI_FAILING: { label: "CI 失败", tone: "scarlet" },
-  MISSING_RELEASE_NOTE: { label: "缺 release-note", tone: "amber" },
-  WIP_BLOCKED: { label: "WIP", tone: "amber" },
+const FLAG_META: Record<string, { key?: I18nKey; raw?: string; tone: "scarlet" | "amber" }> = {
+  MERGE_CONFLICT: { key: "patrol.filterConflict", tone: "scarlet" },
+  CI_FAILING: { key: "patrol.filterCi", tone: "scarlet" },
+  MISSING_RELEASE_NOTE: { key: "patrol.filterReleaseNote", tone: "amber" },
+  WIP_BLOCKED: { raw: "WIP", tone: "amber" },
 };
 
 export function PatrolDashboard({
@@ -31,6 +32,7 @@ export function PatrolDashboard({
   onRunPatrol,
   onOpenPrByNumber,
 }: PatrolDashboardProps) {
+  const { t } = useI18n();
   const [riskFilter, setRiskFilter] = useState<RiskFilter>("ALL");
   const latestReport = reports[0] || null;
   const primaryRepo = repositories[0] || null;
@@ -51,7 +53,7 @@ export function PatrolDashboard({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-            每日巡检
+            {t("patrol.title")}
           </h1>
           {latestReport && (
             <span className="font-mono-code text-xs text-muted-foreground">
@@ -73,7 +75,7 @@ export function PatrolDashboard({
                 busyAction === `patrol-${primaryRepo.id}` ? "animate-spin" : ""
               }`}
             />
-            <span>立即巡检</span>
+            <span>{t("patrol.runNow")}</span>
           </Button>
         )}
       </div>
@@ -84,17 +86,25 @@ export function PatrolDashboard({
           value={riskFilter}
           onChange={setRiskFilter}
           options={[
-            { id: "ALL", label: "全部 Open PR", count: latestReport.total_open_prs },
+            { id: "ALL", label: t("patrol.filterAll"), count: latestReport.total_open_prs },
             {
               id: "RISK",
-              label: "需处理",
+              label: t("patrol.filterRisk"),
               count: latestReport.items.filter((i) => i.risk_flags.length > 0).length,
             },
-            { id: "CONFLICT", label: "合并冲突", count: latestReport.conflicted_prs_count },
-            { id: "CI", label: "CI 失败", count: latestReport.ci_failing_prs_count },
+            {
+              id: "CONFLICT",
+              label: t("patrol.filterConflict"),
+              count: latestReport.conflicted_prs_count,
+            },
+            {
+              id: "CI",
+              label: t("patrol.filterCi"),
+              count: latestReport.ci_failing_prs_count,
+            },
             {
               id: "RELEASE_NOTE",
-              label: "缺 release-note",
+              label: t("patrol.filterReleaseNote"),
               count: latestReport.missing_release_note_count,
             },
           ]}
@@ -103,7 +113,7 @@ export function PatrolDashboard({
 
       {!latestReport ? (
         <div className="surface-card rounded-xl py-16 text-center text-sm text-muted-foreground">
-          暂无巡检记录，点击右上角「立即巡检」扫描当前所有 Open PR。
+          {t("patrol.empty")}
         </div>
       ) : (
         <section className="surface-card overflow-hidden rounded-xl">
@@ -112,11 +122,11 @@ export function PatrolDashboard({
               <thead>
                 <tr className="border-b border-border bg-rail/60 text-xs font-medium text-muted-foreground">
                   <th className="w-24 px-5 py-3">PR</th>
-                  <th className="px-4 py-3">标题</th>
-                  <th className="w-36 px-4 py-3">作者</th>
+                  <th className="px-4 py-3">{t("patrol.colTitle")}</th>
+                  <th className="w-36 px-4 py-3">{t("patrol.colAuthor")}</th>
                   <th className="w-24 px-4 py-3">CI</th>
-                  <th className="px-4 py-3">巡检状态</th>
-                  <th className="w-28 px-5 py-3 text-right">操作</th>
+                  <th className="px-4 py-3">{t("patrol.colStatus")}</th>
+                  <th className="w-28 px-5 py-3 text-right">{t("patrol.colAction")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -126,7 +136,7 @@ export function PatrolDashboard({
                       colSpan={6}
                       className="px-5 py-12 text-center text-sm text-muted-foreground"
                     >
-                      当前筛选下无匹配 PR
+                      {t("patrol.noMatches")}
                     </td>
                   </tr>
                 ) : (
@@ -160,17 +170,14 @@ export function PatrolDashboard({
                           <div className="flex flex-wrap gap-1.5">
                             {item.risk_flags.length === 0 ? (
                               <QuietBadge tone="emerald" dot>
-                                正常
+                                {t("patrol.healthy")}
                               </QuietBadge>
                             ) : (
                               item.risk_flags.map((flag) => {
-                                const fm = FLAG_LABELS[flag] || {
-                                  label: flag,
-                                  tone: "amber" as const,
-                                };
+                                const fm = FLAG_META[flag];
                                 return (
-                                  <QuietBadge key={flag} tone={fm.tone}>
-                                    {fm.label}
+                                  <QuietBadge key={flag} tone={fm?.tone || "amber"}>
+                                    {fm?.key ? t(fm.key) : fm?.raw || flag}
                                   </QuietBadge>
                                 );
                               })
@@ -187,7 +194,7 @@ export function PatrolDashboard({
                             size="xs"
                             onClick={() => onOpenPrByNumber(item.pr_number)}
                           >
-                            <span>查看</span>
+                            <span>{t("common.view")}</span>
                             <ArrowRight className="h-3.5 w-3.5" />
                           </Button>
                         </td>

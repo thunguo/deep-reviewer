@@ -15,14 +15,19 @@ import {
   FolderTree,
   KeyRound,
   Maximize2,
+  MessageSquarePlus,
   MessageSquareReply,
   Minimize2,
+  Pencil,
   RotateCcw,
   Rows3,
+  Save,
   Send,
+  X,
 } from "lucide-react";
 import type { FindingResolutionStatus, ReviewFindingItem } from "@/lib/types";
 import { getResolutionMeta, severityTone } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { FloatingSelectionDock } from "@/components/beautifului/primitives";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -316,6 +321,24 @@ interface DiffReviewPanelProps {
     status: FindingResolutionStatus,
     note?: string
   ) => void;
+  onEditFinding?: (
+    findingId: string,
+    payload: {
+      title: string;
+      body_markdown: string;
+      suggested_code: string;
+      severity: "P0" | "P1" | "P2";
+    }
+  ) => Promise<void> | void;
+  onCreateManualFinding?: (payload: {
+    file_path: string;
+    line_start: number;
+    line_end?: number;
+    severity: "P0" | "P1" | "P2";
+    title: string;
+    body_markdown: string;
+    suggested_code?: string;
+  }) => Promise<void> | void;
   isPublishing: boolean;
   darkTheme: boolean;
   focusFile?: string | null;
@@ -336,10 +359,13 @@ export function DiffReviewPanel({
   onPublishSelected,
   onOpenPatDialog,
   onResolveFinding,
+  onEditFinding,
+  onCreateManualFinding,
   isPublishing,
   darkTheme,
   focusFile,
 }: DiffReviewPanelProps) {
+  const { t } = useI18n();
   const [diffMode, setDiffMode] = useState<"split" | "unified">("split");
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("ALL");
   const [scopeMode, setScopeMode] = useState<DiffScopeMode>(() =>
@@ -351,6 +377,14 @@ export function DiffReviewPanel({
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
   const [treeOpen, setTreeOpen] = useState(true);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [composerFile, setComposerFile] = useState<string | null>(null);
+  const [manualLineStart, setManualLineStart] = useState("1");
+  const [manualLineEnd, setManualLineEnd] = useState("");
+  const [manualSeverity, setManualSeverity] = useState<"P0" | "P1" | "P2">("P1");
+  const [manualTitle, setManualTitle] = useState("");
+  const [manualBody, setManualBody] = useState("");
+  const [manualSuggestion, setManualSuggestion] = useState("");
+  const [manualSaving, setManualSaving] = useState(false);
 
   const hasFileFindings = useMemo(
     () => !readOnlyPreview && findings.some((f) => Boolean(f.file_path)),
@@ -469,7 +503,7 @@ export function DiffReviewPanel({
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <span className="inline-flex items-center gap-2 text-[13px] font-medium text-foreground">
               <FolderTree className="h-4 w-4 text-muted-foreground" />
-              <span>变更文件</span>
+              <span>{t("diff.changedFiles")}</span>
             </span>
             <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
               {sections.length}
@@ -528,7 +562,7 @@ export function DiffReviewPanel({
                 className="hidden xl:inline-flex"
               >
                 <FolderTree className="h-3.5 w-3.5" />
-                <span>{treeOpen ? "收起目录" : "文件目录"}</span>
+                <span>{treeOpen ? t("diff.hideTree") : t("diff.showTree")}</span>
               </Button>
             )}
 
@@ -540,13 +574,13 @@ export function DiffReviewPanel({
                 options={[
                   {
                     id: "focused",
-                    label: "聚焦评论区间",
+                    label: t("diff.scopeFocused"),
                     count: displayedSections.length,
                     icon: <Eye className="h-3.5 w-3.5" />,
                   },
                   {
                     id: "all",
-                    label: "全部文件",
+                    label: t("diff.scopeAll"),
                     count: sections.length,
                   },
                 ]}
@@ -560,7 +594,7 @@ export function DiffReviewPanel({
                   value={severityFilter}
                   onChange={setSeverityFilter}
                   options={[
-                    { id: "ALL", label: "全部问题", count: counts.ALL },
+                    { id: "ALL", label: t("diff.allFindings"), count: counts.ALL },
                     { id: "P0", label: "P0", count: counts.P0 },
                     { id: "P1", label: "P1", count: counts.P1 },
                     { id: "P2", label: "P2", count: counts.P2 },
@@ -578,14 +612,14 @@ export function DiffReviewPanel({
                     className="ml-1 text-[13px] text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
                   >
                     {selectedIds.length === pendingIds.length
-                      ? "取消全选"
-                      : `全选行内评论 (${pendingIds.length})`}
+                      ? t("diff.deselectAll")
+                      : t("diff.selectAllInline", { count: pendingIds.length })}
                   </button>
                 )}
               </>
             ) : (
               <span className="text-[13px] text-muted-foreground">
-                共 {sections.length} 个变更文件
+                {t("diff.filesCount", { count: sections.length })}
               </span>
             )}
           </div>
@@ -599,18 +633,20 @@ export function DiffReviewPanel({
                     variant="outline"
                     size="xs"
                     onClick={onOpenPatDialog}
-                    title="Apache 组织仓库需要绑定本人 Classic PAT 才能直接提交 Review 评论"
+                    title={t("diff.patHint")}
                   >
                     <KeyRound className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
-                    <span>绑定 PAT 启用提交</span>
+                    <span>{t("diff.bindPatToSubmit")}</span>
                   </Button>
                 )}
 
                 <Tooltip
                   content={
                     summaryPublished && selectedIds.length === 0
-                      ? `本轮审查结果已由 @${publishedByLogin || viewerLogin || "maintainer"} 提交至 GitHub，无新增未发布评论`
-                      : `将以 @${viewerLogin || "me"} 身份把审查结论及已勾选的行内评论一并提交到 GitHub PR（不含内部变更导读）`
+                      ? t("diff.alreadySubmittedTooltip", {
+                          login: publishedByLogin || viewerLogin || "maintainer",
+                        })
+                      : t("diff.submitTooltip", { login: viewerLogin || "me" })
                   }
                 >
                   <span>
@@ -632,8 +668,8 @@ export function DiffReviewPanel({
                           <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
                           <span>
                             {publishedByLogin
-                              ? `已由 @${publishedByLogin} 提交`
-                              : "已提交到 GitHub"}
+                              ? t("diff.submittedBy", { login: publishedByLogin })
+                              : t("diff.submittedToGithub")}
                           </span>
                         </>
                       ) : (
@@ -641,10 +677,18 @@ export function DiffReviewPanel({
                           <Send className="h-3.5 w-3.5" />
                           <span>
                             {summaryPublished && selectedIds.length > 0
-                              ? `以 @${viewerLogin || "me"} 补充提交 ${selectedIds.length} 条行内评论`
+                              ? t("diff.submitAdditional", {
+                                  login: viewerLogin || "me",
+                                  count: selectedIds.length,
+                                })
                               : selectedIds.length > 0
-                                ? `以 @${viewerLogin || "me"} 提交 Review (+${selectedIds.length} 条行内)`
-                                : `以 @${viewerLogin || "me"} 提交审查总结`}
+                                ? t("diff.submitWithInline", {
+                                    login: viewerLogin || "me",
+                                    count: selectedIds.length,
+                                  })
+                                : t("diff.submitSummaryOnly", {
+                                    login: viewerLogin || "me",
+                                  })}
                           </span>
                         </>
                       )}
@@ -672,8 +716,16 @@ export function DiffReviewPanel({
               value={diffMode}
               onChange={setDiffMode}
               options={[
-                { id: "split", label: "分栏", icon: <Columns2 className="h-3.5 w-3.5" /> },
-                { id: "unified", label: "统一", icon: <Rows3 className="h-3.5 w-3.5" /> },
+                {
+                  id: "split",
+                  label: t("diff.modeSplit"),
+                  icon: <Columns2 className="h-3.5 w-3.5" />,
+                },
+                {
+                  id: "unified",
+                  label: t("diff.modeUnified"),
+                  icon: <Rows3 className="h-3.5 w-3.5" />,
+                },
               ]}
             />
           </div>
@@ -683,7 +735,7 @@ export function DiffReviewPanel({
         {!readOnlyPreview && prLevelFindings.length > 0 && (
           <div className="border-b border-border bg-rail/25 px-6 py-5">
             <div className="mb-3 text-[13px] font-semibold text-foreground">
-              PR 全局规范问题 ({prLevelFindings.length})
+              {t("diff.prLevelFindings", { count: prLevelFindings.length })}
             </div>
             <div className="space-y-3">
               {prLevelFindings.map((f) => (
@@ -694,6 +746,7 @@ export function DiffReviewPanel({
                   canMarkFalsePositive={canMarkFalsePositive}
                   onToggleSelect={() => onToggleSelect(f.id)}
                   onResolveFinding={onResolveFinding}
+                  onEditFinding={onEditFinding}
                 />
               ))}
             </div>
@@ -703,7 +756,7 @@ export function DiffReviewPanel({
         {/* Per-File Diff Cards with TRUE Inline Line-Anchored Comments */}
         {displayedSections.length === 0 ? (
           <div className="px-6 py-20 text-center text-sm text-muted-foreground">
-            暂无代码变更内容。
+            {t("diff.empty")}
           </div>
         ) : (
           <div className="space-y-6 p-6">
@@ -723,6 +776,19 @@ export function DiffReviewPanel({
               const { extendData, unanchored } = !readOnlyPreview
                 ? buildInlineExtendData(activeChunk, fileFindings)
                 : { extendData: { oldFile: {}, newFile: {} }, unanchored: [] };
+
+              const openManualComposer = () => {
+                const { rightLines } = parseChunkRows(rawChunk);
+                setManualLineStart(String(rightLines[0] || 1));
+                setManualLineEnd("");
+                setManualSeverity("P1");
+                setManualTitle("");
+                setManualBody("");
+                setManualSuggestion("");
+                setComposerFile(
+                  composerFile === sec.filePath ? null : sec.filePath
+                );
+              };
 
               return (
                 <article
@@ -751,10 +817,10 @@ export function DiffReviewPanel({
                         {sec.filePath}
                       </span>
                       {sec.isNewFile && (
-                        <QuietBadge tone="emerald">新增文件</QuietBadge>
+                        <QuietBadge tone="emerald">{t("diff.newFile")}</QuietBadge>
                       )}
                       {sec.isDeletedFile && (
-                        <QuietBadge tone="scarlet">已删除</QuietBadge>
+                        <QuietBadge tone="scarlet">{t("diff.deletedFile")}</QuietBadge>
                       )}
                       <span className="shrink-0 font-mono-code tabular-nums text-xs text-[var(--tone-emerald-fg)]">
                         +{sec.additions}
@@ -774,8 +840,20 @@ export function DiffReviewPanel({
                           }
                           dot
                         >
-                          {fileFindings.length} 条行内评论
+                          {t("diff.inlineCount", { count: fileFindings.length })}
                         </QuietBadge>
+                      )}
+
+                      {canMarkFalsePositive && onCreateManualFinding && (
+                        <Button
+                          type="button"
+                          variant={composerFile === sec.filePath ? "default" : "outline"}
+                          size="xs"
+                          onClick={openManualComposer}
+                        >
+                          <MessageSquarePlus className="h-3 w-3" />
+                          <span>{t("diff.addManualComment")}</span>
+                        </Button>
                       )}
 
                       {!readOnlyPreview &&
@@ -796,12 +874,12 @@ export function DiffReviewPanel({
                             {isFullExpanded ? (
                               <>
                                 <Minimize2 className="h-3 w-3" />
-                                <span>仅看评论区间</span>
+                                <span>{t("diff.onlyCommentRange")}</span>
                               </>
                             ) : (
                               <>
                                 <Maximize2 className="h-3 w-3" />
-                                <span>展开完整文件</span>
+                                <span>{t("diff.expandFullFile")}</span>
                               </>
                             )}
                           </Button>
@@ -809,12 +887,152 @@ export function DiffReviewPanel({
 
                       <MorphCopyButton
                         text={sec.filePath}
-                        label="复制路径"
-                        copiedLabel="已复制"
+                        label={t("diff.copyPath")}
+                        copiedLabel={t("common.copied")}
                         className="hidden sm:inline-flex"
                       />
                     </div>
                   </div>
+
+                  {composerFile === sec.filePath && onCreateManualFinding && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const start = Number(manualLineStart);
+                        if (!start || start < 1 || !manualTitle.trim() || !manualBody.trim()) {
+                          return;
+                        }
+                        const endVal = manualLineEnd.trim() ? Number(manualLineEnd) : undefined;
+                        setManualSaving(true);
+                        try {
+                          await onCreateManualFinding({
+                            file_path: sec.filePath,
+                            line_start: start,
+                            line_end: endVal && endVal >= start ? endVal : undefined,
+                            severity: manualSeverity,
+                            title: manualTitle.trim(),
+                            body_markdown: manualBody.trim(),
+                            suggested_code: manualSuggestion.trim() || undefined,
+                          });
+                          setComposerFile(null);
+                        } finally {
+                          setManualSaving(false);
+                        }
+                      }}
+                      className="space-y-3 border-b border-border bg-accent/25 px-4 py-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-foreground">
+                          {t("diff.manualTitle", { file: sec.baseName })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setComposerFile(null)}
+                          className="text-muted-foreground hover:text-foreground cursor-pointer"
+                          aria-label={t("common.close")}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                        <div className="sm:col-span-2">
+                          <label className="mb-1 block text-[11px] text-muted-foreground">
+                            {t("diff.lineStart")}
+                          </label>
+                          <Input
+                            type="number"
+                            min={1}
+                            value={manualLineStart}
+                            onChange={(e) => setManualLineStart(e.target.value)}
+                            className="h-8 font-mono-code text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="mb-1 block text-[11px] text-muted-foreground">
+                            {t("diff.lineEnd")}
+                          </label>
+                          <Input
+                            type="number"
+                            min={1}
+                            value={manualLineEnd}
+                            onChange={(e) => setManualLineEnd(e.target.value)}
+                            placeholder="—"
+                            className="h-8 font-mono-code text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="mb-1 block text-[11px] text-muted-foreground">
+                            {t("diff.severity")}
+                          </label>
+                          <select
+                            value={manualSeverity}
+                            onChange={(e) =>
+                              setManualSeverity(e.target.value as "P0" | "P1" | "P2")
+                            }
+                            className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono-code text-xs"
+                          >
+                            <option value="P0">P0</option>
+                            <option value="P1">P1</option>
+                            <option value="P2">P2</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-6">
+                          <label className="mb-1 block text-[11px] text-muted-foreground">
+                            {t("finding.editTitleLabel")}
+                          </label>
+                          <Input
+                            value={manualTitle}
+                            onChange={(e) => setManualTitle(e.target.value)}
+                            placeholder={t("diff.commentTitlePlaceholder")}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      <textarea
+                        rows={3}
+                        value={manualBody}
+                        onChange={(e) => setManualBody(e.target.value)}
+                        placeholder={t("diff.commentBodyPlaceholder")}
+                        className="w-full rounded-lg border border-border bg-background p-2.5 text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
+                      />
+
+                      <textarea
+                        rows={2}
+                        value={manualSuggestion}
+                        onChange={(e) => setManualSuggestion(e.target.value)}
+                        placeholder={t("diff.suggestionPlaceholder")}
+                        className="w-full rounded-lg border border-border bg-code-bg p-2.5 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
+                      />
+
+                      <div className="flex items-center justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setComposerFile(null)}
+                        >
+                          {t("common.cancel")}
+                        </Button>
+                        <Button
+                          type="submit"
+                          variant="default"
+                          size="xs"
+                          disabled={
+                            manualSaving || !manualTitle.trim() || !manualBody.trim()
+                          }
+                        >
+                          <Save className="h-3 w-3" />
+                          <span>
+                            {manualSaving
+                              ? t("diff.creatingComment")
+                              : t("diff.createCommentBtn")}
+                          </span>
+                        </Button>
+                      </div>
+                    </form>
+                  )}
 
                   {!isCollapsed && (
                     <>
@@ -828,6 +1046,7 @@ export function DiffReviewPanel({
                               canMarkFalsePositive={canMarkFalsePositive}
                               onToggleSelect={() => onToggleSelect(f.id)}
                               onResolveFinding={onResolveFinding}
+                              onEditFinding={onEditFinding}
                             />
                           ))}
                         </div>
@@ -853,6 +1072,7 @@ export function DiffReviewPanel({
                                     canMarkFalsePositive={canMarkFalsePositive}
                                     onToggleSelect={() => onToggleSelect(f.id)}
                                     onResolveFinding={onResolveFinding}
+                                    onEditFinding={onEditFinding}
                                   />
                                 ))}
                               </div>
@@ -873,7 +1093,7 @@ export function DiffReviewPanel({
 
                       {!isFullExpanded && wasSliced && (
                         <div className="flex items-center justify-between border-t border-border bg-rail/50 px-4 py-2 text-xs text-muted-foreground">
-                          <span>已聚焦展示评论所在代码区间（上下各保留 6 行上下文）</span>
+                          <span>{t("diff.focusedNotice")}</span>
                           <button
                             type="button"
                             onClick={() =>
@@ -885,7 +1105,7 @@ export function DiffReviewPanel({
                             className="inline-flex items-center gap-1 font-medium text-[var(--ai-accent)] hover:underline cursor-pointer"
                           >
                             <Maximize2 className="h-3 w-3" />
-                            <span>展开该文件完整修改</span>
+                            <span>{t("diff.expandThisFile")}</span>
                           </button>
                         </div>
                       )}
@@ -904,7 +1124,11 @@ export function DiffReviewPanel({
                   onClick={() => setScopeMode("all")}
                 >
                   <Maximize2 className="h-3.5 w-3.5" />
-                  <span>展开其余 {hiddenUncommentedCount} 个无评论变更文件</span>
+                  <span>
+                    {t("diff.expandRemainingFiles", {
+                      count: hiddenUncommentedCount,
+                    })}
+                  </span>
                 </Button>
               </div>
             )}
@@ -934,6 +1158,7 @@ export function FindingCard({
   onJumpToFile,
   onToggleSelect,
   onResolveFinding,
+  onEditFinding,
 }: {
   finding: ReviewFindingItem;
   selected: boolean;
@@ -946,15 +1171,44 @@ export function FindingCard({
     status: FindingResolutionStatus,
     note?: string
   ) => void;
+  onEditFinding?: (
+    findingId: string,
+    payload: {
+      title: string;
+      body_markdown: string;
+      suggested_code: string;
+      severity: "P0" | "P1" | "P2";
+    }
+  ) => Promise<void> | void;
 }) {
+  const { locale, t } = useI18n();
   const [showWontFixInput, setShowWontFixInput] = useState(false);
   const [noteDraft, setNoteDraft] = useState(finding.resolution_note || "");
+  const [editing, setEditing] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editSeverity, setEditSeverity] = useState<"P0" | "P1" | "P2">(
+    (finding.severity as "P0" | "P1" | "P2") || "P1"
+  );
+  const [editTitle, setEditTitle] = useState(finding.title);
+  const [editBody, setEditBody] = useState(finding.body_markdown);
+  const [editSuggestion, setEditSuggestion] = useState(finding.suggested_code || "");
 
   const isPublished = finding.status === "PUBLISHED";
+  const isHumanManual =
+    finding.rule_id === "HUMAN-REVIEW" ||
+    Boolean(finding.source_agent?.startsWith("human:"));
   const resStatus: FindingResolutionStatus = finding.resolution_status || "OPEN";
   const isFP = finding.status === "FALSE_POSITIVE" || resStatus === "FALSE_POSITIVE";
-  const resMeta = getResolutionMeta(resStatus);
+  const resMeta = getResolutionMeta(resStatus, locale);
   const tone = severityTone(finding.severity);
+
+  const openEdit = () => {
+    setEditSeverity((finding.severity as "P0" | "P1" | "P2") || "P1");
+    setEditTitle(finding.title);
+    setEditBody(finding.body_markdown);
+    setEditSuggestion(finding.suggested_code || "");
+    setEditing(true);
+  };
 
   return (
     <div
@@ -984,6 +1238,10 @@ export function FindingCard({
               <QuietBadge tone={tone} dot className="font-mono-code font-semibold">
                 {finding.severity}
               </QuietBadge>
+
+              {isHumanManual && (
+                <QuietBadge tone="cobalt">{t("finding.humanBadge")}</QuietBadge>
+              )}
 
               {showFileLink && finding.file_path ? (
                 <button
@@ -1023,39 +1281,136 @@ export function FindingCard({
 
               {isPublished && (
                 <QuietBadge tone="emerald">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> 已发布到 GitHub
+                  <CheckCircle2 className="h-3.5 w-3.5" /> {t("finding.published")}
                 </QuietBadge>
               )}
             </div>
           </div>
 
-          {/* Readable Finding Title */}
-          <h4 className="mt-2 text-[14.5px] font-semibold leading-snug text-foreground">
-            <InlineCodeTitle text={finding.title} />
-          </h4>
+          {editing && onEditFinding ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!editTitle.trim() || !editBody.trim()) return;
+                setEditSaving(true);
+                try {
+                  await onEditFinding(finding.id, {
+                    title: editTitle.trim(),
+                    body_markdown: editBody.trim(),
+                    suggested_code: editSuggestion,
+                    severity: editSeverity,
+                  });
+                  setEditing(false);
+                } finally {
+                  setEditSaving(false);
+                }
+              }}
+              className="mt-3 space-y-2.5 rounded-lg border border-[var(--ai-accent-border)] bg-rail/60 p-3"
+            >
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <div className="sm:col-span-3">
+                  <label className="mb-1 block text-[11px] text-muted-foreground">
+                    {t("diff.severity")}
+                  </label>
+                  <select
+                    value={editSeverity}
+                    onChange={(e) =>
+                      setEditSeverity(e.target.value as "P0" | "P1" | "P2")
+                    }
+                    className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono-code text-xs"
+                  >
+                    <option value="P0">P0</option>
+                    <option value="P1">P1</option>
+                    <option value="P2">P2</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-9">
+                  <label className="mb-1 block text-[11px] text-muted-foreground">
+                    {t("finding.editTitleLabel")}
+                  </label>
+                  <Input
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="h-8 text-xs"
+                  />
+                </div>
+              </div>
 
-          {/* Readable Body */}
-          <div className="mt-1.5 text-[13.5px]">
-            <RichMarkdown content={finding.body_markdown} />
-          </div>
-
-          {/* Suggested Code Fix */}
-          {finding.suggested_code && (
-            <div className="mt-3 overflow-hidden rounded-lg border border-[var(--tone-emerald-border)] bg-code-bg">
-              <div className="flex items-center justify-between border-b border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-3.5 py-1.5">
-                <span className="text-xs font-medium text-[var(--tone-emerald-fg)]">
-                  建议修改（发布到 GitHub 将自动转为 Suggestion 块）
-                </span>
-                <MorphCopyButton
-                  text={finding.suggested_code}
-                  label="复制代码"
-                  copiedLabel="已复制"
+              <div>
+                <label className="mb-1 block text-[11px] text-muted-foreground">
+                  {t("finding.editBodyLabel")}
+                </label>
+                <textarea
+                  rows={4}
+                  value={editBody}
+                  onChange={(e) => setEditBody(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-background p-2.5 text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
                 />
               </div>
-              <pre className="overflow-x-auto p-3 font-mono-code text-[12.5px] leading-relaxed text-foreground">
-                {finding.suggested_code}
-              </pre>
-            </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-muted-foreground">
+                  {t("finding.editSuggestionLabel")}
+                </label>
+                <textarea
+                  rows={3}
+                  value={editSuggestion}
+                  onChange={(e) => setEditSuggestion(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-code-bg p-2.5 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setEditing(false)}
+                >
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  type="submit"
+                  variant="default"
+                  size="xs"
+                  disabled={editSaving || !editTitle.trim() || !editBody.trim()}
+                >
+                  <Save className="h-3 w-3" />
+                  <span>{editSaving ? t("common.saving") : t("common.save")}</span>
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <>
+              {/* Readable Finding Title */}
+              <h4 className="mt-2 text-[14.5px] font-semibold leading-snug text-foreground">
+                <InlineCodeTitle text={finding.title} />
+              </h4>
+
+              {/* Readable Body */}
+              <div className="mt-1.5 text-[13.5px]">
+                <RichMarkdown content={finding.body_markdown} />
+              </div>
+
+              {/* Suggested Code Fix */}
+              {finding.suggested_code && (
+                <div className="mt-3 overflow-hidden rounded-lg border border-[var(--tone-emerald-border)] bg-code-bg">
+                  <div className="flex items-center justify-between border-b border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-3.5 py-1.5">
+                    <span className="text-xs font-medium text-[var(--tone-emerald-fg)]">
+                      {t("finding.suggestedFixTitle")}
+                    </span>
+                    <MorphCopyButton
+                      text={finding.suggested_code}
+                      label={t("finding.copyCode")}
+                      copiedLabel={t("common.copied")}
+                    />
+                  </div>
+                  <pre className="overflow-x-auto p-3 font-mono-code text-[12.5px] leading-relaxed text-foreground">
+                    {finding.suggested_code}
+                  </pre>
+                </div>
+              )}
+            </>
           )}
 
           {/* Resolution State or Action Controls */}
@@ -1065,7 +1420,8 @@ export function FindingCard({
                 <strong className="font-mono-code text-foreground">
                   @{finding.resolved_by_login}
                 </strong>{" "}
-                标记为 <strong className="text-foreground">{resMeta.label}</strong>
+                {t("finding.markedAs")}{" "}
+                <strong className="text-foreground">{resMeta.label}</strong>
                 {finding.resolution_note ? ` · ${finding.resolution_note}` : ""}
               </div>
               {onResolveFinding && (
@@ -1074,63 +1430,83 @@ export function FindingCard({
                   onClick={() => onResolveFinding(finding.id, "OPEN", "")}
                   className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" /> 撤销
+                  <RotateCcw className="h-3.5 w-3.5" /> {t("common.undo")}
                 </button>
               )}
             </div>
           ) : (
-            onResolveFinding && (
+            (onResolveFinding || (canMarkFalsePositive && onEditFinding && !isPublished)) && (
               <div className="mt-3 space-y-2.5 border-t border-border pt-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    onClick={() =>
-                      onResolveFinding(finding.id, "ADDRESSED", "已完成代码修复")
-                    }
-                  >
-                    <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-                    <span>已修复</span>
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => setShowWontFixInput((v) => !v)}
-                  >
-                    <MessageSquareReply className="h-3.5 w-3.5" />
-                    <span>无需处理</span>
-                  </Button>
-
-                  {canMarkFalsePositive && (
-                    <Tooltip content="标记误报并将规则沉淀至仓库记忆库 AGENTS.md">
+                  {onResolveFinding && (
+                    <>
                       <Button
                         type="button"
-                        variant="ghost"
+                        variant="secondary"
                         size="xs"
                         onClick={() =>
                           onResolveFinding(
                             finding.id,
-                            "FALSE_POSITIVE",
-                            "维护者确认误报"
+                            "ADDRESSED",
+                            t("finding.addressedDefaultNote")
                           )
                         }
                       >
-                        <Flag className="h-3.5 w-3.5" />
-                        <span>误报</span>
+                        <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+                        <span>{t("finding.markAddressed")}</span>
                       </Button>
-                    </Tooltip>
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setShowWontFixInput((v) => !v)}
+                      >
+                        <MessageSquareReply className="h-3.5 w-3.5" />
+                        <span>{t("finding.markWontFix")}</span>
+                      </Button>
+
+                      {canMarkFalsePositive && (
+                        <Tooltip content={t("finding.fpTooltip")}>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() =>
+                              onResolveFinding(
+                                finding.id,
+                                "FALSE_POSITIVE",
+                                t("finding.fpDefaultNote")
+                              )
+                            }
+                          >
+                            <Flag className="h-3.5 w-3.5" />
+                            <span>{t("finding.markFp")}</span>
+                          </Button>
+                        </Tooltip>
+                      )}
+                    </>
+                  )}
+
+                  {canMarkFalsePositive && onEditFinding && !isPublished && !editing && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={openEdit}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>{t("finding.editBtn")}</span>
+                    </Button>
                   )}
                 </div>
 
-                {showWontFixInput && (
+                {showWontFixInput && onResolveFinding && (
                   <div className="flex items-center gap-2">
                     <Input
                       value={noteDraft}
                       onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder="补充无需处理的原因说明..."
+                      placeholder={t("finding.wontFixPlaceholder")}
                       className="h-8 text-[13px]"
                     />
                     <Button
@@ -1141,12 +1517,12 @@ export function FindingCard({
                         onResolveFinding(
                           finding.id,
                           "WONT_FIX",
-                          noteDraft.trim() || "无需修改"
+                          noteDraft.trim() || t("finding.wontFixDefaultNote")
                         );
                         setShowWontFixInput(false);
                       }}
                     >
-                      确定
+                      {t("common.confirm")}
                     </Button>
                   </div>
                 )}

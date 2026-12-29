@@ -253,7 +253,7 @@ export const api = {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {
-      throw new Error(`导出失败 (HTTP ${res.status})`);
+      throw new Error(`Export failed (HTTP ${res.status})`);
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -265,6 +265,18 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+  getRepoMemory: (repoId: string) =>
+    apiFetch<{ ok: boolean; repo_full_name: string; content: string }>(
+      `/api/repos/${repoId}/memory`
+    ),
+  updateRepoMemory: (repoId: string, content: string) =>
+    apiFetch<{ ok: boolean; repo_full_name: string; content: string }>(
+      `/api/repos/${repoId}/memory`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ content }),
+      }
+    ),
   deleteRepo: (repoId: string) =>
     apiFetch<{ ok: boolean }>(`/api/repos/${repoId}`, { method: "DELETE" }),
 
@@ -314,6 +326,44 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify({ resolution_status, note }),
+      }
+    ),
+  updateFinding: (
+    prId: string,
+    findingId: string,
+    payload: {
+      title?: string;
+      body_markdown?: string;
+      suggested_code?: string;
+      severity?: "P0" | "P1" | "P2";
+    }
+  ) =>
+    apiFetch<{ ok: boolean; finding: ReviewFindingItem }>(
+      `/api/prs/${prId}/findings/${findingId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+  createManualFinding: (
+    prId: string,
+    payload: {
+      run_id?: string | null;
+      file_path: string;
+      line_start: number;
+      line_end?: number | null;
+      side?: "LEFT" | "RIGHT";
+      severity?: "P0" | "P1" | "P2";
+      title: string;
+      body_markdown: string;
+      suggested_code?: string | null;
+    }
+  ) =>
+    apiFetch<{ ok: boolean; run_id: string; finding: ReviewFindingItem }>(
+      `/api/prs/${prId}/findings`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
       }
     ),
   refreshPullRequest: (prId: string) =>

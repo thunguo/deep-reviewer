@@ -46,7 +46,7 @@ export function LoginScreen({
     try {
       await onSoloLogin(soloPassword);
     } catch (err) {
-      setSoloError(err instanceof Error ? err.message : "密码错误");
+      setSoloError(err instanceof Error ? err.message : t("auth.wrongPassword"));
     }
   }
 
@@ -152,7 +152,7 @@ export function LoginScreen({
 
               <div className="space-y-2">
                 {devAccounts.map((acc) => {
-                  const rm = getRoleMeta(acc.role);
+                  const rm = getRoleMeta(acc.role, locale);
                   return (
                     <button
                       key={acc.github_login}

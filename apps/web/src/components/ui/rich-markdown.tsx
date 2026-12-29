@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /**
@@ -11,8 +12,8 @@ import { cn } from "@/lib/utils";
  */
 export function MorphCopyButton({
   text,
-  label = "复制",
-  copiedLabel = "已复制",
+  label,
+  copiedLabel,
   className,
   onCopied,
 }: {
@@ -22,7 +23,10 @@ export function MorphCopyButton({
   className?: string;
   onCopied?: () => void;
 }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  const effectiveLabel = label ?? t("common.copy");
+  const effectiveCopiedLabel = copiedLabel ?? t("common.copied");
 
   const handleCopy = () => {
     navigator.clipboard?.writeText(text);
@@ -55,7 +59,9 @@ export function MorphCopyButton({
           )}
         />
       </span>
-      <span className="whitespace-nowrap">{copied ? copiedLabel : label}</span>
+      <span className="whitespace-nowrap">
+        {copied ? effectiveCopiedLabel : effectiveLabel}
+      </span>
     </button>
   );
 }

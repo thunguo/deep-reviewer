@@ -9,6 +9,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useI18n } from "@/lib/i18n";
 import type { UserProfile } from "@/lib/types";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,7 @@ export function GitHubPATDialog({
   onBindPAT,
   onDeletePAT,
 }: GitHubPATDialogProps) {
+  const { t } = useI18n();
   const [tokenInput, setTokenInput] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -46,13 +48,11 @@ export function GitHubPATDialog({
     setLocalError(null);
     const trimmed = tokenInput.trim();
     if (!trimmed) {
-      setLocalError("请输入你的 GitHub Classic PAT（ghp_ 开头）。");
+      setLocalError(t("pat.errEmpty"));
       return;
     }
     if (trimmed.startsWith("github_pat_")) {
-      setLocalError(
-        "Apache 组织同样限制 Fine-grained PAT（github_pat_），请使用上方链接创建 Classic PAT（ghp_ 开头）。"
-      );
+      setLocalError(t("pat.errFineGrained"));
       return;
     }
     try {
@@ -80,14 +80,10 @@ export function GitHubPATDialog({
             </span>
             <div>
               <h2 className="text-base font-semibold text-foreground">
-                本人 GitHub Classic PAT 写权限配置
+                {t("pat.title")}
               </h2>
               <p className="text-xs text-muted-foreground">
-                仅限当前账号{" "}
-                <span className="font-mono-code text-foreground">
-                  @{user?.github_login}
-                </span>{" "}
-                独立使用，AES-256-GCM 加密存库
+                {t("pat.subtitle", { login: user?.github_login || "self" })}
               </p>
             </div>
           </div>
@@ -96,7 +92,7 @@ export function GitHubPATDialog({
             type="button"
             onClick={onClose}
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-            aria-label="关闭"
+            aria-label={t("common.close")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -104,17 +100,13 @@ export function GitHubPATDialog({
 
         <div className="mt-4 space-y-3 rounded-xl border border-border bg-rail/60 p-4 text-[13px] leading-relaxed text-muted-foreground">
           <p>
-            <strong className="text-foreground">为什么需要？</strong>
-            <code className="mx-1 rounded bg-secondary px-1.5 py-0.5 font-mono-code text-xs text-foreground">
-              apache
-            </code>
-            组织开启了 GitHub OAuth App 写权限限制。绑定你本人的{" "}
-            <strong className="text-foreground">Classic PAT</strong> 后，即可在平台内直接完成：
+            <strong className="text-foreground">{t("pat.whyTitle")} </strong>
+            {t("pat.whyDesc")}
           </p>
           <ul className="list-disc space-y-1 pl-5 text-xs">
-            <li>一键批准首次贡献者 PR 的 GitHub Actions CI 工作流</li>
-            <li>一键提交 Review 总结 + 精准代码行内评论到 GitHub PR</li>
-            <li>具备仓库写权限的维护者直接执行 PR 合并</li>
+            <li>{t("pat.bulletCi")}</li>
+            <li>{t("pat.bulletReview")}</li>
+            <li>{t("pat.bulletMerge")}</li>
           </ul>
           <a
             href={CLASSIC_PAT_URL}
@@ -122,7 +114,7 @@ export function GitHubPATDialog({
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ai-accent)] hover:underline"
           >
-            <span>前往 GitHub 一键生成 Classic PAT（已预选 public_repo + workflow）</span>
+            <span>{t("pat.generateLink")}</span>
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
         </div>
@@ -132,7 +124,7 @@ export function GitHubPATDialog({
             <div className="flex items-center gap-2 text-xs text-[var(--tone-emerald-fg)]">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <div>
-                <div className="font-semibold">已绑定本人 Classic PAT</div>
+                <div className="font-semibold">{t("pat.boundTitle")}</div>
                 {user?.personal_pat_scopes && (
                   <div className="font-mono-code opacity-85">
                     Scopes: {user.personal_pat_scopes}
@@ -151,7 +143,7 @@ export function GitHubPATDialog({
               }}
             >
               <Trash2 className="h-3.5 w-3.5" />
-              <span>解除绑定</span>
+              <span>{t("pat.unbind")}</span>
             </Button>
           </div>
         )}
@@ -162,8 +154,8 @@ export function GitHubPATDialog({
               htmlFor="classic-pat-input"
               className="flex items-center justify-between text-xs font-medium text-foreground"
             >
-              <span>{hasPat ? "更新 Classic PAT" : "粘贴 Classic PAT (ghp_...)"}</span>
-              <QuietBadge tone="neutral">绝不注入沙箱</QuietBadge>
+              <span>{hasPat ? t("pat.updateLabel") : t("pat.pasteLabel")}</span>
+              <QuietBadge tone="neutral">{t("pat.neverInSandbox")}</QuietBadge>
             </label>
             <Input
               id="classic-pat-input"
@@ -184,11 +176,16 @@ export function GitHubPATDialog({
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-              取消
+              {t("common.cancel")}
             </Button>
-            <Button type="submit" variant="default" size="sm" disabled={isBusy || !tokenInput.trim()}>
+            <Button
+              type="submit"
+              variant="default"
+              size="sm"
+              disabled={isBusy || !tokenInput.trim()}
+            >
               <ShieldCheck className="h-3.5 w-3.5" />
-              <span>{isBusy ? "校验并加密保存..." : "校验身份并绑定"}</span>
+              <span>{isBusy ? t("pat.saving") : t("pat.submit")}</span>
             </Button>
           </div>
         </form>

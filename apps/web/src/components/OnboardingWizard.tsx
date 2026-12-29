@@ -85,13 +85,13 @@ export function OnboardingWizard({
       setLlmTestResult({
         ok: res.ok,
         message: res.ok
-          ? `连接成功 (${res.latency_ms}ms)`
-          : res.detail || "连接失败",
+          ? t("onboarding.testSuccess", { ms: res.latency_ms })
+          : res.detail || t("onboarding.testFailed"),
       });
     } catch (err) {
       setLlmTestResult({
         ok: false,
-        message: err instanceof Error ? err.message : "连接测试失败",
+        message: err instanceof Error ? err.message : t("onboarding.testFailed"),
       });
     } finally {
       setTestingLlm(false);
@@ -102,19 +102,19 @@ export function OnboardingWizard({
     e.preventDefault();
     setErrorMsg(null);
     if (!setupToken.trim()) {
-      setErrorMsg("请填入 API 启动日志中打印的一次性 Setup Token。");
+      setErrorMsg(t("onboarding.errSetupToken"));
       return;
     }
     if (adminPassword.length < 8) {
-      setErrorMsg("管理员密码至少需要 8 位字符。");
+      setErrorMsg(t("onboarding.errPasswordLen"));
       return;
     }
     if (!githubPat.trim()) {
-      setErrorMsg("请粘贴您的 GitHub Personal Access Token。");
+      setErrorMsg(t("onboarding.errGithubPat"));
       return;
     }
     if (activePreset?.requires_api_key !== false && !llmApiKey.trim()) {
-      setErrorMsg("请填入所选模型厂商的 API Key。");
+      setErrorMsg(t("onboarding.errApiKey"));
       return;
     }
 
@@ -133,7 +133,7 @@ export function OnboardingWizard({
       });
       onCompleted(res.access_token);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "初始化失败");
+      setErrorMsg(err instanceof Error ? err.message : t("onboarding.errInitFailed"));
     } finally {
       setSubmitting(false);
     }

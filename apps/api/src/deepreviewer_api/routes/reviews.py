@@ -9,6 +9,7 @@ from typing import Annotated, Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from reviewer_core.agent import check_contributor_daily_quota
+from reviewer_core.forge import derive_forge_web_base
 from reviewer_core.github_gateway import parse_unified_diff
 from reviewer_core.persistence import (
     ConflictResolution,
@@ -208,7 +209,10 @@ async def trigger_review(
     pr_title = req.pr_title
     pr_author = req.pr_author or user.github_login
     pr_body = req.pr_body
-    pr_url = req.pr_url or f"https://github.com/{repo.full_name}/pull/{req.pr_number}"
+    web_base = derive_forge_web_base(
+        repo.forge_api_base_url or container.settings.forge_api_base_url
+    )
+    pr_url = req.pr_url or f"{web_base}/{repo.full_name}/pull/{req.pr_number}"
     base_branch = req.base_branch or repo.default_branch
     raw_diff = req.raw_diff
     pr_labels = list(req.pr_labels)
@@ -438,11 +442,14 @@ async def trigger_re_review(
     session.add(new_run)
     await session.flush()
 
+    web_base = derive_forge_web_base(
+        repo.forge_api_base_url or container.settings.forge_api_base_url
+    )
     await container.orchestrator.execute_review_run(
         session,
         review_run=new_run,
         repository=repo,
-        repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+        repo_url=repo.clone_url or f"{web_base}/{repo.full_name}.git",
         pr_ref=prev.head_sha,
     )
     ws = await session.get(Workspace, new_run.workspace_id) if new_run.workspace_id else None

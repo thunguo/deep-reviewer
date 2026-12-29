@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type I18nKey } from "@/lib/i18n";
 import { RepoProfileEditor } from "@/components/RepoProfileEditor";
 import type {
   LLMProviderPresetItem,
@@ -35,13 +35,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/primitives";
 
-const AGENT_ROLE_LABELS: { key: string; label: string }[] = [
-  { key: "chief_reviewer", label: "主控审查 (Chief Reviewer)" },
-  { key: "invariant_reviewer", label: "领域不变量深度专家" },
-  { key: "static_auditor", label: "规范与静态审计" },
-  { key: "e2e_engineer", label: "沙箱测试与验证" },
-  { key: "conflict_specialist", label: "冲突消解与 CI 诊断" },
-  { key: "rubric_grader", label: "Rubric 独立质检" },
+const AGENT_ROLE_KEYS: { key: string; labelKey: I18nKey }[] = [
+  { key: "chief_reviewer", labelKey: "settings.role.chief_reviewer" },
+  { key: "invariant_reviewer", labelKey: "settings.role.invariant_reviewer" },
+  { key: "static_auditor", labelKey: "settings.role.static_auditor" },
+  { key: "e2e_engineer", labelKey: "settings.role.e2e_engineer" },
+  { key: "conflict_specialist", labelKey: "settings.role.conflict_specialist" },
+  { key: "rubric_grader", labelKey: "settings.role.rubric_grader" },
 ];
 
 interface SettingsConsoleProps {
@@ -79,7 +79,7 @@ export function SettingsConsole({
   onDestroyWorkspace,
   onReapExpiredWorkspaces,
 }: SettingsConsoleProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
   const [channels, setChannels] = useState<NotificationChannelItem[]>([]);
   const [newChName, setNewChName] = useState("");
@@ -144,9 +144,9 @@ export function SettingsConsole({
       setNewChName("");
       setNewChUrl("");
       setNewChSecret("");
-      toast.success(`已添加通知渠道 ${res.channel.name}`);
+      toast.success(t("settings.channelAdded", { name: res.channel.name }));
     } catch (err) {
-      toast.error(`添加失败: ${(err as Error).message}`);
+      toast.error(t("toast.addFail", { err: (err as Error).message }));
     } finally {
       setChannelBusy(null);
     }
@@ -157,12 +157,14 @@ export function SettingsConsole({
     try {
       const res = await api.testNotificationChannel(channelId);
       if (res.ok) {
-        toast.success(`测试通知已送达 (HTTP ${res.delivery.http_status || 200})`);
+        toast.success(
+          t("settings.channelTestOk", { status: res.delivery.http_status || 200 })
+        );
       } else {
-        toast.error(res.delivery.error_message || "测试通知投递失败");
+        toast.error(res.delivery.error_message || t("settings.channelTestFail"));
       }
     } catch (err) {
-      toast.error(`测试失败: ${(err as Error).message}`);
+      toast.error(t("toast.opFail", { err: (err as Error).message }));
     } finally {
       setChannelBusy(null);
     }
@@ -173,9 +175,9 @@ export function SettingsConsole({
     try {
       await api.deleteNotificationChannel(channelId);
       setChannels((prev) => prev.filter((c) => c.id !== channelId));
-      toast.success("已删除通知渠道");
+      toast.success(t("settings.channelDeleted"));
     } catch (err) {
-      toast.error(`删除失败: ${(err as Error).message}`);
+      toast.error(t("toast.deleteFail", { err: (err as Error).message }));
     } finally {
       setChannelBusy(null);
     }
@@ -235,7 +237,9 @@ export function SettingsConsole({
       });
       setLlmTestFeedback({
         ok: res.ok,
-        text: res.ok ? `连接正常 (${res.latency_ms}ms)` : res.detail,
+        text: res.ok
+          ? t("onboarding.testSuccess", { ms: res.latency_ms })
+          : res.detail,
       });
     } catch (e) {
       setLlmTestFeedback({ ok: false, text: (e as Error).message });
@@ -336,7 +340,7 @@ export function SettingsConsole({
                 type="password"
                 value={llmApiKey}
                 onChange={(e) => setLlmApiKey(e.target.value)}
-                placeholder="留空保持不变"
+                placeholder={t("settings.apiKeyKeepPlaceholder")}
                 className="h-9 flex-1 font-mono-code text-[13px]"
               />
               <Button
@@ -347,7 +351,7 @@ export function SettingsConsole({
                 onClick={handleTestConnectivity}
               >
                 <Zap className="h-3.5 w-3.5" />
-                <span>{testingLlm ? "测速" : "测试"}</span>
+                <span>{testingLlm ? t("common.testing") : t("common.test")}</span>
               </Button>
             </div>
           </div>
@@ -406,41 +410,43 @@ export function SettingsConsole({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
               <DollarSign className="h-4 w-4 text-[var(--ai-accent)]" />
-              <span>成本预算熔断与社区配额</span>
+              <span>{t("settings.budgetSection")}</span>
             </div>
             {budget && (
               <span className="font-mono-code text-xs text-muted-foreground">
-                今日已耗 ${budget.daily_spent_usd.toFixed(4)} · 本月已耗 $
-                {budget.monthly_spent_usd.toFixed(4)}
+                {t("settings.budgetSpentSummary", {
+                  daily: budget.daily_spent_usd.toFixed(4),
+                  monthly: budget.monthly_spent_usd.toFixed(4),
+                })}
               </span>
             )}
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs text-muted-foreground">
-                每日预算上限 (USD，留空不限)
+                {t("settings.dailyBudget")}
               </label>
               <Input
                 value={dailyBudget}
                 onChange={(e) => setDailyBudget(e.target.value)}
-                placeholder="例如 5.0"
+                placeholder={t("settings.dailyBudgetPlaceholder")}
                 className="h-8.5 font-mono-code text-xs"
               />
             </div>
             <div>
               <label className="mb-1 block text-xs text-muted-foreground">
-                每月预算上限 (USD，留空不限)
+                {t("settings.monthlyBudget")}
               </label>
               <Input
                 value={monthlyBudget}
                 onChange={(e) => setMonthlyBudget(e.target.value)}
-                placeholder="例如 50.0"
+                placeholder={t("settings.monthlyBudgetPlaceholder")}
                 className="h-8.5 font-mono-code text-xs"
               />
             </div>
             <div>
               <label className="mb-1 block text-xs text-muted-foreground">
-                贡献者每日手动审查上限 (0=不限)
+                {t("settings.contributorLimit")}
               </label>
               <Input
                 value={contributorLimit}
@@ -463,15 +469,19 @@ export function SettingsConsole({
             ) : (
               <ChevronRight className="h-4 w-4" />
             )}
-            <span>高级设置：6 智能体角色精细模型覆盖</span>
+            <span>
+              {showAdvancedRoles
+                ? t("settings.hideAdvancedRoles")
+                : t("settings.advancedRoles")}
+            </span>
           </button>
 
           {showAdvancedRoles && (
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {AGENT_ROLE_LABELS.map((role) => (
+              {AGENT_ROLE_KEYS.map((role) => (
                 <div key={role.key} className="space-y-1">
                   <label className="block text-xs text-muted-foreground">
-                    {role.label}
+                    {t(role.labelKey)}
                   </label>
                   <Input
                     value={modelOverrides[role.key] || ""}
@@ -496,14 +506,14 @@ export function SettingsConsole({
                 checked={langfuseEnabled}
                 onCheckedChange={(v) => setLangfuseEnabled(Boolean(v))}
               />
-              <span>启用 Langfuse Trace 导出</span>
+              <span>{t("settings.enableLangfuse")}</span>
             </label>
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <Checkbox
                 checked={langsmithEnabled}
                 onCheckedChange={(v) => setLangsmithEnabled(Boolean(v))}
               />
-              <span>启用 LangSmith Trace 导出</span>
+              <span>{t("settings.enableLangsmith")}</span>
             </label>
           </div>
 
@@ -528,7 +538,9 @@ export function SettingsConsole({
               setLlmApiKey("");
             }}
           >
-            {busyAction === "save-settings" ? "保存中..." : "保存设置"}
+            {busyAction === "save-settings"
+              ? t("common.saving")
+              : t("settings.saveSettings")}
           </Button>
         </div>
       </section>
@@ -536,20 +548,20 @@ export function SettingsConsole({
       {/* 2. Repositories Management */}
       <section className="surface-card space-y-4 rounded-xl p-6">
         <h2 className="text-base font-semibold text-foreground">
-          接入仓库 ({repositories.length})
+          {t("settings.reposSection", { count: repositories.length })}
         </h2>
 
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
           <Input
             value={newRepoName}
             onChange={(e) => setNewRepoName(e.target.value)}
-            placeholder="owner/repo（例如 org/my-oss-project）"
+            placeholder={t("settings.repoPlaceholder")}
             className="h-9 md:col-span-4"
           />
           <Input
             value={newRepoForgeUrl}
             onChange={(e) => setNewRepoForgeUrl(e.target.value)}
-            placeholder="可选 GHES API 地址（默认 github.com）"
+            placeholder={t("settings.ghesPlaceholder")}
             className="h-9 md:col-span-3 font-mono-code text-xs"
           />
           <select
@@ -559,9 +571,9 @@ export function SettingsConsole({
             }
             className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
           >
-            <option value="auto">发评语言: 自动</option>
-            <option value="en">发评语言: English</option>
-            <option value="zh">发评语言: 中文</option>
+            <option value="auto">{t("settings.reviewLangAutoLong")}</option>
+            <option value="en">{t("settings.reviewLangEnLong")}</option>
+            <option value="zh">{t("settings.reviewLangZhLong")}</option>
           </select>
           <select
             value={newRepoSandboxMode}
@@ -572,9 +584,9 @@ export function SettingsConsole({
             }
             className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
           >
-            <option value="auto">沙箱: 自动探测</option>
-            <option value="readonly_no_sandbox">沙箱: 免容器只读</option>
-            <option value="custom_image">沙箱: 自定义镜像</option>
+            <option value="auto">{t("settings.sandboxAutoLong")}</option>
+            <option value="readonly_no_sandbox">{t("settings.sandboxReadonlyLong")}</option>
+            <option value="custom_image">{t("settings.sandboxCustomLong")}</option>
           </select>
           <Button
             type="button"
@@ -592,7 +604,7 @@ export function SettingsConsole({
             }}
           >
             <Plus className="h-4 w-4" />
-            <span>添加</span>
+            <span>{t("common.add")}</span>
           </Button>
         </div>
 
@@ -613,7 +625,7 @@ export function SettingsConsole({
                   {r.pack_id}
                 </QuietBadge>
                 <span className="text-xs text-muted-foreground">
-                  主干 {r.default_branch}
+                  {t("settings.defaultBranch", { branch: r.default_branch })}
                 </span>
                 {onUpdateRepo && (
                   <>
@@ -624,9 +636,9 @@ export function SettingsConsole({
                       }
                       className="h-7 rounded border border-border bg-background px-2 text-[11px]"
                     >
-                      <option value="auto">发评: 自动</option>
-                      <option value="en">发评: EN</option>
-                      <option value="zh">发评: 中文</option>
+                      <option value="auto">{t("settings.reviewLangAuto")}</option>
+                      <option value="en">{t("settings.reviewLangEn")}</option>
+                      <option value="zh">{t("settings.reviewLangZh")}</option>
                     </select>
                     <select
                       value={r.sandbox_mode || "auto"}
@@ -678,7 +690,7 @@ export function SettingsConsole({
                     variant="ghost"
                     size="icon"
                     onClick={() => onDeleteRepo(r.id)}
-                    aria-label={`移除 ${r.full_name}`}
+                    aria-label={t("settings.removeRepoAria", { repo: r.full_name })}
                   >
                     <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
                   </Button>
@@ -722,7 +734,7 @@ export function SettingsConsole({
           >
             <option value="slack">Slack</option>
             <option value="discord">Discord</option>
-            <option value="feishu">飞书 / Lark</option>
+            <option value="feishu">{t("settings.channelFeishu")}</option>
             <option value="telegram">Telegram</option>
             <option value="webhook">JSON HMAC</option>
           </select>
@@ -820,7 +832,10 @@ export function SettingsConsole({
                         {p.name}
                       </div>
                       <div className="mt-0.5 text-xs text-muted-foreground">
-                        {p.skills.length} 项审查规范 · {p.sidecar_profiles.length} 套测试拓扑
+                        {t("settings.packMeta", {
+                          skills: p.skills.length,
+                          sidecars: p.sidecar_profiles.length,
+                        })}
                       </div>
                     </div>
                     <Button
@@ -831,7 +846,7 @@ export function SettingsConsole({
                         setExpandedPackId(isExpanded ? null : p.id)
                       }
                     >
-                      {isExpanded ? "收起" : "查看规范"}
+                      {isExpanded ? t("common.collapse") : t("settings.viewRules")}
                     </Button>
                   </div>
 
@@ -871,13 +886,13 @@ export function SettingsConsole({
               onClick={onReapExpiredWorkspaces}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>清理过期实例</span>
+              <span>{t("settings.reapExpired")}</span>
             </Button>
           </div>
 
           {activeWorkspaces.length === 0 ? (
             <div className="rounded-xl border border-border py-10 text-center text-sm text-muted-foreground">
-              当前无驻留沙箱容器
+              {t("settings.noWorkspaces")}
             </div>
           ) : (
             <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
@@ -896,7 +911,9 @@ export function SettingsConsole({
                       </QuietBadge>
                     </div>
                     <div className="mt-0.5 font-mono-code text-xs text-muted-foreground">
-                      剩余保留时间 {formatCountdown(ws.remaining_ttl_seconds)}
+                      {t("settings.remainingTtl", {
+                        ttl: formatCountdown(ws.remaining_ttl_seconds, locale),
+                      })}
                     </div>
                   </div>
 
@@ -908,7 +925,7 @@ export function SettingsConsole({
                     onClick={() => onDestroyWorkspace(ws.id)}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
-                    <span>销毁</span>
+                    <span>{t("studio.destroy")}</span>
                   </Button>
                 </div>
               ))}

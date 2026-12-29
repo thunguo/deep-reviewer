@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Scale, Sparkles, X, XCircle } from "lucide-react";
 import { API_BASE, getStoredToken } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import type { RubricEvaluationItem, TraceEventItem } from "@/lib/types";
 import { rubricPassed } from "@/lib/format";
 import {
@@ -89,6 +90,7 @@ export function TraceConsole({
   onClose,
   onQuickAction,
 }: TraceConsoleProps) {
+  const { t } = useI18n();
   const [events, setEvents] = useState<TraceEventItem[]>(initialTraces);
   const [streamConnected, setStreamConnected] = useState(false);
   const [tab, setTab] = useState<InspectorTab>("timeline");
@@ -168,7 +170,7 @@ export function TraceConsole({
   return (
     <aside
       className="flex h-full flex-col bg-rail"
-      aria-label="DeepAgents 协同推理与 Rubric 质检工作台"
+      aria-label={t("trace.ariaLabel")}
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
@@ -179,7 +181,7 @@ export function TraceConsole({
             <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
           )}
           <span className="text-[13.5px] font-semibold text-foreground">
-            AI 助手与审查轨迹
+            {t("trace.title")}
           </span>
           <QuietBadge
             tone={isRunning ? "cobalt" : status === "FAILED" ? "scarlet" : "emerald"}
@@ -197,7 +199,7 @@ export function TraceConsole({
             variant="ghost"
             size="icon"
             onClick={onClose}
-            aria-label="收起推理面板"
+            aria-label={t("trace.closeAria")}
           >
             <X className="h-3.5 w-3.5" />
           </Button>
@@ -211,10 +213,10 @@ export function TraceConsole({
           value={tab}
           onChange={setTab}
           options={[
-            { id: "timeline", label: "推理与工具调用", count: events.length },
+            { id: "timeline", label: t("trace.tabTimeline"), count: events.length },
             {
               id: "rubric",
-              label: "Rubric 门禁",
+              label: t("trace.tabRubric"),
               icon: latestRubric ? (
                 <StatusDot tone={rubricOk ? "emerald" : "amber"} />
               ) : undefined,
@@ -228,10 +230,10 @@ export function TraceConsole({
           <div className="flex items-center gap-1 border-b border-border px-4 py-2 text-xs">
             {(
               [
-                { id: "all", label: "全部步骤" },
-                { id: "tools", label: "工具与委派" },
-                { id: "thinking", label: "推理与阶段" },
-                { id: "terminal", label: "沙箱终端" },
+                { id: "all", label: t("trace.filterAll") },
+                { id: "tools", label: t("trace.filterTools") },
+                { id: "thinking", label: t("trace.filterThinking") },
+                { id: "terminal", label: t("trace.filterTerminal") },
               ] as const
             ).map((f) => (
               <button
@@ -252,7 +254,7 @@ export function TraceConsole({
           <div className="flex-1 overflow-y-auto p-3.5">
             {filteredEvents.length === 0 ? (
               <div className="py-12 text-center text-xs text-muted-foreground">
-                当前筛选下暂无记录
+                {t("trace.empty")}
               </div>
             ) : (
               <AgentThinkingTrace events={filteredEvents} isLive={isRunning} />
@@ -264,7 +266,7 @@ export function TraceConsole({
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
               <Scale className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-              <span>RubricMiddleware 零幻觉质检</span>
+              <span>{t("trace.rubricHeading")}</span>
             </span>
             <span className="font-mono-code text-[10px] text-muted-foreground">
               Independent Grader
@@ -273,7 +275,7 @@ export function TraceConsole({
 
           {rubricEvaluations.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border p-6 text-center text-muted-foreground">
-              等待独立 Grader 校验所有审查结论的代码行号与证据闭环...
+              {t("trace.rubricWaiting")}
             </div>
           ) : (
             rubricEvaluations.map((ev, i) => {

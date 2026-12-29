@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { PullRequestItem, UserRole } from "@/lib/types";
 import { getStageMeta } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { isViewAllowedForRole, type WorkspaceViewId } from "@/components/AppShell";
 import { StatusDot } from "@/components/ui/badge";
 
@@ -45,6 +46,7 @@ export function CommandPalette({
   onToggleTrace,
   onToggleTheme,
 }: CommandPaletteProps) {
+  const { locale, t } = useI18n();
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -71,22 +73,22 @@ export function CommandPalette({
   }[] = [
     {
       id: "prs",
-      label: userRole === "contributor" ? "我的 PR" : "Pull Requests",
+      label: userRole === "contributor" ? t("nav.myPrs") : t("nav.pullRequests"),
       icon: <GitPullRequest className="h-4 w-4" />,
     },
     {
       id: "patrol",
-      label: "每日巡检",
+      label: t("nav.patrol"),
       icon: <ShieldCheck className="h-4 w-4" />,
     },
     {
       id: "users",
-      label: "成员权限",
+      label: t("nav.users"),
       icon: <Users className="h-4 w-4" />,
     },
     {
       id: "settings",
-      label: "系统设置",
+      label: t("nav.settings"),
       icon: <Settings className="h-4 w-4" />,
     },
   ];
@@ -99,7 +101,7 @@ export function CommandPalette({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="快捷命令"
+      aria-label={t("cmd.label")}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[2px]"
       onClick={() => onOpenChange(false)}
     >
@@ -107,12 +109,12 @@ export function CommandPalette({
         className="surface-floating w-full max-w-lg overflow-hidden rounded-xl text-popover-foreground"
         onClick={(e) => e.stopPropagation()}
       >
-        <Command label="快捷命令" className="flex flex-col">
+        <Command label={t("cmd.label")} className="flex flex-col">
           <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
             <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
             <Command.Input
               autoFocus
-              placeholder="搜索 PR 编号、标题、作者或跳转页面..."
+              placeholder={t("cmd.placeholder")}
               className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
             />
             <kbd className="font-mono-code rounded border border-border bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
@@ -122,7 +124,7 @@ export function CommandPalette({
 
           <Command.List className="max-h-[440px] overflow-y-auto p-2">
             <Command.Empty className="py-10 text-center text-sm text-muted-foreground">
-              无匹配项
+              {t("cmd.empty")}
             </Command.Empty>
 
             {prs.length > 0 && (
@@ -131,7 +133,7 @@ export function CommandPalette({
                 className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground"
               >
                 {prs.map((pr) => {
-                  const sm = getStageMeta(pr.review_stage);
+                  const sm = getStageMeta(pr.review_stage, locale);
                   return (
                     <Command.Item
                       key={pr.id}
@@ -161,7 +163,7 @@ export function CommandPalette({
             )}
 
             <Command.Group
-              heading="导航与操作"
+              heading={t("cmd.navAndActions")}
               className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground"
             >
               {allowedNavOptions.map((item) => (
@@ -174,19 +176,19 @@ export function CommandPalette({
               ))}
               <CommandItemRow
                 icon={<RefreshCw className="h-4 w-4" />}
-                label="同步 GitHub 最新 PR"
+                label={t("cmd.syncPrs")}
                 onSelect={() => run(onSyncPrs)}
               />
               {onReReview && (
                 <CommandItemRow
                   icon={<RefreshCw className="h-4 w-4" />}
-                  label="重新审查当前 PR"
+                  label={t("cmd.reReviewCurrent")}
                   onSelect={() => run(onReReview)}
                 />
               )}
               <CommandItemRow
                 icon={<Activity className="h-4 w-4" />}
-                label="切换 AI 助手与推理抽屉"
+                label={t("cmd.toggleTrace")}
                 shortcut="T"
                 onSelect={() => run(onToggleTrace)}
               />
@@ -194,7 +196,7 @@ export function CommandPalette({
                 icon={
                   darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />
                 }
-                label={darkTheme ? "切换浅色外观" : "切换深色外观"}
+                label={darkTheme ? t("cmd.switchLight") : t("cmd.switchDark")}
                 onSelect={() => run(onToggleTheme)}
               />
             </Command.Group>

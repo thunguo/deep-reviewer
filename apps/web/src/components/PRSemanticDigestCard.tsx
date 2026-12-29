@@ -8,25 +8,26 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
+import { useI18n, type I18nKey } from "@/lib/i18n";
 import type { PRSemanticDigest } from "@/lib/types";
 import { MatrixLoader } from "@/components/beautifului/primitives";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/primitives";
 
-const SCOPE_LABELS: Record<
+const SCOPE_META: Record<
   string,
-  { label: string; tone: "emerald" | "cobalt" | "amber" | "scarlet" | "neutral" }
+  { key: I18nKey; tone: "emerald" | "cobalt" | "amber" | "scarlet" | "neutral" }
 > = {
-  bugfix: { label: "缺陷修复", tone: "amber" },
-  feature: { label: "功能增强", tone: "cobalt" },
-  refactor: { label: "代码重构", tone: "cobalt" },
-  perf: { label: "性能优化", tone: "emerald" },
-  benchmark: { label: "性能基准", tone: "cobalt" },
-  test: { label: "测试补充", tone: "emerald" },
-  docs: { label: "文档更新", tone: "neutral" },
-  ci: { label: "CI / 构建", tone: "neutral" },
-  chore: { label: "工程维护", tone: "neutral" },
+  bugfix: { key: "digest.scope.bugfix", tone: "amber" },
+  feature: { key: "digest.scope.feature", tone: "cobalt" },
+  refactor: { key: "digest.scope.refactor", tone: "cobalt" },
+  perf: { key: "digest.scope.perf", tone: "emerald" },
+  benchmark: { key: "digest.scope.benchmark", tone: "cobalt" },
+  test: { key: "digest.scope.test", tone: "emerald" },
+  docs: { key: "digest.scope.docs", tone: "neutral" },
+  ci: { key: "digest.scope.ci", tone: "neutral" },
+  chore: { key: "digest.scope.chore", tone: "neutral" },
 };
 
 interface PRSemanticDigestCardProps {
@@ -42,6 +43,7 @@ export function PRSemanticDigestCard({
   onRefresh,
   onJumpToFile,
 }: PRSemanticDigestCardProps) {
+  const { t } = useI18n();
   const isLoading = isRefreshing || digest?.status === "RUNNING";
   const hasContent = Boolean(
     digest &&
@@ -53,7 +55,7 @@ export function PRSemanticDigestCard({
     return null;
   }
 
-  const scopeMeta = SCOPE_LABELS[digest?.scope_tag || "chore"] || SCOPE_LABELS.chore;
+  const scopeMeta = SCOPE_META[digest?.scope_tag || "chore"] || SCOPE_META.chore;
 
   return (
     <section className="surface-card rounded-xl border-[var(--ai-accent-border)]/70 p-5">
@@ -61,20 +63,24 @@ export function PRSemanticDigestCard({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-[var(--ai-accent)]" />
-          <h2 className="text-[15px] font-semibold text-foreground">AI 变更导读</h2>
-          {hasContent && <QuietBadge tone={scopeMeta.tone}>{scopeMeta.label}</QuietBadge>}
+          <h2 className="text-[15px] font-semibold text-foreground">
+            {t("digest.title")}
+          </h2>
+          {hasContent && (
+            <QuietBadge tone={scopeMeta.tone}>{t(scopeMeta.key)}</QuietBadge>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
-          <Tooltip content="该语义导读仅在平台内辅助维护者快速理解 PR 意图与改动，绝不会随 Review 提交到 GitHub">
+          <Tooltip content={t("digest.internalOnlyTooltip")}>
             <span className="inline-flex items-center gap-1 rounded-md bg-secondary/70 px-2 py-0.5 text-[11px] text-muted-foreground">
               <EyeOff className="h-3 w-3" />
-              <span>仅内部参考</span>
+              <span>{t("digest.internalOnly")}</span>
             </span>
           </Tooltip>
 
           {onRefresh && (
-            <Tooltip content="重新提炼修改意图与核心改动">
+            <Tooltip content={t("digest.refreshTooltip")}>
               <Button
                 type="button"
                 variant="ghost"
@@ -82,7 +88,7 @@ export function PRSemanticDigestCard({
                 className="h-7 w-7"
                 disabled={isLoading}
                 onClick={onRefresh}
-                aria-label="刷新变更导读"
+                aria-label={t("digest.refreshAria")}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
               </Button>
@@ -93,7 +99,7 @@ export function PRSemanticDigestCard({
 
       {isLoading ? (
         <div className="py-3">
-          <MatrixLoader label="正在提炼 PR 修改意图与核心改动..." />
+          <MatrixLoader label={t("digest.loading")} />
         </div>
       ) : (
         <div className="space-y-4">
@@ -102,7 +108,7 @@ export function PRSemanticDigestCard({
             <div className="space-y-1.5">
               <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <Compass className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>修改意图</span>
+                <span>{t("digest.intent")}</span>
               </div>
               <p className="text-[14px] leading-relaxed text-foreground">
                 {digest.intent}
@@ -115,7 +121,7 @@ export function PRSemanticDigestCard({
             <div className="space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <Layers className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>核心改动</span>
+                <span>{t("digest.changes")}</span>
               </div>
               <ul className="space-y-2.5">
                 {digest.changes.map((item, idx) => (
@@ -143,7 +149,7 @@ export function PRSemanticDigestCard({
                                   key={fp}
                                   type="button"
                                   onClick={() => onJumpToFile(fp)}
-                                  title={`跳转到 Diff: ${fp}`}
+                                  title={t("digest.jumpDiff", { file: fp })}
                                   className="inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-2 py-0.5 font-mono-code text-[11px] text-muted-foreground transition-colors hover:border-[var(--ai-accent-border)] hover:text-foreground cursor-pointer"
                                 >
                                   <FileCode2 className="h-3 w-3 shrink-0" />

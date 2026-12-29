@@ -89,7 +89,7 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const { locale, toggleLocale, t } = useI18n();
   const role: UserRole = user?.role || "contributor";
-  const roleMeta = getRoleMeta(role);
+  const roleMeta = getRoleMeta(role, locale);
   const repoFullName =
     activeRepository?.full_name ||
     prs[0]?.repository_full_name ||
@@ -135,7 +135,7 @@ export function AppSidebar({
 
   return (
     <aside
-      aria-label="主导航"
+      aria-label={t("nav.mainNav")}
       style={{
         width: collapsed ? 64 : 236,
         transition: "width 220ms var(--ease-smooth-out)",
@@ -170,12 +170,12 @@ export function AppSidebar({
           </div>
 
           {!collapsed && (
-            <Tooltip content="收起侧栏 ([)" side="right">
+            <Tooltip content={t("nav.collapseSidebar")} side="right">
               <button
                 type="button"
                 onClick={onToggleCollapse}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-                aria-label="收起侧栏"
+                aria-label={t("nav.collapseSidebarLabel")}
               >
                 <PanelLeftClose className="h-4 w-4" />
               </button>
@@ -186,22 +186,22 @@ export function AppSidebar({
         {/* Search Trigger */}
         {collapsed ? (
           <div className="mb-4 flex flex-col items-center gap-1.5">
-            <Tooltip content="展开侧栏 ([)" side="right">
+            <Tooltip content={t("nav.expandSidebar")} side="right">
               <button
                 type="button"
                 onClick={onToggleCollapse}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-                aria-label="展开侧栏"
+                aria-label={t("nav.expandSidebarLabel")}
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             </Tooltip>
-            <Tooltip content="搜索 (⌘K)" side="right">
+            <Tooltip content={t("nav.searchShortcut")} side="right">
               <button
                 type="button"
                 onClick={onOpenCommandPalette}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-                aria-label="搜索"
+                aria-label={t("common.search")}
               >
                 <Search className="h-4 w-4" />
               </button>
@@ -216,7 +216,7 @@ export function AppSidebar({
             >
               <span className="inline-flex items-center gap-2">
                 <Search className="h-3.5 w-3.5" />
-                <span>搜索 PR...</span>
+                <span>{t("nav.searchPrPlaceholder")}</span>
               </span>
               <kbd className="font-mono-code text-xs text-muted-foreground">⌘K</kbd>
             </button>
@@ -224,7 +224,7 @@ export function AppSidebar({
         )}
 
         {/* Primary Nav (Linear Soft-Fill Style — Zero Hard Borders) */}
-        <nav className="space-y-1" aria-label="工作区">
+        <nav className="space-y-1" aria-label={t("nav.workspace")}>
           {visiblePrimaryNav.map((item) => {
             const Icon = item.icon;
             const active =
@@ -274,10 +274,10 @@ export function AppSidebar({
           <div className="mt-5">
             {!collapsed && (
               <div className="mb-1.5 px-2.5 text-xs font-medium text-muted-foreground">
-                管理
+                {t("nav.adminSection")}
               </div>
             )}
-            <nav className="space-y-1" aria-label="管理设置">
+            <nav className="space-y-1" aria-label={t("nav.adminNav")}>
               {adminNav.map((item) => {
                 const Icon = item.icon;
                 const active = activeView === item.id;
@@ -319,13 +319,13 @@ export function AppSidebar({
         {!collapsed && prs.length > 0 && (
           <div className="mt-6 flex min-h-0 flex-1 flex-col">
             <div className="mb-1.5 px-2.5 text-xs font-medium text-muted-foreground">
-              近期 PR
+              {t("nav.recentPrs")}
             </div>
 
             <div className="flex-1 space-y-0.5 overflow-y-auto">
               {prs.map((pr) => {
                 const isSelected = pr.id === activePrId && activeView === "studio";
-                const sm = getStageMeta(pr.review_stage);
+                const sm = getStageMeta(pr.review_stage, locale);
                 return (
                   <button
                     key={pr.id}
@@ -363,7 +363,7 @@ export function AppSidebar({
               className={`flex w-full items-center ${
                 collapsed ? "h-9 justify-center px-0" : "justify-between px-2 py-1.5"
               } rounded-lg text-[13px] transition-colors hover:bg-accent cursor-pointer`}
-              aria-label="账号菜单"
+              aria-label={t("nav.accountMenu")}
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-secondary font-mono-code text-xs font-semibold uppercase text-foreground">
@@ -397,7 +397,7 @@ export function AppSidebar({
                   </div>
                   {repoFullName && (
                     <div className="text-xs text-muted-foreground">
-                      仓库权限:{" "}
+                      {t("nav.repoPermission")}:{" "}
                       <span className="font-mono-code text-foreground">{repoPerm}</span>
                     </div>
                   )}
@@ -409,11 +409,11 @@ export function AppSidebar({
             {devAccounts.length > 0 && (
               <>
                 <div className="px-2.5 py-1 text-xs font-medium text-muted-foreground">
-                  切换账号
+                  {t("nav.switchAccount")}
                 </div>
                 {devAccounts.map((acc) => {
                   const isCurrent = user?.github_login === acc.github_login;
-                  const rm = getRoleMeta(acc.role);
+                  const rm = getRoleMeta(acc.role, locale);
                   return (
                     <DropdownMenuItem
                       key={acc.github_login}
@@ -464,7 +464,7 @@ export function AppSidebar({
               <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
                 <span>{t("common.language")}</span>
                 <span className="font-mono-code text-xs text-muted-foreground">
-                  {locale === "zh-CN" ? "中 → EN" : "EN → 中"}
+                  {locale === "zh-CN" ? "EN" : "中文"}
                 </span>
               </div>
             </DropdownMenuItem>

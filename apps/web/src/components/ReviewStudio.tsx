@@ -110,6 +110,24 @@ interface ReviewStudioProps {
     status: FindingResolutionStatus,
     note?: string
   ) => void;
+  onEditFinding: (
+    findingId: string,
+    payload: {
+      title: string;
+      body_markdown: string;
+      suggested_code: string;
+      severity: "P0" | "P1" | "P2";
+    }
+  ) => Promise<void>;
+  onCreateManualFinding: (payload: {
+    file_path: string;
+    line_start: number;
+    line_end?: number;
+    severity: "P0" | "P1" | "P2";
+    title: string;
+    body_markdown: string;
+    suggested_code?: string;
+  }) => Promise<void>;
   onToggleSelectFinding: (id: string) => void;
   onSelectFindingBatch: (ids: string[]) => void;
   onPublishSelected: (event: "COMMENT" | "REQUEST_CHANGES") => void;
@@ -125,9 +143,10 @@ function formatCompactTokens(tokens: number): string {
 }
 
 function PRStateIcon({ pr }: { pr: PullRequestItem }) {
+  const { t } = useI18n();
   if (pr.state === "merged") {
     return (
-      <Tooltip content="已合并 (Merged)">
+      <Tooltip content={t("prs.stateMerged")}>
         <span className="inline-flex items-center">
           <GitMerge className="h-4 w-4 text-[#a371f7]" />
         </span>
@@ -136,7 +155,7 @@ function PRStateIcon({ pr }: { pr: PullRequestItem }) {
   }
   if (pr.state === "closed") {
     return (
-      <Tooltip content="已关闭 (Closed)">
+      <Tooltip content={t("prs.stateClosed")}>
         <span className="inline-flex items-center">
           <GitPullRequestClosed className="h-4 w-4 text-[var(--tone-rose)]" />
         </span>
@@ -145,7 +164,7 @@ function PRStateIcon({ pr }: { pr: PullRequestItem }) {
   }
   if (pr.draft) {
     return (
-      <Tooltip content="草稿 PR (Draft)">
+      <Tooltip content={t("prs.stateDraft")}>
         <span className="inline-flex items-center">
           <GitPullRequestDraft className="h-4 w-4 text-muted-foreground" />
         </span>
@@ -153,7 +172,7 @@ function PRStateIcon({ pr }: { pr: PullRequestItem }) {
     );
   }
   return (
-    <Tooltip content="开启中 (Open)">
+    <Tooltip content={t("prs.stateOpen")}>
       <span className="inline-flex items-center">
         <GitPullRequest className="h-4 w-4 text-[var(--tone-emerald)]" />
       </span>
@@ -191,6 +210,8 @@ export function ReviewStudio({
   onApprovePullRequest,
   onMergePullRequest,
   onResolveFinding,
+  onEditFinding,
+  onCreateManualFinding,
   onToggleSelectFinding,
   onSelectFindingBatch,
   onPublishSelected,
@@ -198,7 +219,7 @@ export function ReviewStudio({
   onPublishConflict,
   onNotify,
 }: ReviewStudioProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [lens, setLens] = useState<StudioLens>("walkthrough");
   const [focusFile, setFocusFile] = useState<string | null>(null);
   const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
@@ -274,25 +295,25 @@ export function ReviewStudio({
 
   const ciPillLabel =
     ciActionRequiredCount > 0 && ciFailingCount === 0
-      ? `CI 待审批 (${ciActionRequiredCount})`
+      ? t("studio.ciPillActionRequired", { count: ciActionRequiredCount })
       : ciFailingCount > 0
-        ? `CI 失败 (${ciFailingCount})`
+        ? t("studio.ciPillFailing", { count: ciFailingCount })
         : ciTotalCount > 0 && ciPassedCount === ciTotalCount
-          ? `CI 通过 (${ciPassedCount}/${ciTotalCount})`
+          ? t("studio.ciPillPassed", { passed: ciPassedCount, total: ciTotalCount })
           : ciTotalCount > 0
             ? `CI ${ciPassedCount}/${ciTotalCount}`
             : `CI ${ciOverall}`;
 
   const ruleSourceLabel =
     approval?.rule_source === "asf_yaml"
-      ? ".asf.yaml 分支保护"
+      ? t("studio.ruleSourceAsf")
       : approval?.rule_source === "branch_protection"
-        ? "GitHub 分支保护"
+        ? t("studio.ruleSourceBranch")
         : approval?.rule_source === "ruleset"
-          ? "GitHub Ruleset"
+          ? t("studio.ruleSourceRuleset")
           : approval?.rule_source === "github_inferred"
-            ? "GitHub 保护推断"
-            : "默认规则";
+            ? t("studio.ruleSourceInferred")
+            : t("studio.ruleSourceDefault");
 
   const renderApprovalBadge = () => {
     if (!approval || pr.state !== "open") return null;
@@ -305,18 +326,18 @@ export function ReviewStudio({
     let label = "";
     if (changesCnt > 0 || approval.review_decision === "CHANGES_REQUESTED") {
       tone = "scarlet";
-      label = "要求修改";
+      label = t("studio.changesRequested");
     } else if (reqCnt > 0) {
       tone = approval.approvals_satisfied ? "emerald" : "amber";
       label = approval.approvals_satisfied
-        ? `已批准 ${validCnt}/${reqCnt}`
-        : `待批准 ${validCnt}/${reqCnt}`;
+        ? t("studio.approvedRatio", { valid: validCnt, req: reqCnt })
+        : t("studio.pendingApprovalRatio", { valid: validCnt, req: reqCnt });
     } else if (validCnt > 0) {
       tone = "emerald";
-      label = `已批准 ${validCnt}`;
+      label = t("studio.approvedCount", { valid: validCnt });
     } else if (approval.review_decision === "REVIEW_REQUIRED") {
       tone = "amber";
-      label = "待批准";
+      label = t("studio.pendingApproval");
     } else {
       return null;
     }
@@ -327,7 +348,7 @@ export function ReviewStudio({
           <button
             type="button"
             className="cursor-pointer transition-opacity hover:opacity-85"
-            title="点击查看 Approve 详情与合入门槛校验"
+            title={t("studio.approvalTooltip")}
           >
             <QuietBadge tone={tone} dot className="font-mono-code">
               {label}
@@ -337,7 +358,9 @@ export function ReviewStudio({
         <PopoverContent align="start" className="w-80">
           <div className="space-y-3 text-[13px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-foreground">Approve 合入门槛</span>
+              <span className="font-semibold text-foreground">
+                {t("studio.approvalThresholdTitle")}
+              </span>
               <span className="rounded bg-secondary px-1.5 py-0.5 font-mono-code text-[11px] text-muted-foreground">
                 {ruleSourceLabel}
               </span>
@@ -346,20 +369,22 @@ export function ReviewStudio({
             <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
               {reqCnt > 0 ? (
                 <span>
-                  目标分支 <code className="font-mono-code text-foreground">{pr.base_branch}</code>{" "}
-                  需要至少 <strong className="text-foreground">{reqCnt}</strong> 个具备仓库写权限的
-                  Approve（当前有效{" "}
-                  <strong className="text-foreground">
-                    {validCnt}/{reqCnt}
-                  </strong>
-                  {ineligCnt > 0 ? `，另有 ${ineligCnt} 个不计入` : ""}）。
+                  {t("studio.approvalThresholdDesc", {
+                    branch: pr.base_branch,
+                    req: reqCnt,
+                    valid: validCnt,
+                    extra:
+                      ineligCnt > 0
+                        ? t("studio.approvalExtraIneligible", { count: ineligCnt })
+                        : "",
+                  })}
                 </span>
               ) : (
-                <span>当前分支未配置强制 Approve 人数门槛。</span>
+                <span>{t("studio.approvalNoThreshold")}</span>
               )}
               {approval.dismiss_stale_reviews && (
                 <div className="mt-1 text-[11px] text-muted-foreground">
-                  已开启新提交自动失效旧 Approve（dismiss stale reviews）。
+                  {t("studio.dismissStaleNote")}
                 </div>
               )}
             </div>
@@ -377,20 +402,20 @@ export function ReviewStudio({
                         {rv.state === "APPROVED" ? (
                           rv.counts_toward_merge ? (
                             <span className="rounded bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-emerald-fg)]">
-                              计入合入门槛
+                              {t("studio.countsTowardMerge")}
                             </span>
                           ) : (
                             <span className="rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-amber-fg)]">
-                              不计入
+                              {t("studio.notCounted")}
                             </span>
                           )
                         ) : rv.state === "CHANGES_REQUESTED" ? (
                           <span className="rounded bg-[var(--tone-rose-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-rose-fg)]">
-                            要求修改
+                            {t("studio.changesRequested")}
                           </span>
                         ) : (
                           <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            已失效
+                            {t("studio.dismissed")}
                           </span>
                         )}
                       </div>
@@ -405,7 +430,7 @@ export function ReviewStudio({
               </div>
             ) : (
               <div className="py-1 text-xs text-muted-foreground">
-                暂无维护者提交 Approve / Changes Requested。
+                {t("studio.noApprovers")}
               </div>
             )}
           </div>
@@ -422,7 +447,9 @@ export function ReviewStudio({
           <span>
             <Button type="button" variant="outline" size="sm" disabled>
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-              <span className="text-[var(--tone-emerald-fg)]">已 Approve</span>
+              <span className="text-[var(--tone-emerald-fg)]">
+                {t("studio.alreadyApproved")}
+              </span>
             </Button>
           </span>
         </Tooltip>
@@ -453,18 +480,20 @@ export function ReviewStudio({
             title={approval.viewer_approve_reason}
           >
             <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-            <span>{isApprovingPr ? "提交中..." : "Approve"}</span>
+            <span>{isApprovingPr ? t("studio.submitting") : "Approve"}</span>
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-80">
           <div className="space-y-3 text-[13px]">
             <div className="space-y-1">
-              <div className="font-semibold text-foreground">批准此 Pull Request</div>
+              <div className="font-semibold text-foreground">
+                {t("studio.approveTitle")}
+              </div>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                将以你的 GitHub 账号{" "}
-                <strong className="font-mono-code text-foreground">@{user?.github_login}</strong>{" "}
-                提交 <strong className="text-foreground">Approve</strong>（具备写权限，计入{" "}
-                <code className="font-mono-code text-foreground">{pr.base_branch}</code> 合入门槛）。
+                {t("studio.approveDesc", {
+                  login: user?.github_login || "self",
+                  branch: pr.base_branch,
+                })}
               </p>
             </div>
 
@@ -472,7 +501,7 @@ export function ReviewStudio({
               rows={2}
               value={approveBody}
               onChange={(e) => setApproveBody(e.target.value)}
-              placeholder="可选：填写批准评语（例如 LGTM）"
+              placeholder={t("studio.approvePlaceholder")}
               className="w-full resize-none rounded-lg border border-border bg-code-bg px-3 py-2 text-xs text-foreground outline-none focus:border-ring"
             />
 
@@ -491,7 +520,11 @@ export function ReviewStudio({
             >
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>
-                {isApprovingPr ? "正在提交..." : `以 @${user?.github_login} 确认 Approve`}
+                {isApprovingPr
+                  ? t("studio.submitting")
+                  : t("studio.confirmApprove", {
+                      login: user?.github_login || "self",
+                    })}
               </span>
             </Button>
           </div>
@@ -520,7 +553,7 @@ export function ReviewStudio({
               disabled={busyAction === `merge-pr-${pr.id}`}
             >
               <GitMerge className="h-3.5 w-3.5" />
-              <span>合并 PR</span>
+              <span>{t("studio.mergePrBtn")}</span>
             </Button>
           ) : (
             <Button
@@ -531,7 +564,12 @@ export function ReviewStudio({
             >
               <Lock className="h-3.5 w-3.5 text-muted-foreground" />
               <span>
-                {totalGateCount > 0 ? `合并 (${passedGateCount}/${totalGateCount})` : "合并"}
+                {totalGateCount > 0
+                  ? t("studio.mergeGated", {
+                      passed: passedGateCount,
+                      total: totalGateCount,
+                    })
+                  : t("studio.mergeBtn")}
               </span>
             </Button>
           )}
@@ -540,7 +578,9 @@ export function ReviewStudio({
           <div className="space-y-3 text-[13px]">
             <div className="flex items-center justify-between gap-2">
               <span className="font-semibold text-foreground">
-                {pr.can_merge ? "合并门禁全部通过" : "合并门禁未完全满足"}
+                {pr.can_merge
+                  ? t("studio.mergeAllPassed")
+                  : t("studio.mergeNotReady")}
               </span>
               {totalGateCount > 0 && (
                 <span className="font-mono-code text-xs text-muted-foreground">
@@ -577,7 +617,7 @@ export function ReviewStudio({
                             }}
                             className="shrink-0 font-medium text-[var(--tone-emerald-fg)] hover:underline cursor-pointer"
                           >
-                            立即 Approve
+                            {t("studio.approveNow")}
                           </button>
                         )}
                         {!chk.passed &&
@@ -592,7 +632,7 @@ export function ReviewStudio({
                               }}
                               className="shrink-0 font-medium text-[var(--tone-amber-fg)] hover:underline cursor-pointer"
                             >
-                              批准 CI
+                              {t("studio.approveCiShort")}
                             </button>
                           )}
                       </div>
@@ -607,7 +647,7 @@ export function ReviewStudio({
               <>
                 <div className="space-y-1.5 pt-1">
                   <select
-                    aria-label="合并方式"
+                    aria-label={t("studio.mergeMethodAria")}
                     value={effectiveMergeMethod}
                     onChange={(e) =>
                       setMergeMethod(e.target.value as "squash" | "merge" | "rebase")
@@ -636,14 +676,17 @@ export function ReviewStudio({
                   <GitMerge className="h-3.5 w-3.5" />
                   <span>
                     {busyAction === `merge-pr-${pr.id}`
-                      ? "正在合并..."
-                      : `以 @${user?.github_login} 合并 (${effectiveMergeMethod})`}
+                      ? t("studio.merging")
+                      : t("studio.mergeAsBtn", {
+                          login: user?.github_login || "self",
+                          method: effectiveMergeMethod,
+                        })}
                   </span>
                 </Button>
               </>
             ) : (
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                满足上方所有阻断条件后自动解锁合并；合并前系统会再次向 GitHub 实时复核保护规则。
+                {t("studio.mergeUnlockNote")}
               </p>
             )}
           </div>
@@ -678,7 +721,7 @@ export function ReviewStudio({
               </span>
 
               <QuietBadge tone="neutral" dot>
-                待审查
+                {t("studio.pendingReview")}
               </QuietBadge>
 
               {pr.draft && <QuietBadge tone="neutral">Draft</QuietBadge>}
@@ -688,10 +731,10 @@ export function ReviewStudio({
                   type="button"
                   onClick={() => setLens("patch-ci")}
                   className="cursor-pointer transition-opacity hover:opacity-85"
-                  title="点击前往主干合并冲突工作台"
+                  title={t("studio.conflictWorkbenchTip")}
                 >
                   <QuietBadge tone="scarlet" dot>
-                    合并冲突
+                    {t("studio.mergeConflict")}
                   </QuietBadge>
                 </button>
               )}
@@ -700,7 +743,7 @@ export function ReviewStudio({
                 type="button"
                 onClick={() => setLens("patch-ci")}
                 className="cursor-pointer transition-opacity hover:opacity-85"
-                title="点击查看 CI 详情与 AI 失败诊断"
+                title={t("studio.ciDetailTip")}
               >
                 <QuietBadge tone={ct} dot className="font-mono-code">
                   {ciPillLabel}
@@ -723,14 +766,14 @@ export function ReviewStudio({
             </div>
 
             <div className="flex items-center gap-2">
-              <Tooltip content="从 GitHub 同步最新提交、时间线与 CI 状态">
+              <Tooltip content={t("studio.refreshPrTip")}>
                 <Button
                   type="button"
                   variant="outline"
                   size="icon"
                   disabled={isRefreshBusy}
                   onClick={onRefreshFromGitHub}
-                  aria-label="刷新 PR"
+                  aria-label={t("studio.refreshPrAria")}
                 >
                   <RefreshCw className={`h-4 w-4 ${isRefreshBusy ? "animate-spin" : ""}`} />
                 </Button>
@@ -739,8 +782,8 @@ export function ReviewStudio({
               <Tooltip
                 content={
                   pr.draft
-                    ? "当前 PR 处于草稿 (Draft) 状态，作者转为 Ready for review 后方可发起审查"
-                    : "启动 DeepAgents 对该 PR 进行深度代码与分布式事务审查"
+                    ? t("prs.draftDisabledTooltip")
+                    : t("studio.startReviewTip")
                 }
               >
                 <span>
@@ -752,11 +795,11 @@ export function ReviewStudio({
                     onClick={onStartOrReReview}
                   >
                     {isReviewBusy ? (
-                      <MatrixLoader label="正在拉取主干并审查..." />
+                      <MatrixLoader label={t("studio.startingReview")} />
                     ) : (
                       <>
                         {pr.draft ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                        <span>开始 AI 审查</span>
+                        <span>{t("studio.startAiReview")}</span>
                       </>
                     )}
                   </Button>
@@ -795,24 +838,24 @@ export function ReviewStudio({
             options={[
               {
                 id: "walkthrough",
-                label: "PR 概览",
+                label: t("studio.tabOverview"),
                 icon: <FileText className="h-4 w-4" />,
               },
               {
                 id: "diff",
-                label: "代码 Diff",
+                label: t("studio.tabDiff"),
                 count: diffSections.length || undefined,
                 icon: <Code2 className="h-4 w-4" />,
               },
               {
                 id: "timeline",
-                label: "动态时间线",
+                label: t("studio.tabTimeline"),
                 count: timelineCount || undefined,
                 icon: <MessageSquare className="h-4 w-4" />,
               },
               {
                 id: "patch-ci",
-                label: "CI 与冲突",
+                label: t("studio.tabPatchCi"),
                 count:
                   ciFailingCount +
                     (pr.has_conflict ? Math.max(1, prConflicts.length) : prConflicts.length) ||
@@ -838,10 +881,10 @@ export function ReviewStudio({
                   <div className="flex items-center gap-2.5 text-[13.5px] font-medium text-[var(--tone-rose-fg)]">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     <span>
-                      当前 PR 与目标主干 {pr.base_branch} 存在合并冲突
+                      {t("studio.conflictBannerPrefix", { branch: pr.base_branch })}
                       {prConflicts.length > 0
-                        ? "（已生成 AI 消解预览草案，待人工确认）"
-                        : "，可让 AI 语义分析并生成消解预览草案。"}
+                        ? t("studio.conflictBannerHasDraft")
+                        : t("studio.conflictBannerNoDraft")}
                     </span>
                   </div>
                   <Button
@@ -851,7 +894,11 @@ export function ReviewStudio({
                     onClick={() => setLens("patch-ci")}
                   >
                     <GitMerge className="h-3.5 w-3.5" />
-                    <span>{prConflicts.length > 0 ? "查看消解草案" : "去处理冲突"}</span>
+                    <span>
+                      {prConflicts.length > 0
+                        ? t("studio.viewDraft")
+                        : t("studio.resolveConflict")}
+                    </span>
                   </Button>
                 </div>
               )}
@@ -861,7 +908,7 @@ export function ReviewStudio({
                   <div className="flex items-center gap-2.5 text-[13.5px] font-medium text-[var(--tone-amber-fg)]">
                     <Clock className="h-4 w-4 shrink-0" />
                     <span>
-                      首次贡献者 PR：{ciActionRequiredCount} 个 GitHub Actions 工作流等待仓库维护者审批运行。
+                      {t("studio.firstTimeCiBanner", { count: ciActionRequiredCount })}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -874,7 +921,11 @@ export function ReviewStudio({
                         onClick={onApproveCI}
                       >
                         <Play className="h-3.5 w-3.5" />
-                        <span>{isApprovingCI ? "正在批准..." : "批准并运行 CI"}</span>
+                        <span>
+                          {isApprovingCI
+                            ? t("studio.approvingShort")
+                            : t("studio.approveAndRunCi")}
+                        </span>
                       </Button>
                     )}
                     <Button
@@ -883,7 +934,7 @@ export function ReviewStudio({
                       size="sm"
                       onClick={() => setLens("patch-ci")}
                     >
-                      <span>查看工作流</span>
+                      <span>{t("studio.viewWorkflows")}</span>
                     </Button>
                   </div>
                 </div>
@@ -894,10 +945,10 @@ export function ReviewStudio({
                   <div className="flex items-center gap-2.5 text-[13.5px] font-medium text-[var(--tone-rose-fg)]">
                     <XCircle className="h-4 w-4 shrink-0" />
                     <span>
-                      检测到 {ciFailingCount} 项 CI 检查失败
+                      {t("studio.ciFailBanner", { count: ciFailingCount })}
                       {effectiveCi?.ai_diagnosis?.status === "COMPLETED"
-                        ? "（AI 已自动完成失败根因分析）"
-                        : "（AI 正在自动分析失败日志...）"}
+                        ? t("studio.ciFailDiagDone")
+                        : t("studio.ciFailDiagRunning")}
                     </span>
                   </div>
                   <Button
@@ -907,7 +958,7 @@ export function ReviewStudio({
                     onClick={() => setLens("patch-ci")}
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                    <span>查看 CI 与 AI 诊断</span>
+                    <span>{t("studio.viewCiAndDiag")}</span>
                   </Button>
                 </div>
               )}
@@ -926,7 +977,7 @@ export function ReviewStudio({
                 <div className="surface-card rounded-xl p-5">
                   <div className="mb-3 flex items-center justify-between gap-2 border-b border-border pb-3">
                     <span className="text-[14px] font-semibold text-foreground">
-                      作者原始 PR 说明
+                      {t("studio.authorPrDesc")}
                     </span>
                     <span className="font-mono-code text-xs text-muted-foreground">
                       @{pr.author_login}
@@ -936,7 +987,7 @@ export function ReviewStudio({
                 </div>
               ) : (
                 <div className="surface-card rounded-xl p-6 text-center text-sm text-muted-foreground">
-                  作者未填写 PR 描述，可切换到「代码 Diff」或「动态时间线」查看变更与互动记录。
+                  {t("studio.noPrDescHint")}
                 </div>
               )}
             </div>
@@ -948,10 +999,12 @@ export function ReviewStudio({
               findings={[]}
               selectedIds={[]}
               viewerLogin={user?.github_login}
+              canMarkFalsePositive={canMarkFalsePositive}
               readOnlyPreview
               onToggleSelect={() => {}}
               onSelectBatch={() => {}}
               onPublishSelected={() => {}}
+              onCreateManualFinding={onCreateManualFinding}
               isPublishing={false}
               darkTheme={darkTheme}
               focusFile={focusFile}
@@ -1006,7 +1059,7 @@ export function ReviewStudio({
    * ──────────────────────────────────────────────────────────────────────── */
   const isRunActive = detail.status === "QUEUED" || detail.status === "RUNNING";
   const isRunFailed = detail.status === "FAILED";
-  const verdict = getVerdictMeta(detail.merge_verdict);
+  const verdict = getVerdictMeta(detail.merge_verdict, locale);
   const ws = detail.workspace || pr.workspace;
   const wsTone = workspaceTone(ws?.status);
   const ct = ciTone(ciOverall);
@@ -1073,15 +1126,17 @@ export function ReviewStudio({
 
               {pr.state === "merged" ? (
                 <QuietBadge tone="emerald" dot>
-                  {`已由 @${pr.merged_by_login || "maintainer"} 合并`}
+                  {t("studio.mergedByBadge", {
+                    login: pr.merged_by_login || "maintainer",
+                  })}
                 </QuietBadge>
               ) : isRunActive ? (
                 <QuietBadge tone="cobalt" dot pulse>
-                  AI 审查中
+                  {t("studio.reviewing")}
                 </QuietBadge>
               ) : isRunFailed ? (
                 <QuietBadge tone="scarlet" dot>
-                  审查失败
+                  {t("studio.reviewFailed")}
                 </QuietBadge>
               ) : (
                 <QuietBadge tone={verdict.tone} dot>
@@ -1094,10 +1149,10 @@ export function ReviewStudio({
                   type="button"
                   onClick={() => setLens("patch-ci")}
                   className="cursor-pointer transition-opacity hover:opacity-85"
-                  title="点击前往主干合并冲突工作台"
+                  title={t("studio.conflictWorkbenchTip")}
                 >
                   <QuietBadge tone="scarlet" dot>
-                    合并冲突
+                    {t("studio.mergeConflict")}
                   </QuietBadge>
                 </button>
               )}
@@ -1106,7 +1161,7 @@ export function ReviewStudio({
                 type="button"
                 onClick={() => setLens("patch-ci")}
                 className="cursor-pointer transition-opacity hover:opacity-85"
-                title="点击查看 CI 检查详情与 AI 诊断"
+                title={t("studio.ciDetailTip")}
               >
                 <QuietBadge tone={ct} dot className="font-mono-code">
                   {ciPillLabel}
@@ -1129,14 +1184,14 @@ export function ReviewStudio({
                       className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/70 px-2.5 py-0.5 text-xs text-foreground hover:bg-accent cursor-pointer"
                     >
                       <History className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>{`第 ${activeRunNumber} 轮`}</span>
+                      <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
                       <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="w-60">
                     {runHistory.map((rh, idx) => {
                       const rNum = runHistory.length - idx;
-                      const vm = getVerdictMeta(rh.merge_verdict);
+                      const vm = getVerdictMeta(rh.merge_verdict, locale);
                       return (
                         <DropdownMenuItem
                           key={rh.id}
@@ -1145,7 +1200,10 @@ export function ReviewStudio({
                           <StatusDot tone={vm.tone} />
                           <div className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs">
                             <span className="font-mono-code">
-                              {`第 ${rNum} 轮 · ${(rh.head_sha || "").slice(0, 7)}`}
+                              {t("studio.roundEntry", {
+                                n: rNum,
+                                sha: (rh.head_sha || "").slice(0, 7),
+                              })}
                             </span>
                             <span className="text-muted-foreground">
                               {`@${rh.triggered_by_login || "bot"}`}
@@ -1174,14 +1232,14 @@ export function ReviewStudio({
             {/* Right Action Bar */}
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               {pr.state === "open" && (
-                <Tooltip content="从 GitHub 同步该 PR 最新提交与 CI 状态">
+                <Tooltip content={t("studio.refreshPrTip")}>
                   <Button
                     type="button"
                     variant="outline"
                     size="icon"
                     disabled={isRefreshBusy}
                     onClick={onRefreshFromGitHub}
-                    aria-label="从 GitHub 刷新 PR"
+                    aria-label={t("studio.refreshPrAria")}
                   >
                     <RefreshCw
                       className={`h-4 w-4 ${isRefreshBusy ? "animate-spin" : ""}`}
@@ -1197,42 +1255,50 @@ export function ReviewStudio({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      title="本轮审查 Token 与预估 API 费用明细"
+                      title={t("studio.tokenCostTip")}
                     >
                       <Coins className="h-3.5 w-3.5 text-muted-foreground" />
                       <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
                         {formatCompactTokens(detail.token_usage.total_tokens || 0)}
-                        {typeof detail.token_usage.estimated_cost_cny === "number"
-                          ? ` · ¥${detail.token_usage.estimated_cost_cny.toFixed(2)}`
-                          : typeof detail.token_usage.estimated_cost_usd === "number"
-                            ? ` · $${detail.token_usage.estimated_cost_usd.toFixed(2)}`
-                            : ""}
+                        {locale === "en-US" &&
+                        typeof detail.token_usage.estimated_cost_usd === "number"
+                          ? ` · $${detail.token_usage.estimated_cost_usd.toFixed(3)}`
+                          : typeof detail.token_usage.estimated_cost_cny === "number"
+                            ? ` · ¥${detail.token_usage.estimated_cost_cny.toFixed(2)}`
+                            : typeof detail.token_usage.estimated_cost_usd === "number"
+                              ? ` · $${detail.token_usage.estimated_cost_usd.toFixed(2)}`
+                              : ""}
                       </span>
                     </Button>
                   </PopoverTrigger>
                   <PopoverContent align="end" className="w-80">
                     <div className="space-y-3 text-[13px]">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-foreground">本轮 Token 与成本</span>
+                        <span className="font-semibold text-foreground">
+                          {t("studio.tokenCostTitle")}
+                        </span>
                         <span className="font-mono-code text-xs font-semibold text-foreground">
-                          {typeof detail.token_usage.estimated_cost_cny === "number"
-                            ? `≈ ¥${detail.token_usage.estimated_cost_cny.toFixed(2)}`
-                            : ""}
                           {typeof detail.token_usage.estimated_cost_usd === "number"
-                            ? ` ($${detail.token_usage.estimated_cost_usd.toFixed(3)})`
+                            ? `$${detail.token_usage.estimated_cost_usd.toFixed(3)}`
+                            : ""}
+                          {locale !== "en-US" &&
+                          typeof detail.token_usage.estimated_cost_cny === "number"
+                            ? ` (≈ ¥${detail.token_usage.estimated_cost_cny.toFixed(2)})`
                             : ""}
                         </span>
                       </div>
 
                       <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
                         <div className="flex justify-between">
-                          <span>LLM 调用次数</span>
+                          <span>{t("studio.llmCalls")}</span>
                           <span className="font-mono-code tabular-nums text-foreground">
-                            {detail.token_usage.total_calls || 0} 次
+                            {t("studio.callsUnit", {
+                              n: detail.token_usage.total_calls || 0,
+                            })}
                           </span>
                         </div>
                         <div className="flex justify-between">
-                          <span>新输入 / 缓存命中</span>
+                          <span>{t("studio.inputVsCache")}</span>
                           <span className="font-mono-code tabular-nums text-foreground">
                             {formatCompactTokens(detail.token_usage.uncached_input_tokens || 0)} /{" "}
                             {formatCompactTokens(detail.token_usage.cached_input_tokens || 0)} (
@@ -1240,7 +1306,7 @@ export function ReviewStudio({
                           </span>
                         </div>
                         <div className="flex justify-between">
-                          <span>输出 (含推理)</span>
+                          <span>{t("studio.outputWithReasoning")}</span>
                           <span className="font-mono-code tabular-nums text-foreground">
                             {formatCompactTokens(detail.token_usage.output_tokens || 0)} (
                             {formatCompactTokens(detail.token_usage.reasoning_tokens || 0)})
@@ -1252,7 +1318,7 @@ export function ReviewStudio({
                         Object.keys(detail.token_usage.by_model).length > 0 && (
                           <div className="space-y-1.5">
                             <div className="text-[11px] font-medium text-muted-foreground">
-                              按模型分布
+                              {t("studio.byModel")}
                             </div>
                             <div className="space-y-1">
                               {Object.entries(detail.token_usage.by_model).map(([m, stat]) => (
@@ -1262,7 +1328,7 @@ export function ReviewStudio({
                                 >
                                   <span className="font-mono-code text-foreground">{m}</span>
                                   <span className="font-mono-code tabular-nums text-muted-foreground">
-                                    {stat.calls}次 · {formatCompactTokens(stat.total_tokens)} · $
+                                    {stat.calls}x · {formatCompactTokens(stat.total_tokens)} · $
                                     {stat.estimated_cost_usd.toFixed(3)}
                                   </span>
                                 </div>
@@ -1275,7 +1341,7 @@ export function ReviewStudio({
                         Object.keys(detail.token_usage.by_agent).length > 0 && (
                           <div className="space-y-1.5">
                             <div className="text-[11px] font-medium text-muted-foreground">
-                              按智能体分布
+                              {t("studio.byAgent")}
                             </div>
                             <div className="space-y-1">
                               {Object.entries(detail.token_usage.by_agent).map(([ag, stat]) => (
@@ -1285,7 +1351,7 @@ export function ReviewStudio({
                                 >
                                   <span className="font-mono-code text-foreground/90">{ag}</span>
                                   <span className="font-mono-code tabular-nums text-muted-foreground">
-                                    {stat.calls}次 · {formatCompactTokens(stat.total_tokens)} · $
+                                    {stat.calls}x · {formatCompactTokens(stat.total_tokens)} · $
                                     {stat.estimated_cost_usd.toFixed(3)}
                                   </span>
                                 </div>
@@ -1305,38 +1371,38 @@ export function ReviewStudio({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      title="工作区容器状态"
+                      title={t("studio.workspaceTip")}
                     >
                       <StatusDot tone={wsTone} pulse={ws.status === "ACTIVE"} />
                       <Box className="h-3.5 w-3.5 text-muted-foreground" />
                       <span className="font-mono-code text-xs text-muted-foreground">
                         {ws.status === "DESTROYED"
-                          ? "已销毁"
-                          : formatCountdown(ws.remaining_ttl_seconds)}
+                          ? t("studio.destroyed")
+                          : formatCountdown(ws.remaining_ttl_seconds, locale)}
                       </span>
                     </Button>
                   </PopoverTrigger>
                   <PopoverContent align="end">
                     <div className="space-y-3 text-[13px]">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold">审查工作区</span>
+                        <span className="font-semibold">{t("studio.workspaceTitle")}</span>
                         <QuietBadge tone={wsTone} dot>
                           {ws.status}
                         </QuietBadge>
                       </div>
                       <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
                         <div className="flex justify-between">
-                          <span>自动清理倒计时</span>
+                          <span>{t("studio.autoCleanupTtl")}</span>
                           <span className="font-mono-code text-foreground">
                             {ws.status === "DESTROYED"
-                              ? "已销毁"
-                              : formatCountdown(ws.remaining_ttl_seconds)}
+                              ? t("studio.destroyed")
+                              : formatCountdown(ws.remaining_ttl_seconds, locale)}
                           </span>
                         </div>
                         <div className="flex justify-between">
-                          <span>复用唤醒次数</span>
+                          <span>{t("studio.reactivationCount")}</span>
                           <span className="font-mono-code text-foreground">
-                            {ws.reactivation_count} 次
+                            {ws.reactivation_count}
                           </span>
                         </div>
                       </div>
@@ -1351,7 +1417,7 @@ export function ReviewStudio({
                               disabled={busyAction === "ws-suspend"}
                               onClick={() => onWorkspaceAction(ws.id, "suspend")}
                             >
-                              <PauseCircle className="h-3.5 w-3.5" /> 挂起
+                              <PauseCircle className="h-3.5 w-3.5" /> {t("studio.suspend")}
                             </Button>
                           )}
                           <Button
@@ -1362,7 +1428,7 @@ export function ReviewStudio({
                             disabled={busyAction === "ws-destroy"}
                             onClick={() => onWorkspaceAction(ws.id, "destroy")}
                           >
-                            <Trash2 className="h-3.5 w-3.5" /> 销毁
+                            <Trash2 className="h-3.5 w-3.5" /> {t("studio.destroy")}
                           </Button>
                         </div>
                       )}
@@ -1387,15 +1453,20 @@ export function ReviewStudio({
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${isReviewBusy ? "animate-spin" : ""}`}
                           />
-                          <span>{isReviewBusy ? "审查中..." : "重新审查"}</span>
+                          <span>
+                            {isReviewBusy ? t("prs.reviewing") : t("prs.reReview")}
+                          </span>
                         </>
                       ) : (
                         <>
                           <Lock className="h-3.5 w-3.5 text-muted-foreground" />
                           <span>
                             {pr.total_findings_count > 0
-                              ? `重新审查 (${handledFindingsCount}/${pr.total_findings_count})`
-                              : "重新审查"}
+                              ? t("studio.reReviewProgress", {
+                                  handled: handledFindingsCount,
+                                  total: pr.total_findings_count,
+                                })
+                              : t("prs.reReview")}
                           </span>
                         </>
                       )}
@@ -1415,7 +1486,7 @@ export function ReviewStudio({
                 onClick={onToggleTraceDrawer}
               >
                 <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>AI 助手</span>
+                <span>{t("studio.aiAssistant")}</span>
               </Button>
             </div>
           </div>
@@ -1449,25 +1520,25 @@ export function ReviewStudio({
             options={[
               {
                 id: "walkthrough",
-                label: "审查报告",
+                label: t("studio.tabReport"),
                 count: !isRunActive && detail.findings.length ? detail.findings.length : undefined,
                 icon: <FileText className="h-4 w-4" />,
               },
               {
                 id: "diff",
-                label: "代码 Diff",
+                label: t("studio.tabDiff"),
                 count: diffSections.length || undefined,
                 icon: <Code2 className="h-4 w-4" />,
               },
               {
                 id: "timeline",
-                label: "动态时间线",
+                label: t("studio.tabTimeline"),
                 count: timelineCount || undefined,
                 icon: <MessageSquare className="h-4 w-4" />,
               },
               {
                 id: "patch-ci",
-                label: "CI 与冲突",
+                label: t("studio.tabPatchCi"),
                 count: patchAndCiCount || undefined,
                 icon:
                   failingCiCount > 0 ? (
@@ -1509,7 +1580,7 @@ export function ReviewStudio({
                   <section className="surface-card rounded-xl p-5">
                     <div className="mb-3 flex items-center justify-between gap-2 border-b border-border pb-3">
                       <h2 className="text-[14px] font-semibold text-foreground">
-                        作者原始 PR 说明
+                        {t("studio.authorPrDesc")}
                       </h2>
                       <span className="font-mono-code text-xs text-muted-foreground">
                         @{pr.author_login}
@@ -1521,7 +1592,7 @@ export function ReviewStudio({
                       </div>
                     ) : (
                       <p className="py-4 text-sm text-muted-foreground">
-                        作者未填写 PR 描述。
+                        {t("studio.noPrDesc")}
                       </p>
                     )}
                   </section>
@@ -1539,7 +1610,7 @@ export function ReviewStudio({
                     <div className="surface-card space-y-3 rounded-xl border-[var(--ai-accent-border)] bg-[var(--ai-accent-soft)]/35 px-5 py-5">
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <MatrixLoader
-                          label="DeepAgents 正在隔离沙箱中深度分析代码、CI 状态与分布式事务不变量，完成后将自动生成审查结论..."
+                          label={t("studio.runningMessage")}
                           showElapsed
                         />
                         {!traceDrawerOpen && (
@@ -1549,13 +1620,13 @@ export function ReviewStudio({
                             size="sm"
                             onClick={() => onSetTraceDrawerOpen(true)}
                           >
-                            查看实时推理轨迹
+                            {t("studio.viewLiveTrace")}
                           </Button>
                         )}
                       </div>
                       {latestTraceTitle && (
                         <div className="rounded-lg border border-border/70 bg-background/70 px-3.5 py-2 font-mono-code text-xs text-muted-foreground">
-                          当前进度：{latestTraceTitle}
+                          {t("studio.currentProgress", { title: latestTraceTitle })}
                         </div>
                       )}
                     </div>
@@ -1564,7 +1635,7 @@ export function ReviewStudio({
                   {isRunFailed && (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] px-5 py-4 text-[13px] text-[var(--tone-rose-fg)]">
                       <div>
-                        <div className="font-semibold">本轮 AI 审查执行失败</div>
+                        <div className="font-semibold">{t("studio.runFailedTitle")}</div>
                         {detail.error_message && (
                           <p className="mt-1 font-mono-code text-xs opacity-90">
                             {detail.error_message}
@@ -1579,7 +1650,7 @@ export function ReviewStudio({
                         onClick={onStartOrReReview}
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
-                        <span>重新发起审查</span>
+                        <span>{t("studio.retryReview")}</span>
                       </Button>
                     </div>
                   )}
@@ -1606,28 +1677,39 @@ export function ReviewStudio({
                           <div className="flex flex-wrap items-center gap-2.5">
                             <span className="text-base font-semibold text-foreground">
                               {pr.state === "merged"
-                                ? `该 PR 已由 @${pr.merged_by_login} 合并`
+                                ? t("studio.mergedHeadline", {
+                                    login: pr.merged_by_login || "maintainer",
+                                  })
                                 : verdict.label}
                             </span>
 
                             {pr.total_findings_count > 0 && (
                               <span className="text-[13px] text-muted-foreground">
-                                · 已处理 {handledFindingsCount}/{pr.total_findings_count} 项意见
+                                {t("studio.handledFindings", {
+                                  handled: handledFindingsCount,
+                                  total: pr.total_findings_count,
+                                })}
                               </span>
                             )}
 
                             {isAutoDraft && (
-                              <QuietBadge tone="cobalt">AI 已自动预审 · 待确认提交</QuietBadge>
+                              <QuietBadge tone="cobalt">
+                                {t("studio.autoDraftBadge")}
+                              </QuietBadge>
                             )}
 
                             {summaryPublished && publishedByLogin && (
                               <QuietBadge tone="emerald" dot>
-                                {`已由 @${publishedByLogin} 提交至 GitHub`}
+                                {t("studio.submittedGithubBadge", {
+                                  login: publishedByLogin,
+                                })}
                               </QuietBadge>
                             )}
 
                             {hasConflict && pr.state === "open" && (
-                              <QuietBadge tone="scarlet">存在合并冲突</QuietBadge>
+                              <QuietBadge tone="scarlet">
+                                {t("studio.hasConflictBadge")}
+                              </QuietBadge>
                             )}
 
                             {failingCiCount > 0 && pr.state === "open" && (
@@ -1636,14 +1718,16 @@ export function ReviewStudio({
                                 onClick={() => setLens("patch-ci")}
                                 className="cursor-pointer"
                               >
-                                <QuietBadge tone="scarlet">{`CI ${failingCiCount} 项失败`}</QuietBadge>
+                                <QuietBadge tone="scarlet">
+                                  {t("studio.ciFailedBadge", { count: failingCiCount })}
+                                </QuietBadge>
                               </button>
                             )}
                           </div>
 
                           <p className="text-[13.5px] text-muted-foreground">
                             {pr.state === "merged"
-                              ? "关联的临时沙箱工作区已自动回收，历史审查记录永久归档。"
+                              ? t("studio.mergedArchiveDesc")
                               : pr.can_merge
                                 ? pr.merge_gate_reason
                                 : pr.total_findings_count > 0 && !pr.can_re_review
@@ -1676,7 +1760,9 @@ export function ReviewStudio({
                               </span>
                             </Tooltip>
                             <Tooltip
-                              content={`将以当前登录账号 @${user?.github_login || "me"} 的身份把审查总结与已选行内意见提交至 GitHub（不含左栏内部变更导读）`}
+                              content={t("studio.publishTooltip", {
+                                login: user?.github_login || "me",
+                              })}
                             >
                               <Button
                                 type="button"
@@ -1706,7 +1792,11 @@ export function ReviewStudio({
                             onClick={() => setLens("patch-ci")}
                           >
                             <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                            <span>{failingCiCount > 0 ? "诊断 CI 失败" : "查看冲突补丁"}</span>
+                            <span>
+                              {failingCiCount > 0
+                                ? t("studio.diagnoseCi")
+                                : t("studio.viewConflictPatch")}
+                            </span>
                           </Button>
                         )}
 
@@ -1717,7 +1807,7 @@ export function ReviewStudio({
                           onClick={() => setLens("diff")}
                         >
                           <Code2 className="h-3.5 w-3.5" />
-                          <span>查看代码 Diff</span>
+                          <span>{t("studio.viewDiff")}</span>
                         </Button>
                       </div>
                     </div>
@@ -1728,7 +1818,9 @@ export function ReviewStudio({
                     <section className="space-y-3.5">
                       <div className="flex items-center justify-between">
                         <h2 className="text-[15px] font-semibold text-foreground">
-                          审查发现的问题 ({detail.findings.length})
+                          {t("studio.findingsSectionTitle", {
+                            count: detail.findings.length,
+                          })}
                         </h2>
 
                         {pendingPublishIds.length > 0 && (
@@ -1744,8 +1836,10 @@ export function ReviewStudio({
                             className="text-[13px] text-muted-foreground hover:text-foreground cursor-pointer"
                           >
                             {selectedFindingIds.length === pendingPublishIds.length
-                              ? "取消全选"
-                              : `全选待发布 (${pendingPublishIds.length})`}
+                              ? t("diff.deselectAll")
+                              : t("studio.selectAllPending", {
+                                  count: pendingPublishIds.length,
+                                })}
                           </button>
                         )}
                       </div>
@@ -1761,6 +1855,7 @@ export function ReviewStudio({
                             onJumpToFile={openFileInDiff}
                             onToggleSelect={() => onToggleSelectFinding(f.id)}
                             onResolveFinding={onResolveFinding}
+                            onEditFinding={onEditFinding}
                           />
                         ))}
                       </div>
@@ -1771,7 +1866,7 @@ export function ReviewStudio({
                   {detail.summary_markdown && (
                     <section className="surface-card rounded-xl p-6">
                       <h2 className="mb-3 border-b border-border pb-3 text-[15px] font-semibold text-foreground">
-                        审查总结
+                        {t("studio.summaryTitle")}
                       </h2>
                       <div className="text-sm leading-relaxed">
                         <RichMarkdown content={detail.summary_markdown} />
@@ -1808,6 +1903,8 @@ export function ReviewStudio({
               onPublishSelected={onPublishSelected}
               onOpenPatDialog={onOpenPatDialog}
               onResolveFinding={onResolveFinding}
+              onEditFinding={onEditFinding}
+              onCreateManualFinding={onCreateManualFinding}
               isPublishing={busyAction === "publish"}
               darkTheme={darkTheme}
               focusFile={focusFile}

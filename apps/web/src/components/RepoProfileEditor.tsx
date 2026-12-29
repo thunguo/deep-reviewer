@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
+  Brain,
   Download,
   FileCode2,
   Plus,
@@ -24,7 +25,7 @@ interface RepoProfileEditorProps {
   onClose: () => void;
 }
 
-type EditorTab = "skills" | "rubric" | "pack";
+type EditorTab = "skills" | "rubric" | "pack" | "memory";
 
 export function RepoProfileEditor({
   repoId,
@@ -41,25 +42,29 @@ export function RepoProfileEditor({
   const [packYaml, setPackYaml] = useState("");
   const [rubricMd, setRubricMd] = useState("");
   const [skills, setSkills] = useState<RepoSkillEntry[]>([]);
+  const [memoryMd, setMemoryMd] = useState("");
   const [selectedSkillIdx, setSelectedSkillIdx] = useState(0);
 
   useEffect(() => {
     if (!repoId) return;
     setLoading(true);
-    api
-      .getRepoProfile(repoId)
-      .then((res) => {
+    Promise.all([
+      api.getRepoProfile(repoId),
+      api.getRepoMemory(repoId).catch(() => ({ content: "" })),
+    ])
+      .then(([res, mem]) => {
         setProfile(res.profile);
         setPackYaml(res.profile.pack_yaml || "");
         setRubricMd(res.profile.rubric_md || "");
         setSkills(res.profile.skills_json || []);
+        setMemoryMd(mem.content || "");
         setSelectedSkillIdx(0);
       })
       .catch((err) => {
-        toast.error(`加载仓库规范失败: ${(err as Error).message}`);
+        toast.error(t("profile.toastLoadErr", { err: (err as Error).message }));
       })
       .finally(() => setLoading(false));
-  }, [repoId]);
+  }, [repoId, t]);
 
   if (!repoId) return null;
 
@@ -73,11 +78,11 @@ export function RepoProfileEditor({
       setRubricMd(res.profile.rubric_md);
       setSkills(res.profile.skills_json);
       setSelectedSkillIdx(0);
-      toast.success("AI 自动建档完成", {
+      toast.success(t("profile.toastBootstrapOk"), {
         description: res.summary,
       });
     } catch (err) {
-      toast.error(`自动建档失败: ${(err as Error).message}`);
+      toast.error(t("profile.toastBootstrapErr", { err: (err as Error).message }));
     } finally {
       setBootstrapping(false);
     }
@@ -87,15 +92,20 @@ export function RepoProfileEditor({
     if (!repoId) return;
     setSaving(true);
     try {
-      const res = await api.updateRepoProfile(repoId, {
-        pack_yaml: packYaml,
-        rubric_md: rubricMd,
-        skills_json: skills,
-      });
-      setProfile(res.profile);
-      toast.success("仓库审查规范已保存并即时生效");
+      if (tab === "memory") {
+        await api.updateRepoMemory(repoId, memoryMd);
+        toast.success(t("profile.memorySaved"));
+      } else {
+        const res = await api.updateRepoProfile(repoId, {
+          pack_yaml: packYaml,
+          rubric_md: rubricMd,
+          skills_json: skills,
+        });
+        setProfile(res.profile);
+        toast.success(t("profile.toastSaveOk"));
+      }
     } catch (err) {
-      toast.error(`保存失败: ${(err as Error).message}`);
+      toast.error(t("profile.toastSaveErr", { err: (err as Error).message }));
     } finally {
       setSaving(false);
     }
@@ -107,9 +117,9 @@ export function RepoProfileEditor({
     try {
       const safeName = repoFullName.replace("/", "-");
       await api.downloadRepoProfileZip(repoId, `${safeName}-deepreviewer.zip`);
-      toast.success("已导出 .deepreviewer.zip，可直接解压提交至仓库根目录");
+      toast.success(t("profile.toastExportOk"));
     } catch (err) {
-      toast.error(`导出失败: ${(err as Error).message}`);
+      toast.error(t("profile.toastExportErr", { err: (err as Error).message }));
     } finally {
       setExporting(false);
     }
@@ -202,26 +212,28 @@ export function RepoProfileEditor({
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center justify-between border-b border-border bg-card/40 px-6 py-2">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/40 px-6 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 { id: "skills", label: `Skills (${skills.length})` },
                 { id: "rubric", label: "rubric.md" },
                 { id: "pack", label: "pack.yaml" },
+                { id: "memory", label: t("profile.tabMemory") },
               ] as const
-            ).map((t) => (
+            ).map((item) => (
               <button
-                key={t.id}
+                key={item.id}
                 type="button"
-                onClick={() => setTab(t.id)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  tab === t.id
+                onClick={() => setTab(item.id)}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  tab === item.id
                     ? "bg-accent text-foreground"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                {t.label}
+                {item.id === "memory" && <Brain className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                <span>{item.label}</span>
               </button>
             ))}
           </div>
@@ -237,7 +249,7 @@ export function RepoProfileEditor({
         <div className="flex-1 overflow-y-auto p-6">
           {loading ? (
             <div className="py-12 text-center text-sm text-muted-foreground">
-              正在读取仓库规范配置...
+              {t("profile.loading")}
             </div>
           ) : tab === "skills" ? (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
@@ -283,7 +295,7 @@ export function RepoProfileEditor({
                           type="button"
                           onClick={() => removeSkill(idx)}
                           className="ml-2 text-muted-foreground hover:text-[var(--tone-rose-fg)] cursor-pointer"
-                          aria-label={`删除 ${sk.name}`}
+                          aria-label={`${t("common.delete")} ${sk.name}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -299,7 +311,7 @@ export function RepoProfileEditor({
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block text-xs text-muted-foreground">
-                          Skill 名称
+                          {t("profile.skillName")}
                         </label>
                         <Input
                           value={activeSkill.name}
@@ -311,7 +323,7 @@ export function RepoProfileEditor({
                       </div>
                       <div>
                         <label className="mb-1 block text-xs text-muted-foreground">
-                          路径触发规则 (逗号分隔 glob)
+                          {t("profile.pathTriggers")}
                         </label>
                         <Input
                           value={(activeSkill.path_triggers || []).join(", ")}
@@ -329,7 +341,7 @@ export function RepoProfileEditor({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs text-muted-foreground">
-                        SKILL.md 内容
+                        {t("profile.skillContent")}
                       </label>
                       <textarea
                         value={activeSkill.content}
@@ -343,7 +355,7 @@ export function RepoProfileEditor({
                   </>
                 ) : (
                   <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border p-8 text-xs text-muted-foreground">
-                    选择左侧 Skill 或点击「一键 AI 自动建档」开始编辑。
+                    {t("profile.selectSkillHint")}
                   </div>
                 )}
               </div>
@@ -351,7 +363,7 @@ export function RepoProfileEditor({
           ) : tab === "rubric" ? (
             <div>
               <label className="mb-1.5 block text-xs text-muted-foreground">
-                rubric.md — 评分维度与误报抑制规则
+                {t("profile.rubricDesc")}
               </label>
               <textarea
                 value={rubricMd}
@@ -361,16 +373,29 @@ export function RepoProfileEditor({
                 className="w-full rounded-lg border border-border bg-card p-3 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
               />
             </div>
-          ) : (
+          ) : tab === "pack" ? (
             <div>
               <label className="mb-1.5 block text-xs text-muted-foreground">
-                pack.yaml — 声明式语言、沙箱与规范清单
+                {t("profile.packDesc")}
               </label>
               <textarea
                 value={packYaml}
                 onChange={(e) => setPackYaml(e.target.value)}
                 rows={16}
                 placeholder="id: my-repo&#10;name: My Repo Pack..."
+                className="w-full rounded-lg border border-border bg-card p-3 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="mb-1.5 block text-xs text-muted-foreground">
+                {t("profile.memoryDesc")}
+              </label>
+              <textarea
+                value={memoryMd}
+                onChange={(e) => setMemoryMd(e.target.value)}
+                rows={16}
+                placeholder={t("profile.memoryPlaceholder")}
                 className="w-full rounded-lg border border-border bg-card p-3 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
               />
             </div>
@@ -381,8 +406,10 @@ export function RepoProfileEditor({
         <div className="flex items-center justify-between border-t border-border px-6 py-3.5">
           <span className="text-xs text-muted-foreground">
             {profile?.bootstrapped_at
-              ? `上次建档: ${new Date(profile.bootstrapped_at).toLocaleString()}`
-              : "尚未生成自定义建档"}
+              ? t("profile.lastBootstrapped", {
+                  time: new Date(profile.bootstrapped_at).toLocaleString(),
+                })
+              : t("profile.notBootstrapped")}
           </span>
           <div className="flex items-center gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={onClose}>
@@ -395,7 +422,13 @@ export function RepoProfileEditor({
               onClick={handleSave}
             >
               <Save className="h-3.5 w-3.5" />
-              <span>{saving ? t("common.saving") : t("profile.saveProfile")}</span>
+              <span>
+                {saving
+                  ? t("common.saving")
+                  : tab === "memory"
+                    ? t("profile.saveMemory")
+                    : t("profile.saveProfile")}
+              </span>
             </Button>
           </div>
         </div>

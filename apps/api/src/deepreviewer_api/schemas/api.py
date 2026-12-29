@@ -191,6 +191,25 @@ class UpdateNotificationChannelRequest(BaseModel):
     enabled: bool | None = None
 
 
+class UpdateFindingRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    body_markdown: str | None = Field(default=None, min_length=1, max_length=12000)
+    suggested_code: str | None = Field(default=None, max_length=8000)
+    severity: str | None = Field(default=None, pattern="^(P0|P1|P2)$")
+
+
+class CreateManualFindingRequest(BaseModel):
+    run_id: str | None = None
+    file_path: str = Field(..., min_length=1, max_length=500)
+    line_start: int = Field(..., ge=1)
+    line_end: int | None = Field(default=None, ge=1)
+    side: str = Field(default="RIGHT", pattern="^(LEFT|RIGHT)$")
+    severity: str = Field(default="P1", pattern="^(P0|P1|P2)$")
+    title: str = Field(..., min_length=1, max_length=255)
+    body_markdown: str = Field(..., min_length=1, max_length=12000)
+    suggested_code: str | None = Field(default=None, max_length=8000)
+
+
 class GenericActionResponse(BaseModel):
     ok: bool = True
     message: str

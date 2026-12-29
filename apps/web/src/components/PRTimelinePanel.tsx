@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
+import { useI18n } from "@/lib/i18n";
 import type { PRReviewThread, PRTimelineData, PRTimelineEvent } from "@/lib/types";
 import { QuietBadge } from "@/components/ui/badge";
 import { RichMarkdown } from "@/components/ui/rich-markdown";
@@ -54,20 +55,21 @@ function getEventKind(ev: PRTimelineEvent): "commit" | "review" | "comment" {
   return "comment";
 }
 
-function reviewFallbackLabel(state?: string): string {
-  const s = (state || "").toUpperCase();
-  if (s === "APPROVED") return "批准了此 Pull Request";
-  if (s === "CHANGES_REQUESTED") return "请求作者根据评审意见进行修改";
-  if (s === "DISMISSED") return "撤销了之前的评审结论";
-  return "提交了代码评审意见";
-}
-
 export function PRTimelinePanel({
   timeline,
   prNumber,
   onJumpToFile,
 }: PRTimelinePanelProps) {
+  const { t } = useI18n();
   const [filter, setFilter] = useState<TimelineFilter>("all");
+
+  const reviewFallbackLabel = (state?: string): string => {
+    const s = (state || "").toUpperCase();
+    if (s === "APPROVED") return t("timeline.fallbackApproved");
+    if (s === "CHANGES_REQUESTED") return t("timeline.fallbackChanges");
+    if (s === "DISMISSED") return t("timeline.fallbackDismissed");
+    return t("timeline.fallbackCommented");
+  };
 
   const events: PRTimelineEvent[] = useMemo(
     () => timeline?.events || [],
@@ -91,7 +93,7 @@ export function PRTimelinePanel({
     [events]
   );
   const unresolvedThreadCount = useMemo(
-    () => threads.filter((t) => !t.is_resolved).length,
+    () => threads.filter((th) => !th.is_resolved).length,
     [threads]
   );
 
@@ -116,12 +118,18 @@ export function PRTimelinePanel({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: "all", label: `全部动态 (${events.length + threads.length})` },
-              { id: "commits", label: `提交 (${commitsCount})` },
-              { id: "reviews", label: `Review 与评论 (${discussionCount})` },
+              { id: "all", label: t("timeline.all", { count: events.length + threads.length }) },
+              { id: "commits", label: t("timeline.commits", { count: commitsCount }) },
+              { id: "reviews", label: t("timeline.reviews", { count: discussionCount }) },
               {
                 id: "threads",
-                label: `行内讨论 (${threads.length}${unresolvedThreadCount > 0 ? ` · ${unresolvedThreadCount} 未解决` : ""})`,
+                label:
+                  unresolvedThreadCount > 0
+                    ? t("timeline.threadsUnresolved", {
+                        count: threads.length,
+                        unresolved: unresolvedThreadCount,
+                      })
+                    : t("timeline.threads", { count: threads.length }),
               },
             ] as const
           ).map((tab) => (
@@ -142,7 +150,7 @@ export function PRTimelinePanel({
 
         {unresolvedThreadCount > 0 && (
           <QuietBadge tone="amber" dot>
-            {unresolvedThreadCount} 条行内 Review 讨论未解决
+            {t("timeline.unresolvedBadge", { count: unresolvedThreadCount })}
           </QuietBadge>
         )}
       </div>
@@ -152,7 +160,7 @@ export function PRTimelinePanel({
         <section className="space-y-3">
           <h2 className="flex items-center gap-2 text-[14px] font-semibold text-foreground">
             <MessageSquareCode className="h-4 w-4 text-[var(--ai-accent)]" />
-            <span>行内代码 Review 讨论 ({threads.length})</span>
+            <span>{t("timeline.threadsHeading", { count: threads.length })}</span>
           </h2>
 
           <div className="space-y-3">
@@ -183,7 +191,7 @@ export function PRTimelinePanel({
                   </div>
 
                   <QuietBadge tone={th.is_resolved ? "emerald" : "amber"} dot>
-                    {th.is_resolved ? "已解决" : "未解决"}
+                    {th.is_resolved ? t("timeline.resolved") : t("timeline.unresolved")}
                   </QuietBadge>
                 </div>
 
@@ -200,7 +208,7 @@ export function PRTimelinePanel({
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center hover:text-foreground"
-                              title="在 GitHub 查看评论"
+                              title={t("timeline.viewOnGithub")}
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
                             </a>
@@ -224,13 +232,13 @@ export function PRTimelinePanel({
         <section className="space-y-3">
           {filter === "all" && threads.length > 0 && (
             <h2 className="text-[14px] font-semibold text-foreground">
-              提交与社区互动时间线 ({filteredEvents.length})
+              {t("timeline.eventsHeading", { count: filteredEvents.length })}
             </h2>
           )}
 
           {filteredEvents.length === 0 ? (
             <div className="surface-card rounded-xl py-14 text-center text-sm text-muted-foreground">
-              PR #{prNumber} 暂无对应的动态记录
+              {t("timeline.empty", { number: prNumber })}
             </div>
           ) : (
             <div className="relative space-y-3 pl-6 before:absolute before:bottom-3 before:left-[11px] before:top-3 before:w-px before:bg-border">
@@ -270,7 +278,7 @@ export function PRTimelinePanel({
                             target="_blank"
                             rel="noreferrer"
                             className="hover:text-foreground"
-                            title="查看 Commit"
+                            title={t("timeline.viewCommit")}
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                           </a>
@@ -358,7 +366,9 @@ export function PRTimelinePanel({
                       ) : ev.title ? (
                         <span className="text-foreground">{ev.title}</span>
                       ) : (
-                        <span className="text-muted-foreground">（无正文内容）</span>
+                        <span className="text-muted-foreground">
+                          {t("timeline.emptyBody")}
+                        </span>
                       )}
                     </div>
                   </div>

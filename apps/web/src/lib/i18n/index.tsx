@@ -20,6 +20,20 @@ const DICTS: Record<Locale, Record<I18nKey, string>> = {
   "en-US": enUS,
 };
 
+export function translate(
+  locale: Locale,
+  key: I18nKey,
+  params?: Record<string, string | number>
+): string {
+  let template = DICTS[locale]?.[key] || zhCN[key] || key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      template = template.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return template;
+}
+
 function detectInitialLocale(): Locale {
   if (typeof window === "undefined") return "zh-CN";
   try {

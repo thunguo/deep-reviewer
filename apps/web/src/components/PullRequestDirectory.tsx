@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import type { PullRequestItem, RepositoryItem, UserProfile } from "@/lib/types";
 import { getStageMeta } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,6 +64,7 @@ export function PullRequestDirectory({
   onOpenPullRequest,
   onQuickStartReview,
 }: PullRequestDirectoryProps) {
+  const { locale, t } = useI18n();
   const [stageFilter, setStageFilter] = useState<StageFilter>("ALL");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -149,18 +151,18 @@ export function PullRequestDirectory({
         <div className="flex items-center gap-3">
           <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
             {role === "contributor"
-              ? "我的 Pull Requests"
-              : activeRepo?.full_name || "Pull Requests"}
+              ? t("prs.myPrsTitle")
+              : activeRepo?.full_name || t("prs.title")}
           </h1>
 
           {repositories.length > 1 && (
             <select
-              aria-label="切换仓库"
+              aria-label={t("prs.switchRepo")}
               value={selectedRepoId || ""}
               onChange={(e) => onSelectRepoId(e.target.value || null)}
               className="h-8 rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground outline-none"
             >
-              <option value="">全部仓库</option>
+              <option value="">{t("prs.allRepos")}</option>
               {repositories.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.full_name}
@@ -176,13 +178,13 @@ export function PullRequestDirectory({
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索 PR 编号、标题或作者..."
+              placeholder={t("prs.searchPlaceholder")}
               className="h-9 rounded-lg pl-9 text-[13px]"
             />
           </div>
 
           {(role === "admin" || role === "maintainer") && onTriggerAutoReviewScan && (
-            <Tooltip content="在后台自动预审尚未审查或有新提交的非草稿 PR（仅生成待确认草稿，不自动提交至 GitHub）">
+            <Tooltip content={t("prs.autoReviewTooltip")}>
               <Button
                 type="button"
                 variant="outline"
@@ -191,7 +193,11 @@ export function PullRequestDirectory({
                 disabled={isScanningAutoReview}
               >
                 <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>{isScanningAutoReview ? "预审中..." : "预审新 PR"}</span>
+                <span>
+                  {isScanningAutoReview
+                    ? t("prs.autoReviewing")
+                    : t("prs.autoReviewBtn")}
+                </span>
               </Button>
             </Tooltip>
           )}
@@ -204,7 +210,7 @@ export function PullRequestDirectory({
             disabled={isSyncing}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`} />
-            <span>{isSyncing ? "同步中..." : "同步 PR"}</span>
+            <span>{isSyncing ? t("prs.syncing") : t("prs.syncBtn")}</span>
           </Button>
         </div>
       </div>
@@ -216,12 +222,12 @@ export function PullRequestDirectory({
           value={stageFilter}
           onChange={setStageFilter}
           options={[
-            { id: "ALL", label: "全部", count: counts.ALL },
-            { id: "DRAFT_READY", label: "待提交", count: counts.DRAFT_READY },
-            { id: "UNREVIEWED", label: "待审查", count: counts.UNREVIEWED },
-            { id: "AWAITING_RESOLUTION", label: "待处理", count: counts.AWAITING_RESOLUTION },
-            { id: "READY_TO_MERGE", label: "可合入", count: counts.READY_TO_MERGE },
-            { id: "MERGED", label: "已合并", count: counts.MERGED },
+            { id: "ALL", label: t("prs.filterAll"), count: counts.ALL },
+            { id: "DRAFT_READY", label: t("prs.filterDraftReady"), count: counts.DRAFT_READY },
+            { id: "UNREVIEWED", label: t("prs.filterUnreviewed"), count: counts.UNREVIEWED },
+            { id: "AWAITING_RESOLUTION", label: t("prs.filterAwaiting"), count: counts.AWAITING_RESOLUTION },
+            { id: "READY_TO_MERGE", label: t("prs.filterReady"), count: counts.READY_TO_MERGE },
+            { id: "MERGED", label: t("prs.filterMerged"), count: counts.MERGED },
           ]}
         />
       </div>
@@ -230,11 +236,11 @@ export function PullRequestDirectory({
       <div className="surface-card divide-y divide-border overflow-hidden rounded-xl">
         {pagedPrs.length === 0 ? (
           <div className="py-16 text-center text-sm text-muted-foreground">
-            暂无匹配的 Pull Request
+            {t("prs.emptyTitle")}
           </div>
         ) : (
           pagedPrs.map((pr) => {
-            const stageMeta = getStageMeta(pr.review_stage);
+            const stageMeta = getStageMeta(pr.review_stage, locale);
             const isBusy = busyPrId === pr.id;
 
             return (
@@ -255,25 +261,25 @@ export function PullRequestDirectory({
                 <div className="flex min-w-0 flex-1 items-start gap-3.5">
                   <div className="mt-1 shrink-0">
                     {pr.state === "merged" ? (
-                      <Tooltip content="已合并 (Merged)">
+                      <Tooltip content={t("prs.stateMerged")}>
                         <span className="inline-flex">
                           <GitMerge className="h-4 w-4 text-[#a371f7]" />
                         </span>
                       </Tooltip>
                     ) : pr.state === "closed" ? (
-                      <Tooltip content="已关闭 (Closed)">
+                      <Tooltip content={t("prs.stateClosed")}>
                         <span className="inline-flex">
                           <GitPullRequestClosed className="h-4 w-4 text-[var(--tone-rose)]" />
                         </span>
                       </Tooltip>
                     ) : pr.draft ? (
-                      <Tooltip content="草稿 PR (Draft)">
+                      <Tooltip content={t("prs.stateDraft")}>
                         <span className="inline-flex">
                           <GitPullRequestDraft className="h-4 w-4 text-muted-foreground" />
                         </span>
                       </Tooltip>
                     ) : (
-                      <Tooltip content="开启中 (Open)">
+                      <Tooltip content={t("prs.stateOpen")}>
                         <span className="inline-flex">
                           <GitPullRequest className="h-4 w-4 text-[var(--tone-emerald)]" />
                         </span>
@@ -293,15 +299,18 @@ export function PullRequestDirectory({
                         pulse={pr.review_stage === "REVIEWING"}
                       >
                         {pr.review_stage === "AWAITING_RESOLUTION"
-                          ? `待处理 ${pr.open_findings_count}/${pr.total_findings_count}`
+                          ? t("prs.awaitingCount", {
+                              open: pr.open_findings_count,
+                              total: pr.total_findings_count,
+                            })
                           : stageMeta.shortLabel}
                       </QuietBadge>
 
                       {pr.has_unpublished_review_draft && pr.state === "open" && (
                         <QuietBadge tone="cobalt">
                           {pr.latest_trigger_source?.startsWith("auto_")
-                            ? "AI 已预审 · 待提交"
-                            : "待确认提交"}
+                            ? t("prs.autoDraftReady")
+                            : t("prs.draftPendingSubmit")}
                         </QuietBadge>
                       )}
 
@@ -309,12 +318,14 @@ export function PullRequestDirectory({
                         pr.latest_published_by_login &&
                         pr.state === "open" && (
                           <span className="text-xs text-muted-foreground">
-                            · 已由 @{pr.latest_published_by_login} 提交
+                            {t("prs.submittedBy", {
+                              login: pr.latest_published_by_login,
+                            })}
                           </span>
                         )}
 
                       {pr.has_conflict && pr.state === "open" && (
-                        <QuietBadge tone="scarlet">冲突</QuietBadge>
+                        <QuietBadge tone="scarlet">{t("prs.conflictTag")}</QuietBadge>
                       )}
 
                       {pr.draft && <QuietBadge tone="neutral">Draft</QuietBadge>}
@@ -331,7 +342,7 @@ export function PullRequestDirectory({
                       </span>
                       {pr.state === "merged" && pr.merged_by_login && (
                         <span className="text-[var(--tone-emerald-fg)]">
-                          由 @{pr.merged_by_login} 合并
+                          {t("prs.mergedBy", { login: pr.merged_by_login })}
                         </span>
                       )}
                     </div>
@@ -348,10 +359,18 @@ export function PullRequestDirectory({
 
                     {pr.latest_token_usage && (pr.latest_token_usage.total_tokens || 0) > 0 && (
                       <Tooltip
-                        content={`最近一轮消耗 ${Math.round((pr.latest_token_usage.total_tokens || 0) / 1000)}k tokens（${pr.latest_token_usage.total_calls || 0} 次调用，缓存命中 ${Math.round((pr.latest_token_usage.cache_hit_rate || 0) * 100)}%，预估 $${(pr.latest_token_usage.estimated_cost_usd || 0).toFixed(3)} / ¥${(pr.latest_token_usage.estimated_cost_cny || 0).toFixed(2)}）`}
+                        content={t("prs.tokenUsageTooltip", {
+                          kTokens: Math.round((pr.latest_token_usage.total_tokens || 0) / 1000),
+                          calls: pr.latest_token_usage.total_calls || 0,
+                          cachePct: Math.round((pr.latest_token_usage.cache_hit_rate || 0) * 100),
+                          usd: (pr.latest_token_usage.estimated_cost_usd || 0).toFixed(3),
+                          cny: (pr.latest_token_usage.estimated_cost_cny || 0).toFixed(2),
+                        })}
                       >
                         <span className="rounded-md bg-secondary/70 px-1.5 py-0.5 font-mono-code tabular-nums text-[11px] text-muted-foreground">
-                          ¥{(pr.latest_token_usage.estimated_cost_cny || 0).toFixed(2)}
+                          {locale === "en-US"
+                            ? `$${(pr.latest_token_usage.estimated_cost_usd || 0).toFixed(3)}`
+                            : `¥${(pr.latest_token_usage.estimated_cost_cny || 0).toFixed(2)}`}
                         </span>
                       </Tooltip>
                     )}
@@ -365,11 +384,11 @@ export function PullRequestDirectory({
                   </div>
 
                   {pr.draft && pr.state === "open" ? (
-                    <Tooltip content="当前 PR 为草稿 (Draft) 状态，作者转为 Ready for review 后方可发起审查">
+                    <Tooltip content={t("prs.draftDisabledTooltip")}>
                       <span>
                         <Button type="button" variant="secondary" size="sm" disabled>
                           <Play className="h-3.5 w-3.5" />
-                          <span>开始审查</span>
+                          <span>{t("prs.startReview")}</span>
                         </Button>
                       </span>
                     </Tooltip>
@@ -382,7 +401,7 @@ export function PullRequestDirectory({
                       onClick={() => onQuickStartReview(pr.id)}
                     >
                       <Play className="h-3.5 w-3.5" />
-                      <span>{isBusy ? "审查中..." : "开始审查"}</span>
+                      <span>{isBusy ? t("prs.reviewing") : t("prs.startReview")}</span>
                     </Button>
                   ) : (
                     <Button
@@ -401,16 +420,16 @@ export function PullRequestDirectory({
                     >
                       <span>
                         {pr.review_stage === "REVIEWING"
-                          ? "查看进度"
+                          ? t("prs.viewProgress")
                           : pr.review_stage === "REVIEW_FAILED"
-                            ? "重新审查"
+                            ? t("prs.reReview")
                             : pr.has_unpublished_review_draft
-                              ? "审阅并提交"
+                              ? t("prs.reviewAndSubmit")
                               : pr.can_merge
-                                ? "可合入"
+                                ? t("prs.readyToMerge")
                                 : pr.can_re_review
-                                  ? "重新审查"
-                                  : "查看详情"}
+                                  ? t("prs.reReview")
+                                  : t("prs.viewDetail")}
                       </span>
                     </Button>
                   )}
@@ -421,7 +440,7 @@ export function PullRequestDirectory({
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      title="在 GitHub 打开"
+                      title={t("prs.openOnGithub")}
                     >
                       <ExternalLink className="h-4 w-4" />
                     </a>
@@ -438,19 +457,22 @@ export function PullRequestDirectory({
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted-foreground">
           <div className="flex items-center gap-3">
             <span className="tabular-nums">
-              显示第 {startIndex + 1}–{Math.min(startIndex + pageSize, filteredPrs.length)} 条，共{" "}
-              <strong className="font-medium text-foreground">{filteredPrs.length}</strong> 条
+              {t("prs.paginationSummary", {
+                start: startIndex + 1,
+                end: Math.min(startIndex + pageSize, filteredPrs.length),
+                total: filteredPrs.length,
+              })}
             </span>
 
             <select
-              aria-label="每页显示条数"
+              aria-label={t("prs.pageSizeLabel")}
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value))}
               className="h-8 rounded-lg border border-border bg-card px-2 text-xs text-foreground outline-none cursor-pointer"
             >
-              <option value={10}>10 条 / 页</option>
-              <option value={20}>20 条 / 页</option>
-              <option value={50}>50 条 / 页</option>
+              <option value={10}>{t("prs.perPage", { n: 10 })}</option>
+              <option value={20}>{t("prs.perPage", { n: 20 })}</option>
+              <option value={50}>{t("prs.perPage", { n: 50 })}</option>
             </select>
           </div>
 
@@ -463,7 +485,7 @@ export function PullRequestDirectory({
               onClick={() => setPage((p) => Math.max(1, p - 1))}
             >
               <ChevronLeft className="h-3.5 w-3.5" />
-              <span>上一页</span>
+              <span>{t("common.prevPage")}</span>
             </Button>
 
             {Array.from({ length: totalPages }, (_, i) => i + 1)
@@ -506,7 +528,7 @@ export function PullRequestDirectory({
               disabled={currentPage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
             >
-              <span>下一页</span>
+              <span>{t("common.nextPage")}</span>
               <ChevronRight className="h-3.5 w-3.5" />
             </Button>
           </div>
@@ -517,10 +539,11 @@ export function PullRequestDirectory({
 }
 
 function CIIcon({ status }: { status?: string | null }) {
+  const { t } = useI18n();
   const s = (status || "").toLowerCase();
   if (["success", "passing", "passed"].includes(s)) {
     return (
-      <Tooltip content="CI 检查通过">
+      <Tooltip content={t("prs.ciPassed")}>
         <span className="inline-flex items-center text-[var(--tone-emerald-fg)]">
           <CheckCircle2 className="h-4 w-4" />
         </span>
@@ -529,7 +552,7 @@ function CIIcon({ status }: { status?: string | null }) {
   }
   if (["failure", "failing", "failed", "error"].includes(s)) {
     return (
-      <Tooltip content="CI 检查失败">
+      <Tooltip content={t("prs.ciFailed")}>
         <span className="inline-flex items-center text-[var(--tone-rose-fg)]">
           <XCircle className="h-4 w-4" />
         </span>
@@ -537,7 +560,7 @@ function CIIcon({ status }: { status?: string | null }) {
     );
   }
   return (
-    <Tooltip content="CI 检查等待或运行中">
+    <Tooltip content={t("prs.ciPending")}>
       <span className="inline-flex items-center text-[var(--tone-amber-fg)]">
         <Clock className="h-4 w-4" />
       </span>

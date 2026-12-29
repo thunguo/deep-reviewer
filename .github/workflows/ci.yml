@@ -135,8 +135,8 @@ jobs:
         working-directory: apps/web
         run: npm ci
 
-      - name: i18n zh-CN / en-US key & placeholder symmetry gate
-        run: python3 scripts/check_i18n.py
+      - name: i18n zh-CN / en-US key symmetry & zero-CJK UI gate
+        run: python3 scripts/check_i18n.py --strict-ui
 
       - name: TypeScript typecheck
         working-directory: apps/web
@@ -181,6 +181,7 @@ jobs:
           patterns = [
               ".github/workflows/*.yml",
               ".github/dependabot.yml",
+              "docker-compose.quickstart.yml",
               "infra/docker-compose.yml",
               "packs/*/pack.yaml",
           ]

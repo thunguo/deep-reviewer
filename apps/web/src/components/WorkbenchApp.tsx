@@ -267,9 +267,14 @@ export function WorkbenchApp() {
       setSelectedPrId(null);
       setSelectedRunHistoryId(null);
       setActiveView("prs");
-      toast.success(`已登录 @${res.user.github_login}（${getRoleMeta(res.user.role).label}）`);
+      toast.success(
+        t("toast.loggedIn", {
+          login: res.user.github_login,
+          role: getRoleMeta(res.user.role, locale).label,
+        })
+      );
     } catch (e) {
-      toast.error(`登录失败: ${(e as Error).message}`);
+      toast.error(t("toast.loginFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -285,7 +290,7 @@ export function WorkbenchApp() {
       setSelectedPrId(null);
       setSelectedRunHistoryId(null);
       setActiveView("prs");
-      toast.success(`已登录 @${res.github_login}`);
+      toast.success(t("toast.loggedInSimple", { login: res.github_login }));
     } finally {
       setBusyAction(null);
     }
@@ -298,7 +303,7 @@ export function WorkbenchApp() {
     setSelectedPrId(null);
     setSelectedRunHistoryId(null);
     setActiveView("prs");
-    toast.success("DeepReviewer 实例初始化完成");
+    toast.success(t("toast.initDone"));
   };
 
   const handleSyncPullRequests = async () => {
@@ -309,11 +314,11 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["pr-detail"] });
       toast.success(
         res.synced_count > 0
-          ? `已同步 ${res.synced_count} 个 Pull Request`
-          : "PR 列表已是最新状态"
+          ? t("toast.syncedPrs", { count: res.synced_count })
+          : t("toast.prsUpToDate")
       );
     } catch (e) {
-      toast.error(`同步失败: ${(e as Error).message}`);
+      toast.error(t("toast.syncFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -326,7 +331,7 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["prs"] });
       toast.success(res.message);
     } catch (e) {
-      toast.error(`启动自动预审失败: ${(e as Error).message}`);
+      toast.error(t("toast.autoReviewFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -339,9 +344,9 @@ export function WorkbenchApp() {
       await api.regeneratePRDigest(activePr.id);
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
-      toast.success("已更新 AI 变更导读");
+      toast.success(t("toast.digestUpdated"));
     } catch (e) {
-      toast.error(`刷新导读失败: ${(e as Error).message}`);
+      toast.error(t("toast.digestFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -354,9 +359,9 @@ export function WorkbenchApp() {
       await api.refreshPullRequest(activePr.id);
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
-      toast.success(`已从 GitHub 同步 PR #${activePr.pr_number} 最新状态`);
+      toast.success(t("toast.refreshedPr", { number: activePr.pr_number }));
     } catch (e) {
-      toast.error(`刷新失败: ${(e as Error).message}`);
+      toast.error(t("toast.refreshFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -376,15 +381,20 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["conflicts"] });
       const st = res.active_review?.status;
       if (st === "QUEUED" || st === "RUNNING") {
-        toast.success(`已启动 PR #${res.pr.pr_number} 深度审查`, {
-          description: "可在右侧实时查看 DeepAgents 推理进度，完成后页面将自动刷新",
+        toast.success(t("toast.startedReview", { number: res.pr.pr_number }), {
+          description: t("toast.startedReviewDesc"),
         });
       } else {
-        const vm = getVerdictMeta(res.active_review?.merge_verdict);
-        toast.success(`PR #${res.pr.pr_number} 审查完成 · ${vm.label}`);
+        const vm = getVerdictMeta(res.active_review?.merge_verdict, locale);
+        toast.success(
+          t("toast.reviewCompleted", {
+            number: res.pr.pr_number,
+            verdict: vm.label,
+          })
+        );
       }
     } catch (e) {
-      toast.error(`无法执行审查: ${(e as Error).message}`);
+      toast.error(t("toast.reviewFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -401,7 +411,7 @@ export function WorkbenchApp() {
       );
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
     } catch (e) {
-      toast.error(`追问失败: ${(e as Error).message}`);
+      toast.error(t("toast.askFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -411,9 +421,10 @@ export function WorkbenchApp() {
     if (!activePr) return;
     setBusyAction(`ci-diag-${activePr.id}`);
     try {
-      const prompt = `请针对本 PR 的 CI 失败项「${checkName}」分析失败根因，并结合本次 PR 的代码变更和当前仓库规范给出具体的代码或配置修复建议。${
-        detailText ? `\n\n失败详情：\n${detailText}` : ""
-      }`;
+      const prompt = t("toast.ciDiagPrompt", {
+        checkName,
+        detail: detailText ? `\n\nDetails:\n${detailText}` : "",
+      });
       const res = await api.askPullRequestQuestion(
         activePr.id,
         prompt,
@@ -429,7 +440,7 @@ export function WorkbenchApp() {
       }));
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
     } catch (e) {
-      toast.error(`CI AI 诊断失败: ${(e as Error).message}`);
+      toast.error(t("toast.ciDiagFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -448,9 +459,9 @@ export function WorkbenchApp() {
         });
       }
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
-      toast.success("已更新 AI CI 失败诊断");
+      toast.success(t("toast.ciDiagUpdated"));
     } catch (e) {
-      toast.error(`更新 CI 诊断失败: ${(e as Error).message}`);
+      toast.error(t("toast.ciDiagUpdateFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -463,7 +474,7 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["me"] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail"] });
-      toast.success(`已为 @${res.pat_login} 加密绑定本人 Classic PAT`);
+      toast.success(t("toast.patBound", { login: res.pat_login }));
     } finally {
       setBusyAction(null);
     }
@@ -474,9 +485,9 @@ export function WorkbenchApp() {
     try {
       await api.deletePersonalPAT();
       await qc.invalidateQueries({ queryKey: ["me"] });
-      toast.success("已解除绑定个人 Classic PAT");
+      toast.success(t("toast.patDeleted"));
     } catch (e) {
-      toast.error(`解绑失败: ${(e as Error).message}`);
+      toast.error(t("toast.patDeleteFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -490,11 +501,14 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
       toast.success(
-        `已以 @${res.acted_as_github_login} 身份批准并启动 ${res.approved_count} 个 GitHub Actions 工作流`
+        t("toast.ciApproved", {
+          login: res.acted_as_github_login,
+          count: res.approved_count,
+        })
       );
     } catch (e) {
       const msg = (e as Error).message;
-      toast.error(`审批工作流失败: ${msg}`);
+      toast.error(t("toast.ciApproveFail", { err: msg }));
       if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
         setPatDialogOpen(true);
       }
@@ -514,10 +528,60 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
       if (res.memory_updated) {
-        toast.success("已标记误报并写入仓库记忆库");
+        toast.success(t("toast.fpMemoryUpdated"));
       }
     } catch (e) {
-      toast.error(`操作失败: ${(e as Error).message}`);
+      toast.error(t("toast.opFail", { err: (e as Error).message }));
+    }
+  };
+
+  const handleEditFinding = async (
+    findingId: string,
+    payload: {
+      title: string;
+      body_markdown: string;
+      suggested_code: string;
+      severity: "P0" | "P1" | "P2";
+    }
+  ) => {
+    if (!activePr) return;
+    try {
+      await api.updateFinding(activePr.id, findingId, payload);
+      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      toast.success(t("toast.findingUpdated"));
+    } catch (e) {
+      toast.error(t("toast.opFail", { err: (e as Error).message }));
+      throw e;
+    }
+  };
+
+  const handleCreateManualFinding = async (payload: {
+    file_path: string;
+    line_start: number;
+    line_end?: number;
+    severity: "P0" | "P1" | "P2";
+    title: string;
+    body_markdown: string;
+    suggested_code?: string;
+  }) => {
+    if (!activePr) return;
+    try {
+      const res = await api.createManualFinding(activePr.id, {
+        ...payload,
+        run_id: activeReview?.id || null,
+      });
+      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      if (res.finding?.id) {
+        setSelectedFindingIds((prev) =>
+          prev.includes(res.finding.id) ? prev : [...prev, res.finding.id]
+        );
+      }
+      toast.success(t("toast.manualFindingAdded"));
+    } catch (e) {
+      toast.error(t("toast.opFail", { err: (e as Error).message }));
+      throw e;
     }
   };
 
@@ -529,11 +593,14 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
       toast.success(
-        `已以 @${res.approved_by_login} 身份批准 PR #${activePr.pr_number}（计入合入门槛）`
+        t("toast.prApproved", {
+          login: res.approved_by_login,
+          number: activePr.pr_number,
+        })
       );
     } catch (e) {
       const msg = (e as Error).message;
-      toast.error(`Approve 失败: ${msg}`);
+      toast.error(t("toast.prApproveFail", { err: msg }));
       if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
         setPatDialogOpen(true);
       }
@@ -550,10 +617,15 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
-      toast.success(`已以 @${res.merged_by_login} 身份合并 PR #${activePr.pr_number}`);
+      toast.success(
+        t("toast.prMerged", {
+          login: res.merged_by_login,
+          number: activePr.pr_number,
+        })
+      );
     } catch (e) {
       const msg = (e as Error).message;
-      toast.error(`合并失败: ${msg}`);
+      toast.error(t("toast.prMergeFail", { err: msg }));
       if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
         setPatDialogOpen(true);
       }
@@ -570,16 +642,19 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
       toast.success(
-        `已以 @${res.acted_as_github_login} 身份发布 Review（含 ${res.published_count} 条意见）`
+        t("toast.reviewPublished", {
+          login: res.acted_as_github_login,
+          count: res.published_count,
+        })
       );
     } catch (e) {
       const msg = (e as Error).message;
-      if (msg.includes("已由 @") || msg.includes("请勿重复提交")) {
+      if (msg.includes("409") || msg.toLowerCase().includes("already")) {
         toast.info(msg);
         await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
         await qc.invalidateQueries({ queryKey: ["prs"] });
       } else {
-        toast.error(`发布失败: ${msg}`);
+        toast.error(t("toast.publishFail", { err: msg }));
         if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
           setPatDialogOpen(true);
         }
@@ -594,16 +669,16 @@ export function WorkbenchApp() {
     try {
       if (action === "suspend") {
         await api.suspendWorkspace(wsId);
-        toast.success("工作区已挂起");
+        toast.success(t("toast.wsSuspended"));
       } else {
         await api.destroyWorkspace(wsId);
-        toast.success("工作区已销毁");
+        toast.success(t("toast.wsDestroyed"));
       }
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail"] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
     } catch (e) {
-      toast.error(`操作失败: ${(e as Error).message}`);
+      toast.error(t("toast.opFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -616,16 +691,18 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["conflicts"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail"] });
       toast.success(
-        `已以 @${res.acted_as_github_login || user?.github_login} 身份发布冲突补丁`
+        t("toast.conflictPublished", {
+          login: res.acted_as_github_login || user?.github_login || "self",
+        })
       );
     } catch (e) {
       const msg = (e as Error).message;
-      if (msg.includes("已由 @") || msg.includes("请勿重复提交")) {
+      if (msg.includes("409") || msg.toLowerCase().includes("already")) {
         toast.info(msg);
         await qc.invalidateQueries({ queryKey: ["conflicts"] });
         await qc.invalidateQueries({ queryKey: ["pr-detail"] });
       } else {
-        toast.error(`发布失败: ${msg}`);
+        toast.error(t("toast.publishFail", { err: msg }));
         if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
           setPatDialogOpen(true);
         }
@@ -644,12 +721,12 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["conflicts"] });
       if (res.no_conflict) {
-        toast.success("最新主干与该 PR 已无合并冲突");
+        toast.success(t("toast.noConflict"));
       } else {
-        toast.success("已生成冲突消解草案，请审阅 Diff 后决定是否推送或发布");
+        toast.success(t("toast.conflictDraftReady"));
       }
     } catch (e) {
-      toast.error(`生成冲突草案失败: ${(e as Error).message}`);
+      toast.error(t("toast.conflictDraftFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -664,17 +741,21 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["conflicts"] });
       toast.success(
-        `已以 @${res.acted_as_github_login} 身份推送消解提交 (${res.pushed_commit_sha.slice(0, 7)}) 至 ${res.target_branch}`
+        t("toast.conflictPushed", {
+          login: res.acted_as_github_login,
+          sha: res.pushed_commit_sha.slice(0, 7),
+          branch: res.target_branch,
+        })
       );
     } catch (e) {
       const msg = (e as Error).message;
-      if (msg.includes("已由 @") || msg.includes("请勿重复提交")) {
+      if (msg.includes("409") || msg.toLowerCase().includes("already")) {
         toast.info(msg);
         await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
         await qc.invalidateQueries({ queryKey: ["prs"] });
         await qc.invalidateQueries({ queryKey: ["conflicts"] });
       } else {
-        toast.error(`推送失败: ${msg}`);
+        toast.error(t("toast.pushFail", { err: msg }));
         if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
           setPatDialogOpen(true);
         }
@@ -690,9 +771,9 @@ export function WorkbenchApp() {
       await api.discardConflictDraft(activePr.id, conflictId);
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
       await qc.invalidateQueries({ queryKey: ["conflicts"] });
-      toast.success("已放弃冲突消解草案");
+      toast.success(t("toast.conflictDiscarded"));
     } catch (e) {
-      toast.error(`操作失败: ${(e as Error).message}`);
+      toast.error(t("toast.opFail", { err: (e as Error).message }));
     }
   };
 
@@ -702,9 +783,9 @@ export function WorkbenchApp() {
       await api.runPatrolNow(repoId);
       await qc.invalidateQueries({ queryKey: ["patrol"] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
-      toast.success("巡检完成");
+      toast.success(t("toast.patrolDone"));
     } catch (e) {
-      toast.error(`巡检失败: ${(e as Error).message}`);
+      toast.error(t("toast.patrolFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -723,9 +804,14 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["me"] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail"] });
-      toast.success(`已更新 @${res.user.github_login} 为 ${getRoleMeta(res.user.role).label}`);
+      toast.success(
+        t("toast.roleUpdated", {
+          login: res.user.github_login,
+          role: getRoleMeta(res.user.role, locale).label,
+        })
+      );
     } catch (e) {
-      toast.error(`更新失败: ${(e as Error).message}`);
+      toast.error(t("toast.updateFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -738,9 +824,9 @@ export function WorkbenchApp() {
       await qc.invalidateQueries({ queryKey: ["admin-users"] });
       await qc.invalidateQueries({ queryKey: ["me"] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
-      toast.success(`已同步 @${res.user.github_login} 仓库权限`);
+      toast.success(t("toast.permsSynced", { login: res.user.github_login }));
     } catch (e) {
-      toast.error(`同步权限失败: ${(e as Error).message}`);
+      toast.error(t("toast.permsSyncFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -765,9 +851,9 @@ export function WorkbenchApp() {
         sandbox_mode: options?.sandboxMode,
       });
       await qc.invalidateQueries({ queryKey: ["repos"] });
-      toast.success(`已添加仓库 ${res.repository.full_name}`);
+      toast.success(t("toast.repoAdded", { repo: res.repository.full_name }));
     } catch (e) {
-      toast.error(`添加失败: ${(e as Error).message}`);
+      toast.error(t("toast.addFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -781,9 +867,9 @@ export function WorkbenchApp() {
     try {
       const res = await api.updateRepo(repoId, payload);
       await qc.invalidateQueries({ queryKey: ["repos"] });
-      toast.success(`已更新仓库 ${res.repository.full_name} 配置`);
+      toast.success(t("toast.repoUpdated", { repo: res.repository.full_name }));
     } catch (e) {
-      toast.error(`更新失败: ${(e as Error).message}`);
+      toast.error(t("toast.updateFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -795,9 +881,9 @@ export function WorkbenchApp() {
       if (selectedRepoId === repoId) setSelectedRepoId(null);
       await qc.invalidateQueries({ queryKey: ["repos"] });
       await qc.invalidateQueries({ queryKey: ["prs"] });
-      toast.success("已移除仓库");
+      toast.success(t("toast.repoDeleted"));
     } catch (e) {
-      toast.error(`移除失败: ${(e as Error).message}`);
+      toast.error(t("toast.deleteFail", { err: (e as Error).message }));
     }
   };
 
@@ -806,9 +892,9 @@ export function WorkbenchApp() {
     try {
       await api.updateSettings(payload);
       await qc.invalidateQueries({ queryKey: ["settings"] });
-      toast.success("设置已保存");
+      toast.success(t("toast.settingsSaved"));
     } catch (e) {
-      toast.error(`保存失败: ${(e as Error).message}`);
+      toast.error(t("toast.saveFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -817,7 +903,7 @@ export function WorkbenchApp() {
   if (!authHydrated || (token && meQuery.isLoading)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-shell text-foreground">
-        <MatrixLoader label="正在加载..." />
+        <MatrixLoader label={t("brand.loading")} />
       </div>
     );
   }
@@ -864,12 +950,12 @@ export function WorkbenchApp() {
     [
       {
         id: "prs" as WorkspaceViewId,
-        label: userRole === "contributor" ? "我的 PR" : "Pull Requests",
+        label: userRole === "contributor" ? t("nav.myPrs") : t("nav.pullRequests"),
         icon: GitPullRequest,
       },
-      { id: "patrol" as WorkspaceViewId, label: "巡检", icon: ShieldCheck },
-      { id: "users" as WorkspaceViewId, label: "成员", icon: Users },
-      { id: "settings" as WorkspaceViewId, label: "设置", icon: Settings },
+      { id: "patrol" as WorkspaceViewId, label: t("nav.patrolShort"), icon: ShieldCheck },
+      { id: "users" as WorkspaceViewId, label: t("nav.usersShort"), icon: Users },
+      { id: "settings" as WorkspaceViewId, label: t("nav.settingsShort"), icon: Settings },
     ] as const
   ).filter((it) => isViewAllowedForRole(it.id, userRole));
 
@@ -916,7 +1002,7 @@ export function WorkbenchApp() {
             aria-label={t("common.language")}
           >
             <Globe className="h-3.5 w-3.5" />
-            <span>{locale === "zh-CN" ? "EN" : "中"}</span>
+            <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
           </Button>
           <Button
             type="button"
@@ -932,7 +1018,7 @@ export function WorkbenchApp() {
             variant="ghost"
             size="icon"
             onClick={toggleTheme}
-            aria-label="切换主题"
+            aria-label={t("common.toggleTheme")}
           >
             {darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
@@ -946,7 +1032,7 @@ export function WorkbenchApp() {
             <RefreshCw
               className={`h-3.5 w-3.5 ${busyAction === "sync-prs" ? "animate-spin" : ""}`}
             />
-            <span>同步</span>
+            <span>{t("common.sync")}</span>
           </Button>
         </div>
       </header>
@@ -1035,6 +1121,8 @@ export function WorkbenchApp() {
                 onApprovePullRequest={handleApprovePullRequest}
                 onMergePullRequest={handleMergePullRequest}
                 onResolveFinding={handleResolveFinding}
+                onEditFinding={handleEditFinding}
+                onCreateManualFinding={handleCreateManualFinding}
                 onToggleSelectFinding={(id) =>
                   setSelectedFindingIds((prev) =>
                     prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
@@ -1048,9 +1136,11 @@ export function WorkbenchApp() {
               />
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-                <p className="text-sm font-medium text-foreground">未选择 Pull Request</p>
+                <p className="text-sm font-medium text-foreground">
+                  {t("toast.noPrSelected")}
+                </p>
                 <Button type="button" size="sm" onClick={() => setActiveView("prs")}>
-                  返回 PR 列表
+                  {t("toast.backToPrList")}
                 </Button>
               </div>
             )}
@@ -1112,7 +1202,7 @@ export function WorkbenchApp() {
               onReapExpiredWorkspaces={async () => {
                 const res = await api.reapExpiredWorkspaces();
                 await qc.invalidateQueries({ queryKey: ["workspaces"] });
-                toast.success(`已清理 ${res.count} 个过期沙箱`);
+                toast.success(t("toast.reapedWorkspaces", { count: res.count }));
               }}
             />
           </div>

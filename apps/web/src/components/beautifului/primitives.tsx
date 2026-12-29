@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import type { TraceEventItem } from "@/lib/types";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -213,6 +214,7 @@ export function AgentThinkingTrace({
   events: TraceEventItem[];
   isLive: boolean;
 }) {
+  const { t } = useI18n();
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
   return (
@@ -250,7 +252,7 @@ export function AgentThinkingTrace({
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[var(--ai-accent)]">
                 <User className="h-3.5 w-3.5" />
-                <span>{ev.agent_name || "提问"}</span>
+                <span>{ev.agent_name || t("trace.userQuestion")}</span>
               </div>
               <div className="mt-1.5 text-[13.5px] font-medium text-foreground">
                 {ev.title}
@@ -264,7 +266,7 @@ export function AgentThinkingTrace({
             <div key={key} className="surface-card rounded-xl p-3.5">
               <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 <MessageSquare className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>AI 专家回复</span>
+                <span>{t("trace.agentReply")}</span>
               </div>
               <RichMarkdown content={answerMarkdown} />
             </div>
@@ -274,65 +276,65 @@ export function AgentThinkingTrace({
         const kindMeta =
           ev.event_type === "terminal_output"
             ? {
-                label: "沙箱终端",
+                label: t("trace.kind.terminal"),
                 icon: Terminal,
                 badgeTone: "text-[var(--tone-amber-fg)]",
-                detailLabel: "终端输出",
+                detailLabel: t("trace.kind.terminalDetail"),
               }
             : ev.event_type === "tool_call"
               ? {
-                  label: "工具调用",
+                  label: t("trace.kind.toolCall"),
                   icon: Wrench,
                   badgeTone: "text-[var(--ai-accent)]",
-                  detailLabel: "调用参数",
+                  detailLabel: t("trace.kind.toolCallDetail"),
                 }
               : ev.event_type === "tool_result"
                 ? {
-                    label: "工具返回",
+                    label: t("trace.kind.toolResult"),
                     icon: CheckCircle2,
                     badgeTone: "text-[var(--tone-emerald-fg)]",
-                    detailLabel: "返回结果",
+                    detailLabel: t("trace.kind.toolResultDetail"),
                   }
                 : ev.event_type === "agent_thinking"
                   ? {
-                      label: "AI 推理",
+                      label: t("trace.kind.thinking"),
                       icon: Sparkles,
                       badgeTone: "text-[var(--ai-accent)]",
-                      detailLabel: "推理详情",
+                      detailLabel: t("trace.kind.thinkingDetail"),
                     }
                   : ev.event_type === "subagent_start"
                     ? {
-                        label: "专家委派",
+                        label: t("trace.kind.subagent"),
                         icon: Cpu,
                         badgeTone: "text-[var(--tone-amber-fg)]",
-                        detailLabel: "任务说明",
+                        detailLabel: t("trace.kind.subagentDetail"),
                       }
                     : ev.event_type === "skill_loaded"
                       ? {
-                          label: "加载规范",
+                          label: t("trace.kind.skill"),
                           icon: BookOpen,
                           badgeTone: "text-[var(--tone-emerald-fg)]",
-                          detailLabel: "规范内容",
+                          detailLabel: t("trace.kind.skillDetail"),
                         }
                       : ev.event_type === "rubric_eval"
                         ? {
-                            label: "质量门禁",
+                            label: t("trace.kind.rubric"),
                             icon: Scale,
                             badgeTone: "text-[var(--tone-emerald-fg)]",
-                            detailLabel: "评估详情",
+                            detailLabel: t("trace.kind.rubricDetail"),
                           }
                         : ev.event_type === "failed"
                           ? {
-                              label: "执行异常",
+                              label: t("trace.kind.failed"),
                               icon: AlertTriangle,
                               badgeTone: "text-[var(--tone-rose-fg)]",
-                              detailLabel: "错误详情",
+                              detailLabel: t("trace.kind.failedDetail"),
                             }
                           : {
-                              label: "执行阶段",
+                              label: t("trace.kind.stage"),
                               icon: Cpu,
                               badgeTone: "text-[var(--ai-accent)]",
-                              detailLabel: "输出详情",
+                              detailLabel: t("trace.kind.stageDetail"),
                             };
         const KindIcon = kindMeta.icon;
 
@@ -380,7 +382,11 @@ export function AgentThinkingTrace({
                           !isOpen && "-rotate-90"
                         )}
                       />
-                      <span>{isOpen ? `收起${kindMeta.detailLabel}` : `查看${kindMeta.detailLabel}`}</span>
+                      <span>
+                        {isOpen
+                          ? t("trace.hideDetail", { label: kindMeta.detailLabel })
+                          : t("trace.showDetail", { label: kindMeta.detailLabel })}
+                      </span>
                     </button>
 
                     <div
@@ -418,7 +424,7 @@ export function AgentThinkingTrace({
 
       {isLive && (
         <div className="flex items-center justify-center rounded-xl border border-dashed border-border py-3">
-          <MatrixLoader label="DeepAgents 正在隔离沙箱内验证事务不变量..." showElapsed />
+          <MatrixLoader label={t("trace.liveAnalyzing")} showElapsed />
         </div>
       )}
     </div>
@@ -445,6 +451,7 @@ export function FloatingSelectionDock({
   onRequestChanges: () => void;
   onClear: () => void;
 }) {
+  const { t } = useI18n();
   return (
     <AnimatePresence>
       {selectedCount > 0 && (
@@ -461,11 +468,7 @@ export function FloatingSelectionDock({
                 {selectedCount}
               </span>
               <span className="whitespace-nowrap font-medium text-foreground">
-                条意见将以{" "}
-                <code className="font-mono-code text-[11px] text-[var(--ai-accent)]">
-                  @{viewerLogin || "self"}
-                </code>{" "}
-                身份发布
+                {t("trace.dockPublishAs", { login: viewerLogin || "self" })}
               </span>
             </div>
 
@@ -479,7 +482,7 @@ export function FloatingSelectionDock({
               onClick={onPublishComment}
             >
               <Send className="h-3 w-3" />
-              发布为 Comment
+              {t("trace.dockCommentBtn")}
             </Button>
 
             <Button
@@ -497,8 +500,8 @@ export function FloatingSelectionDock({
               type="button"
               onClick={onClear}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-              aria-label="取消选择"
-              title="取消选择"
+              aria-label={t("trace.dockClear")}
+              title={t("trace.dockClear")}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -520,6 +523,7 @@ export function AgentPromptBar({
   isBusy: boolean;
   onQuickAction: (intent: "re-review" | "jump-diff" | "jump-conflict" | "ask", text?: string) => void;
 }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState("");
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -541,7 +545,7 @@ export function AgentPromptBar({
           className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:border-[var(--border-strong)] hover:text-foreground cursor-pointer"
         >
           <Sparkles className="h-2.5 w-2.5 text-[var(--ai-accent)]" />
-          <span>唤醒复审</span>
+          <span>{t("trace.pillReReview")}</span>
         </button>
         <button
           type="button"
@@ -549,7 +553,7 @@ export function AgentPromptBar({
           className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:border-[var(--border-strong)] hover:text-foreground cursor-pointer"
         >
           <CheckCircle2 className="h-2.5 w-2.5 text-[var(--tone-emerald-fg)]" />
-          <span>定位 P0 缺陷</span>
+          <span>{t("trace.pillJumpP0")}</span>
         </button>
         <button
           type="button"
@@ -557,7 +561,7 @@ export function AgentPromptBar({
           className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:border-[var(--border-strong)] hover:text-foreground cursor-pointer"
         >
           <GitMerge className="h-2.5 w-2.5 text-[var(--tone-amber-fg)]" />
-          <span>冲突补丁</span>
+          <span>{t("trace.pillConflict")}</span>
         </button>
       </div>
 
@@ -569,14 +573,14 @@ export function AgentPromptBar({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           disabled={isBusy}
-          placeholder={isBusy ? "AI 正在分析代码..." : "就该 PR 向 AI 追问代码细节或修复方案..."}
+          placeholder={isBusy ? t("trace.promptBusy") : t("trace.promptPlaceholder")}
           className="w-full bg-transparent py-1 text-[13px] text-foreground placeholder:text-muted-foreground outline-none"
         />
         <button
           type="submit"
           disabled={!draft.trim() || isBusy}
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-35 cursor-pointer"
-          aria-label="发送追问"
+          aria-label={t("trace.sendAria")}
         >
           <ArrowUp className="h-4 w-4" />
         </button>

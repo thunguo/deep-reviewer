@@ -31,6 +31,7 @@ import type {
   ReviewRunDetail,
 } from "@/lib/types";
 import { ciTone } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { MatrixLoader } from "@/components/beautifului/primitives";
 import { splitMultiFileDiff } from "@/components/DiffReviewPanel";
 import { QuietBadge } from "@/components/ui/badge";
@@ -100,6 +101,7 @@ export function ConflictsStudio({
   onCopy,
   embedded = false,
 }: ConflictsStudioProps) {
+  const { t } = useI18n();
   const [patchDiffMode, setPatchDiffMode] = useState<"split" | "unified">("split");
   const [openPushConfirmId, setOpenPushConfirmId] = useState<string | null>(null);
 
@@ -141,7 +143,7 @@ export function ConflictsStudio({
     a.download = `pr-${c.pr_number || "conflict"}-resolution.patch`;
     a.click();
     URL.revokeObjectURL(url);
-    onCopy("已下载 .patch 补丁文件");
+    onCopy(t("conflicts.downloadedPatch"));
   };
 
   return (
@@ -155,9 +157,11 @@ export function ConflictsStudio({
       {!embedded && (
         <div className="flex items-center justify-between">
           <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-            CI 检查与主干合并冲突
+            {t("conflicts.pageTitle")}
           </h1>
-          <QuietBadge tone="neutral">{conflicts.length} 个消解草案</QuietBadge>
+          <QuietBadge tone="neutral">
+            {t("conflicts.draftCount", { count: conflicts.length })}
+          </QuietBadge>
         </div>
       )}
 
@@ -173,7 +177,7 @@ export function ConflictsStudio({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <AlertTriangle className="h-4.5 w-4.5 text-[var(--tone-rose-fg)]" />
                   <h2 className="text-[15px] font-semibold text-foreground">
-                    检测到主干合并冲突
+                    {t("conflicts.detectedTitle")}
                   </h2>
                   <QuietBadge tone="scarlet" dot>
                     CONFLICTING
@@ -186,8 +190,7 @@ export function ConflictsStudio({
                   )}
                 </div>
                 <p className="max-w-3xl text-[13px] leading-relaxed text-muted-foreground">
-                  当前 PR 分支与目标主干 <code className="font-mono-code text-foreground">{pr?.base_branch || "master"}</code> 存在合并冲突。
-                  AI 将拉取主干最新提交与本 PR 变更历史，在保留作者修改意图且不丢失主干改动的前提下，于隔离沙箱内完成语义消解与编译验证，并先生成<strong className="text-foreground">预览草案</strong>供你逐行确认（绝不自动推送）。
+                  {t("conflicts.detectedDesc", { branch: pr?.base_branch || "main" })}
                 </p>
               </div>
 
@@ -200,11 +203,11 @@ export function ConflictsStudio({
                   onClick={onGenerateConflictDraft}
                 >
                   {isResolvingConflict ? (
-                    <MatrixLoader label="AI 正在语义分析并验证消解草案..." />
+                    <MatrixLoader label={t("conflicts.generating")} />
                   ) : (
                     <>
                       <Sparkles className="h-4 w-4" />
-                      <span>AI 语义消解冲突（生成草案）</span>
+                      <span>{t("conflicts.generateBtn")}</span>
                     </>
                   )}
                 </Button>
@@ -216,10 +219,7 @@ export function ConflictsStudio({
         {/* Case 1B: AI is regenerating a draft while viewing an existing one */}
         {isResolvingConflict && conflicts.length > 0 && (
           <div className="surface-card rounded-xl border-[var(--ai-accent-border)] bg-[var(--ai-accent-soft)]/30 px-5 py-4">
-            <MatrixLoader
-              label="正在基于最新 master 与 PR 分支重新生成冲突消解草案并在沙箱内编译验证..."
-              showElapsed
-            />
+            <MatrixLoader label={t("conflicts.regenerating")} showElapsed />
           </div>
         )}
 
@@ -244,22 +244,26 @@ export function ConflictsStudio({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <GitMerge className="h-4.5 w-4.5 text-[var(--ai-accent)]" />
                   <span className="text-[15px] font-semibold text-foreground">
-                    冲突消解方案 · PR #{c.pr_number ?? pr?.pr_number}
+                    {t("conflicts.cardTitle", {
+                      number: c.pr_number ?? pr?.pr_number ?? "",
+                    })}
                   </span>
 
                   {isPushed ? (
                     <QuietBadge tone="emerald" dot>
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      {`已推送至分支 (${(c.pushed_commit_sha || "").slice(0, 7)})`}
+                      {t("conflicts.pushedBadge", {
+                        sha: (c.pushed_commit_sha || "").slice(0, 7),
+                      })}
                     </QuietBadge>
                   ) : isPublishedComment ? (
                     <QuietBadge tone="emerald" dot>
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      已发布补丁评论
+                      {t("conflicts.publishedBadge")}
                     </QuietBadge>
                   ) : (
                     <QuietBadge tone="amber" dot>
-                      草案预览 · 尚未提交到 GitHub
+                      {t("conflicts.draftBadge")}
                     </QuietBadge>
                   )}
 
@@ -274,10 +278,10 @@ export function ConflictsStudio({
                   >
                     {c.verification_status.includes("VERIFIED") ||
                     c.verification_status.includes("PASS")
-                      ? "沙箱编译与补丁校验通过"
+                      ? t("conflicts.verifiedPass")
                       : c.verification_status === "PUSHED_TO_BRANCH"
-                        ? "已推送验证"
-                        : "需人工复核编译日志"}
+                        ? t("conflicts.verifiedPushed")
+                        : t("conflicts.verifiedManual")}
                   </QuietBadge>
                 </div>
 
@@ -293,7 +297,7 @@ export function ConflictsStudio({
                           onClick={onOpenPatDialog}
                         >
                           <KeyRound className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
-                          <span>绑定 PAT</span>
+                          <span>{t("conflicts.bindPat")}</span>
                         </Button>
                       )}
 
@@ -309,20 +313,22 @@ export function ConflictsStudio({
                             disabled={isPushing}
                           >
                             <Upload className="h-3.5 w-3.5" />
-                            <span>{isPushing ? "正在推送..." : "确认并推送到 PR 分支"}</span>
+                            <span>
+                              {isPushing
+                                ? t("conflicts.pushing")
+                                : t("conflicts.pushBtn")}
+                            </span>
                           </Button>
                         </PopoverTrigger>
                         <PopoverContent align="end" className="w-80">
                           <div className="space-y-3 text-[13px]">
                             <div className="font-semibold text-foreground">
-                              确认推送冲突消解提交
+                              {t("conflicts.pushConfirmTitle")}
                             </div>
                             <p className="text-xs leading-relaxed text-muted-foreground">
-                              将以你的 GitHub 账号{" "}
-                              <strong className="font-mono-code text-foreground">
-                                @{viewerLogin}
-                              </strong>{" "}
-                              向以下 PR 源分支推送一个合并提交（绝不推送主干分支）：
+                              {t("conflicts.pushConfirmDesc", {
+                                login: viewerLogin || "self",
+                              })}
                             </p>
                             <div className="rounded-lg border border-border bg-code-bg px-3 py-2 font-mono-code text-xs text-foreground">
                               {pr?.head_repo_full_name}:{pr?.head_branch}
@@ -339,7 +345,7 @@ export function ConflictsStudio({
                               }}
                             >
                               <Upload className="h-3.5 w-3.5" />
-                              <span>确认推送消解提交</span>
+                              <span>{t("conflicts.pushConfirmBtn")}</span>
                             </Button>
                           </div>
                         </PopoverContent>
@@ -358,12 +364,12 @@ export function ConflictsStudio({
                       {isPublishedComment ? (
                         <>
                           <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-                          <span>已发补丁评论</span>
+                          <span>{t("conflicts.publishedCommentBtn")}</span>
                         </>
                       ) : (
                         <>
                           <Send className="h-3.5 w-3.5" />
-                          <span>发布为补丁评论</span>
+                          <span>{t("conflicts.publishCommentBtn")}</span>
                         </>
                       )}
                     </Button>
@@ -378,16 +384,16 @@ export function ConflictsStudio({
                       onClick={onGenerateConflictDraft}
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      <span>重新生成</span>
+                      <span>{t("conflicts.regenerateBtn")}</span>
                     </Button>
                   )}
 
                   <MorphCopyButton
                     text={c.git_apply_patch}
-                    label="复制 .patch"
-                    copiedLabel="已复制"
+                    label={t("conflicts.copyPatch")}
+                    copiedLabel={t("common.copied")}
                     className="h-8 px-2.5 text-xs"
-                    onCopied={() => onCopy("已复制标准 git apply 补丁")}
+                    onCopied={() => onCopy(t("conflicts.copiedPatch"))}
                   />
 
                   <Button
@@ -397,7 +403,7 @@ export function ConflictsStudio({
                     onClick={() => downloadPatch(c)}
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>下载</span>
+                    <span>{t("common.download")}</span>
                   </Button>
 
                   {isDraft && onDiscardConflictDraft && (
@@ -406,8 +412,8 @@ export function ConflictsStudio({
                       variant="ghost"
                       size="icon"
                       onClick={() => onDiscardConflictDraft(c.id)}
-                      title="放弃草案"
-                      aria-label="放弃草案"
+                      title={t("conflicts.discardDraft")}
+                      aria-label={t("conflicts.discardDraft")}
                     >
                       <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
                     </Button>
@@ -418,7 +424,11 @@ export function ConflictsStudio({
               {/* Conflicted File Pills */}
               {c.conflicted_files.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span>冲突文件 ({c.conflicted_files.length}):</span>
+                  <span>
+                    {t("conflicts.conflictedFiles", {
+                      count: c.conflicted_files.length,
+                    })}
+                  </span>
                   {c.conflicted_files.map((f) => (
                     <code
                       key={f}
@@ -442,15 +452,23 @@ export function ConflictsStudio({
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[13.5px] font-semibold text-foreground">
-                      消解结果 Diff 预览（应用在 PR 分支 HEAD 之上）
+                      {t("conflicts.diffPreviewTitle")}
                     </span>
                     <SpringTabs<"split" | "unified">
                       layoutId={`conflict-diff-mode-${c.id}`}
                       value={patchDiffMode}
                       onChange={setPatchDiffMode}
                       options={[
-                        { id: "split", label: "分栏", icon: <Columns2 className="h-3.5 w-3.5" /> },
-                        { id: "unified", label: "统一", icon: <Rows3 className="h-3.5 w-3.5" /> },
+                        {
+                          id: "split",
+                          label: t("diff.modeSplit"),
+                          icon: <Columns2 className="h-3.5 w-3.5" />,
+                        },
+                        {
+                          id: "unified",
+                          label: t("diff.modeUnified"),
+                          icon: <Rows3 className="h-3.5 w-3.5" />,
+                        },
                       ]}
                     />
                   </div>
@@ -511,7 +529,7 @@ export function ConflictsStudio({
                 >
                   <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-foreground">
                     <Terminal className="h-3.5 w-3.5" />
-                    <span>沙箱编译与补丁校验日志</span>
+                    <span>{t("conflicts.verificationLogTitle")}</span>
                   </div>
                   <pre className="max-h-48 overflow-auto whitespace-pre-wrap font-mono-code text-xs text-foreground/90">
                     {c.verification_log}
@@ -527,7 +545,7 @@ export function ConflictsStudio({
           <div className="surface-card flex items-center gap-3 rounded-xl px-5 py-4">
             <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-[var(--tone-emerald-fg)]" />
             <div className="text-[13.5px] text-foreground">
-              当前 PR 分支与目标主干 <code className="font-mono-code">{pr?.base_branch || "master"}</code> 无合并冲突。
+              {t("conflicts.noConflict", { branch: pr?.base_branch || "main" })}
             </div>
           </div>
         )}
@@ -543,7 +561,7 @@ export function ConflictsStudio({
               <div className="flex items-center gap-2 text-[14px] font-semibold text-foreground">
                 <Sparkles className="h-4 w-4 text-[var(--ai-accent)]" />
                 <span>
-                  AI 自动失败诊断与修复建议
+                  {t("conflicts.aiDiagTitle")}
                   {ciDiagnosis?.checkName ? ` · ${ciDiagnosis.checkName}` : ""}
                 </span>
               </div>
@@ -561,7 +579,7 @@ export function ConflictsStudio({
                     onClick={onReDiagnoseCI}
                   >
                     <RefreshCw className="h-3 w-3" />
-                    <span>重新分析</span>
+                    <span>{t("conflicts.reAnalyze")}</span>
                   </Button>
                 )}
               </div>
@@ -569,10 +587,7 @@ export function ConflictsStudio({
 
             {diagIsRunning ? (
               <div className="py-3">
-                <MatrixLoader
-                  label="正在自动拉取失败日志并结合 PR Diff 分析根因与代码修复方案..."
-                  showElapsed
-                />
+                <MatrixLoader label={t("conflicts.diagRunning")} showElapsed />
               </div>
             ) : (
               <div className="text-sm leading-relaxed">
@@ -589,11 +604,13 @@ export function ConflictsStudio({
                 <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--tone-amber-fg)]">
                   <ShieldCheck className="h-4 w-4 shrink-0" />
                   <span>
-                    {actionRequiredChecks.length} 个首次贡献者 CI 工作流等待审批运行
+                    {t("conflicts.actionRequiredTitle", {
+                      count: actionRequiredChecks.length,
+                    })}
                   </span>
                 </div>
                 <p className="text-xs leading-relaxed text-foreground/80">
-                  GitHub 默认暂停首次贡献者 Fork PR 的 Actions 工作流，需由具备仓库写权限的 Committer / PMC 批准后开始执行。
+                  {t("conflicts.actionRequiredDesc")}
                 </p>
               </div>
 
@@ -607,7 +624,7 @@ export function ConflictsStudio({
                       onClick={onOpenPatDialog}
                     >
                       <KeyRound className="h-3.5 w-3.5" />
-                      <span>绑定 Classic PAT</span>
+                      <span>{t("conflicts.bindClassicPat")}</span>
                     </Button>
                   )}
                   <Button
@@ -620,15 +637,17 @@ export function ConflictsStudio({
                     <Play className="h-3.5 w-3.5" />
                     <span>
                       {isApprovingCI
-                        ? "正在批准运行..."
-                        : `以 @${viewerLogin || "self"} 批准并运行 CI`}
+                        ? t("conflicts.approvingCi")
+                        : t("conflicts.approveCiBtn", {
+                            login: viewerLogin || "self",
+                          })}
                     </span>
                   </Button>
                 </div>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background/60 px-2.5 py-1.5 text-xs text-muted-foreground">
                   <Lock className="h-3.5 w-3.5" />
-                  <span>需仓库写权限账号审批</span>
+                  <span>{t("conflicts.writePermRequired")}</span>
                 </span>
               )}
             </div>
@@ -639,7 +658,7 @@ export function ConflictsStudio({
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <h2 className="text-[15px] font-semibold text-foreground">
-                GitHub Actions / CI 检查
+                {t("conflicts.ciSectionTitle")}
               </h2>
               {effectiveCi?.overall && effectiveCi.overall !== "none" && (
                 <QuietBadge
@@ -648,13 +667,16 @@ export function ConflictsStudio({
                   className="font-mono-code uppercase"
                 >
                   {effectiveCi.overall === "action_required"
-                    ? "待审批运行"
+                    ? t("conflicts.ciActionRequired")
                     : effectiveCi.overall}
                 </QuietBadge>
               )}
               {typeof effectiveCi?.total === "number" && effectiveCi.total > 0 && (
                 <span className="font-mono-code text-xs text-muted-foreground">
-                  {effectiveCi.passed_count || 0}/{effectiveCi.total} 通过
+                  {t("conflicts.ciPassedRatio", {
+                    passed: effectiveCi.passed_count || 0,
+                    total: effectiveCi.total,
+                  })}
                 </span>
               )}
             </div>
@@ -667,7 +689,11 @@ export function ConflictsStudio({
                 onClick={onReDiagnoseCI}
               >
                 <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>{effectiveDiagMarkdown ? "更新 AI 诊断" : "AI 诊断失败项"}</span>
+                <span>
+                  {effectiveDiagMarkdown
+                    ? t("conflicts.updateAiDiag")
+                    : t("conflicts.runAiDiag")}
+                </span>
               </Button>
             )}
           </div>
@@ -678,7 +704,7 @@ export function ConflictsStudio({
             pendingChecks.length === 0 &&
             passedChecks.length === 0) ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
-              该 PR 当前提交暂无触发的 GitHub Actions 工作流。
+              {t("conflicts.noCiWorkflows")}
             </p>
           ) : (
             <div className="space-y-3">
@@ -712,7 +738,7 @@ export function ConflictsStudio({
                             }
                           >
                             <Sparkles className="h-3 w-3 text-[var(--ai-accent)]" />
-                            <span>定向分析</span>
+                            <span>{t("conflicts.targetedDiag")}</span>
                           </Button>
                         )}
 
@@ -723,7 +749,7 @@ export function ConflictsStudio({
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 rounded-md border border-border bg-background/70 px-2 py-1 text-xs text-foreground hover:bg-background"
                           >
-                            <span>日志</span>
+                            <span>{t("conflicts.logs")}</span>
                             <ExternalLink className="h-3 w-3" />
                           </a>
                         )}
@@ -757,7 +783,7 @@ export function ConflictsStudio({
                           {chk.name}
                         </span>
                         <span className="shrink-0 rounded bg-background/70 px-1.5 py-0.5 text-[11px] text-[var(--tone-amber-fg)]">
-                          等待审批
+                          {t("conflicts.awaitingApproval")}
                         </span>
                       </div>
                       {chk.html_url && (
