@@ -1586,7 +1586,7 @@ export function ReviewStudio({
 
                   {/* Single Concise Verdict & Action Banner — ONLY shown once review actually completed! */}
                   {!isRunActive && !isRunFailed && (
-                    <div className="surface-card flex flex-wrap items-center justify-between gap-4 rounded-xl px-5 py-4">
+                    <div className="surface-card flex flex-col gap-3 rounded-xl px-5 py-4">
                       <div className="flex min-w-0 items-start gap-3.5">
                         <div className="mt-0.5 shrink-0">
                           {verdict.tone === "emerald" || pr.state === "merged" ? (
@@ -1653,7 +1653,7 @@ export function ReviewStudio({
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
                         {pr.state === "open" && !summaryPublished && (
                           <>
                             <Tooltip

@@ -22,8 +22,10 @@ import type {
   WorkspaceItem,
 } from "./types";
 
+// Empty string uses same-origin `/api/*` proxied at runtime to `API_INTERNAL_URL`,
+// allowing a single pre-built GHCR web image to run on any hostname or domain without rebuild.
 export const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") || "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") || "";
 
 const TOKEN_STORAGE_KEY = "deepreviewer_jwt";
 

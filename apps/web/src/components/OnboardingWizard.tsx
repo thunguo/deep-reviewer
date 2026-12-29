@@ -186,29 +186,29 @@ export function OnboardingWizard({
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 <Lock className="h-3.5 w-3.5" />
-                <span>1. 实例安全锁</span>
+                <span>{t("onboarding.step1Title")}</span>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-foreground">
-                    一次性 Setup Token（见 API 启动日志）
+                    {t("onboarding.setupTokenLabel")}
                   </label>
                   <Input
                     value={setupToken}
                     onChange={(e) => setSetupToken(e.target.value)}
-                    placeholder="dr_setup_..."
+                    placeholder={t("onboarding.setupTokenPlaceholder")}
                     className="h-9 font-mono-code text-xs"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-foreground">
-                    设置管理员登录密码（≥ 8 位）
+                    {t("onboarding.passwordLabel")}
                   </label>
                   <Input
                     type="password"
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
-                    placeholder="用于后续登录本实例"
+                    placeholder={t("onboarding.passwordPlaceholder")}
                     className="h-9 text-xs"
                   />
                 </div>
@@ -220,7 +220,7 @@ export function OnboardingWizard({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   <KeyRound className="h-3.5 w-3.5" />
-                  <span>2. GitHub 本人身份凭据（AES-256-GCM 加密存储）</span>
+                  <span>{t("onboarding.step2Title")}</span>
                 </div>
                 <a
                   href="https://github.com/settings/tokens/new?scopes=public_repo,workflow&description=DeepReviewer"
@@ -228,30 +228,30 @@ export function OnboardingWizard({
                   rel="noreferrer"
                   className="text-xs text-[var(--ai-accent)] hover:underline"
                 >
-                  生成 Classic PAT →
+                  Classic PAT →
                 </a>
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-foreground">
-                    GitHub Personal Access Token
+                    {t("onboarding.patLabel")}
                   </label>
                   <Input
                     type="password"
                     value={githubPat}
                     onChange={(e) => setGithubPat(e.target.value)}
-                    placeholder="ghp_..."
+                    placeholder={t("onboarding.patPlaceholder")}
                     className="h-9 font-mono-code text-xs"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-foreground">
-                    可选：GitHub Enterprise API 地址
+                    {t("onboarding.forgeUrlLabel")}
                   </label>
                   <Input
                     value={forgeBaseUrl}
                     onChange={(e) => setForgeBaseUrl(e.target.value)}
-                    placeholder="留空默认 github.com"
+                    placeholder="https://github.company.com/api/v3"
                     className="h-9 font-mono-code text-xs"
                   />
                 </div>
@@ -262,7 +262,7 @@ export function OnboardingWizard({
             <div className="space-y-3 border-t border-border pt-5">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 <Cpu className="h-3.5 w-3.5" />
-                <span>3. 模型厂商与预算档位</span>
+                <span>{t("onboarding.step3Title")}</span>
               </div>
 
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -296,7 +296,7 @@ export function OnboardingWizard({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-foreground">
-                    API Base URL
+                    {t("onboarding.baseUrlLabel")}
                   </label>
                   <Input
                     value={llmBaseUrl}
@@ -307,7 +307,10 @@ export function OnboardingWizard({
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-foreground">
-                    API Key {activePreset?.requires_api_key === false ? "(Ollama 可留空)" : ""}
+                    {t("onboarding.apiKeyLabel")}{" "}
+                    {activePreset?.requires_api_key === false
+                      ? `(${t("onboarding.apiKeyOptional")})`
+                      : ""}
                   </label>
                   <div className="flex gap-2">
                     <Input
@@ -325,7 +328,7 @@ export function OnboardingWizard({
                       onClick={handleTestLLM}
                     >
                       <Zap className="h-3.5 w-3.5" />
-                      <span>{testingLlm ? "测速..." : "测试"}</span>
+                      <span>{testingLlm ? t("common.testing") : t("common.test")}</span>
                     </Button>
                   </div>
                 </div>
@@ -347,9 +350,21 @@ export function OnboardingWizard({
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
-                    { id: "economy", title: "省钱档", desc: "轻量快模型优先" },
-                    { id: "balanced", title: "均衡档 (推荐)", desc: "深度不变量与成本兼顾" },
-                    { id: "deep", title: "极致深度", desc: "旗舰推理模型拉满" },
+                    {
+                      id: "economy",
+                      title: t("onboarding.tierEconomy"),
+                      desc: t("onboarding.tierEconomyHint"),
+                    },
+                    {
+                      id: "balanced",
+                      title: t("onboarding.tierBalanced"),
+                      desc: t("onboarding.tierBalancedHint"),
+                    },
+                    {
+                      id: "deep",
+                      title: t("onboarding.tierDeep"),
+                      desc: t("onboarding.tierDeepHint"),
+                    },
                   ] as const
                 ).map((tier) => (
                   <button
@@ -372,12 +387,12 @@ export function OnboardingWizard({
             {/* Optional Step 4: First Repo */}
             <div className="space-y-2 border-t border-border pt-5">
               <label className="block text-xs font-medium text-foreground">
-                可选：立即接入第一个 GitHub 仓库（owner/repo）
+                {t("onboarding.firstRepoLabel")}
               </label>
               <Input
                 value={firstRepo}
                 onChange={(e) => setFirstRepo(e.target.value)}
-                placeholder="例如 owner/my-oss-project（也可进入工作台后再添加）"
+                placeholder={t("onboarding.firstRepoPlaceholder")}
                 className="h-9 font-mono-code text-xs"
               />
             </div>
@@ -390,11 +405,13 @@ export function OnboardingWizard({
 
             <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <ShieldCheck className="h-4 w-4 text-[var(--tone-emerald)]" />
-                <span>AI 物理禁止自动合并 · 凭据仅加密存于本机数据库</span>
+                <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--tone-emerald)]" />
+                <span>{t("onboarding.zeroTrustNote")}</span>
               </div>
-              <Button type="submit" disabled={submitting} className="gap-1.5">
-                <span>{submitting ? "正在初始化..." : "完成初始化并进入工作台"}</span>
+              <Button type="submit" disabled={submitting} className="shrink-0 gap-1.5">
+                <span>
+                  {submitting ? t("onboarding.submitting") : t("onboarding.submitBtn")}
+                </span>
                 <ArrowRight className="h-4 w-4" />
               </Button>
             </div>

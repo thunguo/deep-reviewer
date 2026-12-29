@@ -138,7 +138,7 @@ export function LoginScreen({
                 className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
               >
                 <GitBranch className="h-4 w-4" />
-                <span>使用 GitHub 账号登录</span>
+                <span>{t("auth.githubOAuthBtn")}</span>
               </a>
             </div>
           )}
@@ -147,7 +147,7 @@ export function LoginScreen({
           {devAccounts.length > 0 && (
             <div className="mt-6 border-t border-border pt-5">
               <div className="mb-2.5 text-xs font-medium text-muted-foreground">
-                开发环境快捷登录
+                {t("auth.devQuickLogin")}
               </div>
 
               <div className="space-y-2">

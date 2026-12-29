@@ -4,11 +4,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
 RUN pip install --no-cache-dir uv
 
 WORKDIR /app
-COPY pyproject.toml alembic.ini ./
+COPY pyproject.toml uv.lock alembic.ini ./
 COPY packages ./packages
 COPY apps/api ./apps/api
 COPY apps/worker ./apps/worker
 COPY packs ./packs
+COPY infra/entrypoint-api.sh /usr/local/bin/deepreviewer-entrypoint.sh
+RUN chmod +x /usr/local/bin/deepreviewer-entrypoint.sh
 
 RUN uv sync --no-dev
 EXPOSE 8000
+ENTRYPOINT ["/usr/local/bin/deepreviewer-entrypoint.sh"]
+CMD ["uv", "run", "--no-sync", "uvicorn", "deepreviewer_api.main:app", "--host", "0.0.0.0", "--port", "8000"]

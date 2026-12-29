@@ -60,13 +60,17 @@ async def ensure_instance_config(
     if cfg is not None:
         # Respect explicit INITIAL_SETUP_TOKEN env override when onboarding is not yet completed
         env_token = settings.initial_setup_token.strip()
-        if (
-            not cfg.onboarding_completed
-            and env_token
-            and not verify_secret(env_token, cfg.setup_token_hash)
-        ):
-            cfg.setup_token_hash = hash_secret(env_token)
-            await session.flush()
+        if not cfg.onboarding_completed and cfg.deployment_mode == "solo":
+            if env_token:
+                if not verify_secret(env_token, cfg.setup_token_hash):
+                    cfg.setup_token_hash = hash_secret(env_token)
+                    await session.flush()
+                return cfg, None
+            if not cfg.setup_token_hash:
+                raw_token = generate_setup_token()
+                cfg.setup_token_hash = hash_secret(raw_token)
+                await session.flush()
+                return cfg, raw_token
         return cfg, None
 
     user_count = int((await session.execute(select(func.count()).select_from(User))).scalar_one() or 0)

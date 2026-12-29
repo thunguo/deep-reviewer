@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - main
+      - dev
   workflow_dispatch:
 
 permissions:
@@ -101,7 +102,10 @@ jobs:
         run: uv sync --python 3.12
 
       - name: Ruff lint check
-        run: uv run ruff check packages apps tests
+        run: uv run ruff check packages apps tests scripts
+
+      - name: Mypy strict typecheck
+        run: uv run mypy packages apps
 
       - name: Pytest suite (unit + Postgres integration)
         run: uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py
@@ -131,6 +135,9 @@ jobs:
         working-directory: apps/web
         run: npm ci
 
+      - name: i18n zh-CN / en-US key & placeholder symmetry gate
+        run: python3 scripts/check_i18n.py
+
       - name: TypeScript typecheck
         working-directory: apps/web
         run: npm run typecheck
@@ -139,10 +146,8 @@ jobs:
         working-directory: apps/web
         run: npm run lint
 
-      - name: Production Next.js build
+      - name: Production Next.js build (runtime same-origin /api proxy)
         working-directory: apps/web
-        env:
-          NEXT_PUBLIC_API_BASE_URL: https://seata.thunguo.space
         run: npm run build
 
   # ===========================================================================

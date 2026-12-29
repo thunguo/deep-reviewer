@@ -1,0 +1,86 @@
+# DeepReviewer v1.0 — 60-Second Solo Quickstart (Zero .env, Zero OAuth App, Zero Webhook)
+#
+# Usage:
+#   curl -O https://raw.githubusercontent.com/thunguo/deep-reviewer/main/docker-compose.quickstart.yml
+#   docker compose -f docker-compose.quickstart.yml up -d
+#   docker compose -f docker-compose.quickstart.yml logs api | grep -A2 "One-Time Setup Token"
+#   Open http://localhost:3000 in your browser!
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: deepreviewer
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-deepreviewer}
+      POSTGRES_DB: deepreviewer
+    volumes:
+      - deepreviewer_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deepreviewer -d deepreviewer"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    image: ghcr.io/thunguo/deep-reviewer-api:${DEEPREVIEWER_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
+      LANGGRAPH_PG_URI: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
+      DBOS_DATABASE_URL: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
+      PACKS_DIR: /app/packs
+      WORKSPACE_ROOT_DIR: /app/.data/workspaces
+      GIT_MIRROR_ROOT_DIR: /app/.data/mirrors
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
+      SANDBOX_DRIVER: ${SANDBOX_DRIVER:-docker_isolated_pod}
+      RUN_DB_MIGRATIONS: "true"
+      INITIAL_SETUP_TOKEN: ${INITIAL_SETUP_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - deepreviewer_data:/app/.data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    command: ["uv", "run", "--no-sync", "uvicorn", "deepreviewer_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    image: ghcr.io/thunguo/deep-reviewer-worker:${DEEPREVIEWER_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
+      LANGGRAPH_PG_URI: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
+      DBOS_DATABASE_URL: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
+      PACKS_DIR: /app/packs
+      WORKSPACE_ROOT_DIR: /app/.data/workspaces
+      GIT_MIRROR_ROOT_DIR: /app/.data/mirrors
+      WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
+      SANDBOX_DRIVER: ${SANDBOX_DRIVER:-docker_isolated_pod}
+      RUN_DB_MIGRATIONS: "false"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - deepreviewer_data:/app/.data
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["uv", "run", "--no-sync", "python", "-m", "deepreviewer_worker.main"]
+
+  web:
+    image: ghcr.io/thunguo/deep-reviewer-web:${DEEPREVIEWER_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    ports:
+      - "${DEEPREVIEWER_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  deepreviewer_pg:
+  deepreviewer_data:

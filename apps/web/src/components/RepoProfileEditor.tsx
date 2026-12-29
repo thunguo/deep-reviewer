@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import type { RepoSkillEntry, RepoSkillProfileData } from "@/lib/types";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ export function RepoProfileEditor({
   repoFullName,
   onClose,
 }: RepoProfileEditorProps) {
+  const { t } = useI18n();
   const [loading, setLoading] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -151,7 +153,7 @@ export function RepoProfileEditor({
             <div className="flex items-center gap-2">
               <FileCode2 className="h-4 w-4 text-[var(--ai-accent)]" />
               <h2 className="truncate text-base font-semibold text-foreground">
-                仓库 AI 审查规范 · {repoFullName}
+                {t("profile.title", { repo: repoFullName })}
               </h2>
               {profile && (
                 <QuietBadge tone="cobalt" className="font-mono-code">
@@ -160,7 +162,7 @@ export function RepoProfileEditor({
               )}
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              优先级：仓库内 <code>.deepreviewer/</code> &gt; 此处建档规范 &gt; 内置套件 &gt; Generic。同时自动吸收 <code>AGENTS.md</code>。
+              {t("profile.priorityHint")}
             </p>
           </div>
 
@@ -174,7 +176,7 @@ export function RepoProfileEditor({
             >
               <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
               <span>
-                {bootstrapping ? "正在扫描建档..." : "一键 AI 自动建档 (≤$0.30)"}
+                {bootstrapping ? t("profile.bootstrapping") : t("profile.bootstrapBtn")}
               </span>
             </Button>
             <Button
@@ -185,14 +187,14 @@ export function RepoProfileEditor({
               onClick={handleExportZip}
             >
               <Download className="h-3.5 w-3.5" />
-              <span>导出 .deepreviewer.zip</span>
+              <span>{t("profile.exportZip")}</span>
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="icon"
               onClick={onClose}
-              aria-label="关闭"
+              aria-label={t("common.close")}
             >
               <X className="h-4 w-4" />
             </Button>
@@ -226,7 +228,7 @@ export function RepoProfileEditor({
 
           {profile?.detected_toolchain && (
             <span className="font-mono-code text-[11px] text-muted-foreground">
-              推荐沙箱: {profile.detected_toolchain}
+              {t("profile.recommendedSandbox", { image: profile.detected_toolchain })}
             </span>
           )}
         </div>
@@ -242,7 +244,7 @@ export function RepoProfileEditor({
               <div className="space-y-2 md:col-span-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-muted-foreground">
-                    SKILL.md 列表
+                    {t("profile.skillsList")}
                   </span>
                   <Button
                     type="button"
@@ -251,13 +253,13 @@ export function RepoProfileEditor({
                     onClick={handleAddSkill}
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>新增</span>
+                    <span>{t("profile.addSkill")}</span>
                   </Button>
                 </div>
 
                 {skills.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
-                    尚未创建自定义 Skill。点击上方「一键 AI 自动建档」自动生成，或手动新增。
+                    {t("profile.noSkills")}
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -384,7 +386,7 @@ export function RepoProfileEditor({
           </span>
           <div className="flex items-center gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -393,7 +395,7 @@ export function RepoProfileEditor({
               onClick={handleSave}
             >
               <Save className="h-3.5 w-3.5" />
-              <span>{saving ? "保存中..." : "保存规范"}</span>
+              <span>{saving ? t("common.saving") : t("profile.saveProfile")}</span>
             </Button>
           </div>
         </div>

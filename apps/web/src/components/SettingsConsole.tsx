@@ -267,7 +267,7 @@ export function SettingsConsole({
           <div className="flex items-center gap-2.5">
             <Cpu className="h-4 w-4 text-[var(--ai-accent)]" />
             <h2 className="text-base font-semibold text-foreground">
-              LLM 厂商预设、档位路由与巡检
+              {t("settings.llmSection")}
             </h2>
           </div>
           <QuietBadge
@@ -278,10 +278,10 @@ export function SettingsConsole({
             }
           >
             {settings?.has_custom_llm_key
-              ? "已加密存储自定义 Key"
+              ? t("settings.keyEncrypted")
               : settings?.has_platform_sub2api_key
-                ? "使用环境变量 Key"
-                : "仅确定性引擎"}
+                ? t("settings.keyEnv")
+                : t("settings.keyNone")}
           </QuietBadge>
         </div>
 
@@ -354,7 +354,7 @@ export function SettingsConsole({
 
           <div>
             <label className="mb-1.5 block text-[13px] font-medium text-foreground">
-              每日巡检 Cron
+              {t("settings.patrolCron")}
             </label>
             <Input
               value={patrolCron}
@@ -380,9 +380,9 @@ export function SettingsConsole({
         <div className="grid grid-cols-3 gap-2.5">
           {(
             [
-              { id: "economy", label: "省钱档 (Economy)", hint: "轻快模型为主" },
-              { id: "balanced", label: "均衡档 (Balanced)", hint: "效果与成本平衡" },
-              { id: "deep", label: "极致深度 (Deep)", hint: "旗舰推理拉满" },
+              { id: "economy", label: t("onboarding.tierEconomy"), hint: t("onboarding.tierEconomyHint") },
+              { id: "balanced", label: t("onboarding.tierBalanced"), hint: t("onboarding.tierBalancedHint") },
+              { id: "deep", label: t("onboarding.tierDeep"), hint: t("onboarding.tierDeepHint") },
             ] as const
           ).map((t) => (
             <button
@@ -805,7 +805,7 @@ export function SettingsConsole({
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-[var(--ai-accent)]" />
             <h2 className="text-base font-semibold text-foreground">
-              已加载专家套件 ({packs.length})
+              {t("settings.packsSection", { count: packs.length })}
             </h2>
           </div>
 
@@ -860,7 +860,7 @@ export function SettingsConsole({
             <div className="flex items-center gap-2">
               <Box className="h-4 w-4 text-[var(--ai-accent)]" />
               <h2 className="text-base font-semibold text-foreground">
-                活跃与挂起沙箱 ({activeWorkspaces.length})
+                {t("settings.workspacesSection", { count: activeWorkspaces.length })}
               </h2>
             </div>
 
