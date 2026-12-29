@@ -1,6 +1,6 @@
 """Outbound high-signal notification webhooks package."""
 
-from reviewer_core.notifications.dispatcher import NotificationDispatcher
+from reviewer_core.notifications.dispatcher import NotificationDispatcher, build_web_deep_link
 from reviewer_core.notifications.formatters import (
     NotificationChannelType,
     NotificationEvent,
@@ -19,6 +19,7 @@ __all__ = [
     "NotificationEvent",
     "NotificationEventType",
     "build_notification_request",
+    "build_web_deep_link",
     "format_discord_payload",
     "format_feishu_payload",
     "format_generic_webhook_payload",

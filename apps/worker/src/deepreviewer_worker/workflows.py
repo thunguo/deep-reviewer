@@ -29,7 +29,11 @@ from reviewer_core.github_gateway import (
     fetch_public_or_authed_open_pulls,
     fetch_pull_request_full_context,
 )
-from reviewer_core.notifications import NotificationDispatcher, NotificationEvent
+from reviewer_core.notifications import (
+    NotificationDispatcher,
+    NotificationEvent,
+    build_web_deep_link,
+)
 from reviewer_core.persistence import (
     DatabaseManager,
     PatrolReport,
@@ -52,9 +56,16 @@ logger = logging.getLogger(__name__)
 class PatrolService:
     """Scans open PRs for conflicts, failing CI, missing bilingual release-notes, and WIP blockers."""
 
-    def __init__(self, *, pack_registry: PackRegistry, cipher: TokenCipher) -> None:
+    def __init__(
+        self,
+        *,
+        pack_registry: PackRegistry,
+        cipher: TokenCipher,
+        web_base_url: str = "http://localhost:3000",
+    ) -> None:
         self.pack_registry = pack_registry
         self.cipher = cipher
+        self.web_base_url = web_base_url
 
     async def run_patrol_for_repo(
         self,
@@ -216,6 +227,7 @@ class PatrolService:
                         f"{ci_failing_count} CI failing, {missing_rn_count} missing release-note."
                     ),
                     repo_full_name=repository.full_name,
+                    url=build_web_deep_link(self.web_base_url, "/patrol"),
                     severity="warning" if (conflicted_count or ci_failing_count) else "info",
                     fields={
                         "Open PRs": str(len(prs)),

@@ -30,7 +30,11 @@ from reviewer_core.github_gateway import (
     fetch_pull_request_full_context,
     fetch_single_pull_state_summary,
 )
-from reviewer_core.notifications import NotificationDispatcher, NotificationEvent
+from reviewer_core.notifications import (
+    NotificationDispatcher,
+    NotificationEvent,
+    build_web_deep_link,
+)
 from reviewer_core.persistence import (
     DatabaseManager,
     GitHubCredential,
@@ -445,7 +449,7 @@ async def run_proactive_auto_review_batch(
                             f"Background auto-review has been paused to protect your API budget. "
                             f"Daily: ${budget.daily_spent_usd:.2f}, Monthly: ${budget.monthly_spent_usd:.2f}."
                         ),
-                        url=settings.web_base_url,
+                        url=build_web_deep_link(settings.web_base_url, "/settings/ai"),
                         severity="critical",
                         fields={
                             "Daily Spend": f"${budget.daily_spent_usd:.2f}",
@@ -739,7 +743,7 @@ async def run_proactive_auto_review_batch(
                                 event_type="review_draft_ready",
                                 title=f"Review Draft Ready: {repo_row.full_name}#{pr_row.pr_number}",
                                 summary=f"{pr_row.title} — Verdict: {run_row.merge_verdict}",
-                                url=f"{settings.web_base_url.rstrip('/')}/?pr={pr_row.id}",
+                                url=build_web_deep_link(settings.web_base_url, f"/prs/{pr_row.id}"),
                                 repo_full_name=repo_row.full_name,
                                 severity=(
                                     "warning"

@@ -51,6 +51,7 @@ from deepreviewer_api.schemas.api import (
     SoloSetupInitRequest,
     UpgradeDeploymentModeRequest,
 )
+from reviewer_core import __version__ as DEEPRV_VERSION
 
 router = APIRouter(prefix="/api", tags=["setup-and-llm"])
 logger = logging.getLogger(__name__)
@@ -136,7 +137,7 @@ async def get_setup_status(
         "has_llm_key": has_llm,
         "has_repo": repo_count > 0,
         "default_ui_language": inst.default_ui_language,
-        "version": "1.0.0",
+        "version": DEEPRV_VERSION,
     }
 
 

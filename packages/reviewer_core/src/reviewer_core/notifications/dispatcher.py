@@ -20,6 +20,13 @@ from reviewer_core.security import TokenCipher
 logger = logging.getLogger(__name__)
 
 
+def build_web_deep_link(web_base_url: str, path: str = "/") -> str:
+    """Build a canonical DeepReviewer web UI deep-link URL without duplicate slashes."""
+    base = (web_base_url or "http://localhost:3000").strip().rstrip("/")
+    clean_path = "/" + path.lstrip("/") if path else "/"
+    return f"{base}{clean_path}"
+
+
 class NotificationDispatcher:
     """Delivers high-signal events to configured Slack/Discord/Feishu/Telegram/Webhook channels with strict idempotency."""
 
@@ -167,7 +174,7 @@ class NotificationDispatcher:
             event_type="test",
             title="DeepReviewer Test Notification",
             summary="Connectivity check succeeded! High-signal review drafts, daily patrol summaries, and budget alerts will be delivered here.",
-            url=web_base_url,
+            url=build_web_deep_link(web_base_url, "/settings/notifications"),
             severity="info",
             fields={"Channel": channel.name, "Type": channel.channel_type},
         )

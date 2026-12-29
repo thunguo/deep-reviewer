@@ -55,7 +55,11 @@ async def run_worker() -> None:
         persistence=persistence,
         event_bus=event_bus,
     )
-    patrol_service = PatrolService(pack_registry=pack_registry, cipher=cipher)
+    patrol_service = PatrolService(
+        pack_registry=pack_registry,
+        cipher=cipher,
+        web_base_url=settings.web_base_url,
+    )
     controller = DBOSRuntimeController(settings)
     await controller.init_and_launch_async(
         db=db,

@@ -100,7 +100,11 @@ def build_container(
     )
     cipher = TokenCipher(cfg.token_encryption_key)
     memory_feedback = MemoryFeedbackService(persistence)
-    patrol_service = PatrolService(pack_registry=pack_registry, cipher=cipher)
+    patrol_service = PatrolService(
+        pack_registry=pack_registry,
+        cipher=cipher,
+        web_base_url=cfg.web_base_url,
+    )
     merge_poller = StaggeredPRMergePoller(
         cipher=cipher,
         stagger_seconds=cfg.pr_merge_poll_stagger_seconds,

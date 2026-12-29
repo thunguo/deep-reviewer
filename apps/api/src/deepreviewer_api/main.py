@@ -32,6 +32,7 @@ from deepreviewer_api.routes import (
     workspaces,
 )
 from deepreviewer_api.routes import settings as settings_routes
+from reviewer_core import __version__ as DEEPRV_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +147,7 @@ def create_app(
         return {
             "status": "ok" if db_ok else "degraded",
             "service": "deepreviewer-api",
+            "version": DEEPRV_VERSION,
             "db_ok": db_ok,
             "db_latency_ms": db_ms,
             "db_error": db_err,
