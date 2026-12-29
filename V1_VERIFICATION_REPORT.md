@@ -126,3 +126,27 @@ Following the second `/grill-me` architecture deep-dive, four additional milesto
     - English `Merge (3/6)` popover renders **100% pure English (0 Chinese characters)** via live `X-UI-Language` header localization.
     - Timeline inline Review Thread displays `Resolve Thread`, `Reply`, and `AI Draft Reply` controls cleanly in Dark mode.
     - Analytics dashboard renders KPI cards, full-width dual-axis SVG chart, Merge Verdict Distribution, Severity & Human Collaboration, Rule Signal Leaderboard, and By Repository table cleanly across Dark/Light × EN/ZH with **0 console errors**, **0 page errors**, **0 HTTP 5xx**, and **0 CJK leaks**.
+
+---
+
+## 7. DeepReviewer v1.3 Verification Addendum (`7557d5f..dev`)
+
+Following the third `/grill-me` security, accuracy, and maintainer-workflow deep-dive, four milestones were completed and verified on `dev` (`main` remains 100% untouched at `391e19a`):
+
+### 7.1 v1.3 Milestone Commits
+- **M1 (`ed35eae`, `ThunGuo <tew@apache.org>`)**: Zero-trust defense-in-depth — trusted `base_sha`-only `.deepreviewer/` & `AGENTS.md`/`CLAUDE.md` extraction via `export_trusted_base_config` (blocks Fork PR `preflight_commands` & prompt injection) + `detect_untrusted_config_modifications` security trace event; `<untrusted_pr_data>` prompt fencing with closing-tag breakout neutralization; global + per-repo `sandbox_network_mode` (`bridge` with cloud metadata blackhole vs air-gapped `none`) + zero-downtime Alembic `0003_v1_3_sandbox_network_mode`.
+- **M2 (`67b642a`, `ThunGuo <tew@apache.org>`)**: Zero-cost deterministic Secret & Credential Leak Scanner (`pack_sdk/secret_scanner.py`) built on Yelp's `detect-secrets==1.5.0` (Apache-2.0) + modern AI key prefixes (`sk-ant-`, `AIza`, `github_pat_`), scanning only added `+` diff lines, skipping test fixtures/placeholders/`pack.yaml` `secret_allowlist_paths`, strictly redacting every match before DB/Trace/GitHub output, emitting hard P0 `SEC-SECRET-001`.
+- **M3 (`4345c42`, `ThunGuo <tew@apache.org>`)**: 5-language `$0` companion unit test file discovery (`discover_companion_tests` in `review_planner.py` covering Go, Python, TypeScript/JS, Rust inline `#[cfg(test)]`, and Java) + 3-layer deterministic finding deduplication (`finding_dedup.py`: static-vs-LLM dedup, prior `FALSE_POSITIVE`/`WONT_FIX` cross-round suppression, and zero-migration dynamic `has_existing_github_thread` detection).
+- **M4 (Maintainer Workflow UI, Batch Review API & Full Verification)**: `POST /api/prs/batch-review` (Maintainer/Admin only, 5-PR cap, budget-guarded, per-PR gate isolation), PR Directory multi-facet filtering (Conflict / CI Failing / Draft / Label / Author / Sort) + Batch AI Review selection bar, `Existing Thread` finding badge (auto-unchecked by default), Analytics 1-click Markdown & CSV export, Settings per-repo sandbox network isolation selector, and updated bilingual docs + report.
+
+### 7.2 v1.3 Hard Quality Gate & Live Visual Audit Results
+- `python3 scripts/check_i18n.py --strict-ui`: **PASSED** — **796 symmetric keys** across `zh-CN.ts` and `en-US.ts`, **0 raw CJK literals** across all frontend components, `format.ts`, and `api.ts`.
+- `uv run ruff check packages apps tests scripts`: **PASSED (0 issues)**.
+- `uv run mypy packages apps`: **PASSED (77 source files, 0 issues)**.
+- `uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py`: **PASSED (82/82 in 63.24s)** — including 9 new v1.3 tests (`test_v1_3_security_hardening.py`: 3, `test_v1_3_secret_scanner.py`: 3, `test_v1_3_test_context_and_dedup.py`: 2, `test_v1_3_batch_review.py`: 1).
+- `cd apps/web && npm run typecheck && npm run lint && npm run build`: **PASSED (0 TS errors, 0 ESLint warnings, Next.js 15.5.31 production build succeeded)**.
+- **Live Playwright Audit (Headless Chrome against real Postgres 16 upgraded through Alembic `0003` + FastAPI + Next.js on `127.0.0.1:3015`)**:
+  - Verified 5 live views (`v1_3_01_prs_filters_batch_dark_en.png`, `v1_3_02_studio_existing_thread_light_en.png`, `v1_3_03_analytics_export_dark_en.png`, `v1_3_04_settings_network_light_en.png`, `v1_3_05_prs_filters_batch_dark_zh.png`):
+    - Multi-facet PR triage filters + Maintainer `Batch AI Review (1)` selection bar verified in Dark EN and Dark ZH.
+    - `SEATA-TX-010` overlapping seeded GitHub thread automatically shows amber `Existing Thread` badge and defaults to unchecked (`2 finding(s) will publish`).
+    - Analytics `Export Markdown` / `Export CSV` buttons and Settings `Network: Bridge (No Metadata)` / `Air-Gapped (none)` selector verified cleanly with **0 console errors**, **0 page errors**, **0 HTTP 5xx**, and **0 CJK leaks**.

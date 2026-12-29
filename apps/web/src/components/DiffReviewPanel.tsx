@@ -1243,6 +1243,14 @@ export function FindingCard({
                 <QuietBadge tone="cobalt">{t("finding.humanBadge")}</QuietBadge>
               )}
 
+              {finding.has_existing_github_thread && !isPublished && (
+                <Tooltip content={t("finding.existingThreadTooltip")}>
+                  <span>
+                    <QuietBadge tone="amber">{t("finding.existingThreadBadge")}</QuietBadge>
+                  </span>
+                </Tooltip>
+              )}
+
               {showFileLink && finding.file_path ? (
                 <button
                   type="button"

@@ -305,6 +305,22 @@ export const api = {
       { method: "POST" }
     );
   },
+  batchReviewPullRequests: (prIds: string[]) =>
+    apiFetch<{
+      ok: boolean;
+      queued_count: number;
+      skipped_count: number;
+      results: {
+        pr_id: string;
+        pr_number?: number | null;
+        status: "queued" | "skipped";
+        review_run_id?: string | null;
+        reason?: string;
+      }[];
+    }>("/api/prs/batch-review", {
+      method: "POST",
+      body: JSON.stringify({ pr_ids: prIds }),
+    }),
   regeneratePRDigest: (prId: string) =>
     apiFetch<{ ok: boolean; pr_digest: import("./types").PRSemanticDigest | null }>(
       `/api/prs/${prId}/digest`,

@@ -105,6 +105,7 @@ class DatabaseManager:
                     ("repositories", "forge_api_base_url", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS forge_api_base_url VARCHAR(500)"),
                     ("repositories", "review_language", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS review_language VARCHAR(16) DEFAULT 'auto' NOT NULL"),
                     ("repositories", "sandbox_mode", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS sandbox_mode VARCHAR(32) DEFAULT 'auto' NOT NULL"),
+                    ("repositories", "sandbox_network_mode", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS sandbox_network_mode VARCHAR(16) DEFAULT 'bridge' NOT NULL"),
                     ("repositories", "sandbox_image_override", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS sandbox_image_override VARCHAR(255)"),
                     ("repositories", "auto_review_enabled", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS auto_review_enabled BOOLEAN DEFAULT TRUE NOT NULL"),
                     ("repositories", "webhook_enabled", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS webhook_enabled BOOLEAN DEFAULT FALSE NOT NULL"),

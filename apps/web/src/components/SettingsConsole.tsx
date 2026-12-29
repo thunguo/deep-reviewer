@@ -651,6 +651,16 @@ export function SettingsConsole({
                       <option value="readonly_no_sandbox">{t("settings.sandboxReadonly")}</option>
                       <option value="custom_image">{t("settings.sandboxCustom")}</option>
                     </select>
+                    <select
+                      value={r.sandbox_network_mode || "bridge"}
+                      onChange={(e) =>
+                        onUpdateRepo(r.id, { sandbox_network_mode: e.target.value })
+                      }
+                      className="h-7 rounded border border-border bg-background px-2 text-[11px]"
+                    >
+                      <option value="bridge">{t("settings.sandboxNetBridge")}</option>
+                      <option value="none">{t("settings.sandboxNetNone")}</option>
+                    </select>
                     <Button
                       type="button"
                       variant={r.webhook_enabled ? "secondary" : "ghost"}

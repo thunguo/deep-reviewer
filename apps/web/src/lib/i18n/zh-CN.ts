@@ -798,6 +798,33 @@ export const zhCN = {
   "analytics.colFindings": "检出数",
   "analytics.colCost": "总费用",
   "analytics.loading": "正在聚合审查效能指标...",
+  "analytics.exportMd": "导出 Markdown",
+  "analytics.exportCsv": "导出 CSV",
+
+  "finding.existingThreadBadge": "已有讨论",
+  "finding.existingThreadTooltip": "GitHub 该代码行附近已存在相似讨论线程，已默认取消勾选以避免重复发评",
+
+  "settings.sandboxNetBridge": "网络: 标准 Bridge (屏蔽元数据)",
+  "settings.sandboxNetNone": "网络: 强断网 (Air-Gapped)",
+
+  "prs.filterConflict": "有冲突",
+  "prs.filterCiFail": "CI 失败",
+  "prs.filterDraft": "草稿",
+  "prs.filterAllLabels": "全部标签",
+  "prs.filterAllAuthors": "全部作者",
+  "prs.sortUpdated": "按更新时间",
+  "prs.sortFindings": "按未处理问题数",
+  "prs.sortDiffSize": "按改动规模",
+  "prs.clearFilters": "清空筛选",
+  "prs.batchSelected": "已选 {count}/5 个 PR",
+  "prs.batchReviewBtn": "批量 AI 审查 ({count})",
+  "prs.batchReviewing": "正在批量启动...",
+  "prs.batchLimitHint": "单批最多同时选择 5 个可审查 PR",
+  "prs.batchSelectAria": "选择 PR #{number} 加入批量审查",
+
+  "toast.batchReviewDone": "已批量启动 {queued} 个 PR 审查（跳过 {skipped} 个）",
+  "toast.batchReviewFail": "批量审查失败: {err}",
+  "toast.exportDone": "报表已导出下载",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

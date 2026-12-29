@@ -23,8 +23,8 @@ import { getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox, Tooltip } from "@/components/ui/primitives";
 import { Input } from "@/components/ui/input";
-import { Tooltip } from "@/components/ui/primitives";
 import { SpringTabs } from "@/components/ui/spotlight";
 
 type StageFilter =
@@ -35,6 +35,8 @@ type StageFilter =
   | "READY_TO_MERGE"
   | "MERGED";
 
+type SortMode = "updated" | "findings" | "diff";
+
 interface PullRequestDirectoryProps {
   prs: PullRequestItem[];
   repositories: RepositoryItem[];
@@ -43,9 +45,11 @@ interface PullRequestDirectoryProps {
   user?: UserProfile;
   isSyncing: boolean;
   isScanningAutoReview?: boolean;
+  isBatchReviewing?: boolean;
   busyPrId: string | null;
   onSyncPullRequests: () => void;
   onTriggerAutoReviewScan?: () => void;
+  onBatchReview?: (prIds: string[]) => Promise<void>;
   onOpenPullRequest: (prId: string) => void;
   onQuickStartReview: (prId: string) => void;
 }
@@ -58,21 +62,52 @@ export function PullRequestDirectory({
   user,
   isSyncing,
   isScanningAutoReview = false,
+  isBatchReviewing = false,
   busyPrId,
   onSyncPullRequests,
   onTriggerAutoReviewScan,
+  onBatchReview,
   onOpenPullRequest,
   onQuickStartReview,
 }: PullRequestDirectoryProps) {
   const { locale, t } = useI18n();
   const [stageFilter, setStageFilter] = useState<StageFilter>("ALL");
   const [query, setQuery] = useState("");
+  const [onlyConflict, setOnlyConflict] = useState(false);
+  const [onlyCiFail, setOnlyCiFail] = useState(false);
+  const [onlyDraft, setOnlyDraft] = useState(false);
+  const [labelFilter, setLabelFilter] = useState<string>("");
+  const [authorFilter, setAuthorFilter] = useState<string>("");
+  const [sortMode, setSortMode] = useState<SortMode>("updated");
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
   const role = user?.role || "contributor";
+  const canBatchSelect = (role === "admin" || role === "maintainer") && Boolean(onBatchReview);
   const activeRepo =
     repositories.find((r) => r.id === selectedRepoId) || repositories[0] || null;
+
+  const availableLabels = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of prs) {
+      for (const lbl of p.labels || []) {
+        if (lbl) set.add(lbl);
+      }
+    }
+    return Array.from(set).sort();
+  }, [prs]);
+
+  const availableAuthors = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of prs) {
+      if (p.author_login) set.add(p.author_login);
+    }
+    return Array.from(set).sort();
+  }, [prs]);
+
+  const hasFacetFilters =
+    onlyConflict || onlyCiFail || onlyDraft || Boolean(labelFilter) || Boolean(authorFilter);
 
   const counts = useMemo(() => {
     const c = {
@@ -125,19 +160,63 @@ export function PullRequestDirectory({
       )
         return false;
 
+      if (onlyConflict && !p.has_conflict) return false;
+      if (onlyCiFail && p.ci_status !== "failing") return false;
+      if (onlyDraft && !p.draft) return false;
+      if (labelFilter && !(p.labels || []).includes(labelFilter)) return false;
+      if (authorFilter && p.author_login !== authorFilter) return false;
+
       if (!q) return true;
       return (
         String(p.pr_number).includes(q) ||
         p.title.toLowerCase().includes(q) ||
         p.author_login.toLowerCase().includes(q) ||
-        p.head_branch.toLowerCase().includes(q)
+        p.head_branch.toLowerCase().includes(q) ||
+        (p.labels || []).some((lbl) => lbl.toLowerCase().includes(q))
       );
+    }).sort((a, b) => {
+      if (sortMode === "findings") {
+        return (b.open_findings_count || 0) - (a.open_findings_count || 0);
+      }
+      if (sortMode === "diff") {
+        return (b.additions + b.deletions) - (a.additions + a.deletions);
+      }
+      return (b.updated_at || "").localeCompare(a.updated_at || "");
     });
-  }, [prs, stageFilter, query]);
+  }, [
+    prs,
+    stageFilter,
+    query,
+    onlyConflict,
+    onlyCiFail,
+    onlyDraft,
+    labelFilter,
+    authorFilter,
+    sortMode,
+  ]);
 
   useEffect(() => {
     setPage(1);
-  }, [stageFilter, query, selectedRepoId, pageSize]);
+  }, [
+    stageFilter,
+    query,
+    selectedRepoId,
+    pageSize,
+    onlyConflict,
+    onlyCiFail,
+    onlyDraft,
+    labelFilter,
+    authorFilter,
+    sortMode,
+  ]);
+
+  const toggleBatchSelect = (prId: string) => {
+    setBatchSelectedIds((prev) => {
+      if (prev.includes(prId)) return prev.filter((id) => id !== prId);
+      if (prev.length >= 5) return prev;
+      return [...prev, prId];
+    });
+  };
 
   const totalPages = Math.max(1, Math.ceil(filteredPrs.length / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -216,7 +295,7 @@ export function PullRequestDirectory({
       </div>
 
       {/* Filter Bar */}
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <SpringTabs<StageFilter>
           layoutId="pr-inbox-filter"
           value={stageFilter}
@@ -231,6 +310,146 @@ export function PullRequestDirectory({
           ]}
         />
       </div>
+
+      {/* Multi-Facet Triage Row (Conflict / CI / Draft / Label / Author / Sort) */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setOnlyConflict((v) => !v)}
+            className={`rounded-md border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+              onlyConflict
+                ? "border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] text-[var(--tone-rose-fg)]"
+                : "border-border bg-card text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t("prs.filterConflict")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnlyCiFail((v) => !v)}
+            className={`rounded-md border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+              onlyCiFail
+                ? "border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] text-[var(--tone-rose-fg)]"
+                : "border-border bg-card text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t("prs.filterCiFail")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOnlyDraft((v) => !v)}
+            className={`rounded-md border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+              onlyDraft
+                ? "border-[var(--ai-accent-border)] bg-accent text-foreground"
+                : "border-border bg-card text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t("prs.filterDraft")}
+          </button>
+
+          {availableLabels.length > 0 && (
+            <select
+              aria-label={t("prs.filterAllLabels")}
+              value={labelFilter}
+              onChange={(e) => setLabelFilter(e.target.value)}
+              className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground outline-none"
+            >
+              <option value="">{t("prs.filterAllLabels")}</option>
+              {availableLabels.map((lbl) => (
+                <option key={lbl} value={lbl}>
+                  {lbl}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {availableAuthors.length > 1 && (
+            <select
+              aria-label={t("prs.filterAllAuthors")}
+              value={authorFilter}
+              onChange={(e) => setAuthorFilter(e.target.value)}
+              className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground outline-none"
+            >
+              <option value="">{t("prs.filterAllAuthors")}</option>
+              {availableAuthors.map((auth) => (
+                <option key={auth} value={auth}>
+                  @{auth}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {hasFacetFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyConflict(false);
+                setOnlyCiFail(false);
+                setOnlyDraft(false);
+                setLabelFilter("");
+                setAuthorFilter("");
+              }}
+              className="px-2 py-1 text-muted-foreground hover:text-foreground hover:underline cursor-pointer"
+            >
+              {t("prs.clearFilters")}
+            </button>
+          )}
+        </div>
+
+        <select
+          aria-label={t("prs.sortUpdated")}
+          value={sortMode}
+          onChange={(e) => setSortMode(e.target.value as SortMode)}
+          className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground outline-none"
+        >
+          <option value="updated">{t("prs.sortUpdated")}</option>
+          <option value="findings">{t("prs.sortFindings")}</option>
+          <option value="diff">{t("prs.sortDiffSize")}</option>
+        </select>
+      </div>
+
+      {/* Maintainer Batch Review Action Bar */}
+      {canBatchSelect && batchSelectedIds.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ai-accent-border)] bg-accent/40 px-4 py-2.5 text-[13px]">
+          <div className="flex items-center gap-3">
+            <span className="font-medium text-foreground">
+              {t("prs.batchSelected", { count: batchSelectedIds.length })}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {t("prs.batchLimitHint")}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={isBatchReviewing}
+              onClick={() => setBatchSelectedIds([])}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              disabled={isBatchReviewing}
+              onClick={async () => {
+                if (!onBatchReview) return;
+                await onBatchReview(batchSelectedIds);
+                setBatchSelectedIds([]);
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>
+                {isBatchReviewing
+                  ? t("prs.batchReviewing")
+                  : t("prs.batchReviewBtn", { count: batchSelectedIds.length })}
+              </span>
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Focused PR Inbox List */}
       <div className="surface-card divide-y divide-border overflow-hidden rounded-xl">
@@ -257,8 +476,26 @@ export function PullRequestDirectory({
                 }}
                 className="group flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-accent/40 cursor-pointer"
               >
-                {/* Left: Icon + Title + Concise Metadata */}
+                {/* Left: Batch Checkbox + Icon + Title + Concise Metadata */}
                 <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                  {canBatchSelect && (
+                    <div
+                      className="mt-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Checkbox
+                        aria-label={t("prs.batchSelectAria", { number: pr.pr_number })}
+                        checked={batchSelectedIds.includes(pr.id)}
+                        disabled={
+                          pr.state !== "open" ||
+                          pr.draft ||
+                          (!pr.can_start_review && !pr.can_re_review) ||
+                          (!batchSelectedIds.includes(pr.id) && batchSelectedIds.length >= 5)
+                        }
+                        onCheckedChange={() => toggleBatchSelect(pr.id)}
+                      />
+                    </div>
+                  )}
                   <div className="mt-1 shrink-0">
                     {pr.state === "merged" ? (
                       <Tooltip content={t("prs.stateMerged")}>

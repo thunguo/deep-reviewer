@@ -13,6 +13,7 @@ from reviewer_core.agent import (
     ModelRouterFactory,
     apply_pr_terminal_state,
     diagnose_pr_ci_and_persist,
+    evaluate_instance_budget,
     generate_pr_digest_and_persist,
     generate_semantic_conflict_draft,
     is_ci_diagnosis_fresh,
@@ -46,6 +47,7 @@ from reviewer_core.persistence import (
     ConflictResolution,
     FindingResolutionStatus,
     FindingStatus,
+    InstanceConfig,
     MergeVerdict,
     PullRequestRecord,
     Repository,
@@ -79,6 +81,7 @@ from deepreviewer_api.routes.reviews import _serialize_finding, _serialize_works
 from deepreviewer_api.schemas.api import (
     ApprovePullRequestPayload,
     AskPullRequestQuestionPayload,
+    BatchReviewPullRequestsPayload,
     CreateManualFindingRequest,
     DraftThreadReplyRequest,
     MergePullRequestPayload,
@@ -1517,6 +1520,85 @@ async def trigger_proactive_auto_review_scan(
         "ok": True,
         "queued": True,
         "message": f"已在后台启动自动预审（单批最多 {max_prs} 个 PR，仅生成待确认草稿，绝不自动提交至 GitHub）。",
+    }
+
+
+@router.post("/batch-review")
+async def batch_review_pull_requests(
+    payload: BatchReviewPullRequestsPayload,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    x_ui_language: Annotated[str | None, Header(alias="X-UI-Language")] = None,
+) -> dict[str, Any]:
+    """Queue up to 5 PRs for background AI review (Maintainer/Admin only, budget-guarded & gate-enforced)."""
+    ui_lang = _resolve_ui_lang(x_ui_language, user)
+    if not is_maintainer_or_admin_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Only repository maintainers or admins can run batch AI reviews."
+                if ui_lang == "en-US"
+                else "仅仓库维护者或管理员可执行批量 AI 审查。"
+            ),
+        )
+
+    instance_cfg = (await session.execute(select(InstanceConfig).limit(1))).scalar_one_or_none()
+    if instance_cfg is not None:
+        budget = await evaluate_instance_budget(session, instance_cfg)
+        if budget.exceeded:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Batch review paused: daily/monthly USD budget cap exceeded "
+                    f"(today ${budget.daily_spent_usd:.2f}, month ${budget.monthly_spent_usd:.2f})."
+                    if ui_lang == "en-US"
+                    else f"已触发日/月费用预算上限（今日 ${budget.daily_spent_usd:.2f} / 本月 ${budget.monthly_spent_usd:.2f}），批量审查已暂停。"
+                ),
+            )
+
+    dedup_ids = list(dict.fromkeys(pid.strip() for pid in payload.pr_ids if pid.strip()))[:5]
+    results: list[dict[str, Any]] = []
+    queued_count = 0
+    skipped_count = 0
+
+    for pid in dedup_ids:
+        pr_row = await session.get(PullRequestRecord, pid)
+        pr_num = pr_row.pr_number if pr_row is not None else None
+        try:
+            resp = await start_or_rereview_pull_request(
+                pr_id=pid,
+                user=user,
+                container=container,
+                session=session,
+                run_async=True,
+            )
+            active_run = resp.get("active_review") or {}
+            queued_count += 1
+            results.append(
+                {
+                    "pr_id": pid,
+                    "pr_number": pr_num,
+                    "status": "queued",
+                    "review_run_id": active_run.get("id"),
+                }
+            )
+        except HTTPException as exc:
+            skipped_count += 1
+            results.append(
+                {
+                    "pr_id": pid,
+                    "pr_number": pr_num,
+                    "status": "skipped",
+                    "reason": str(exc.detail),
+                }
+            )
+
+    return {
+        "ok": True,
+        "queued_count": queued_count,
+        "skipped_count": skipped_count,
+        "results": results,
     }
 
 

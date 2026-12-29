@@ -7,10 +7,13 @@ import {
   BarChart3,
   CheckCircle2,
   Coins,
+  Download,
+  FileText,
   RefreshCw,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
+import { toast } from "sonner";
 import type { AnalyticsSummaryData, RepositoryItem } from "@/lib/types";
 import { getVerdictMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -39,6 +42,18 @@ function formatDuration(sec: number): string {
 
 function formatPct(ratio: number): string {
   return `${Math.round((ratio || 0) * 100)}%`;
+}
+
+function triggerTextDownload(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function AnalyticsDashboard({
@@ -106,6 +121,56 @@ export function AnalyticsDashboard({
   const totalSev = (sevCounts.P0 || 0) + (sevCounts.P1 || 0) + (sevCounts.P2 || 0);
   const fs = data?.findings_summary;
 
+  const handleExportMarkdown = () => {
+    if (!data) return;
+    const repoLabel =
+      repositories.find((r) => r.id === selectedRepoId)?.full_name || "All Repositories";
+    const lines = [
+      `# DeepReviewer Analytics Report (${repoLabel} · Last ${data.window_days}d)`,
+      "",
+      "## Summary KPIs",
+      `- Total Reviews: ${data.total_reviews} (completed: ${data.completed_reviews}, avg duration: ${formatDuration(data.avg_duration_seconds)})`,
+      `- Total API Spend: $${data.total_cost_usd.toFixed(4)} (avg $${data.avg_cost_per_review_usd.toFixed(4)}/review, cache hit: ${formatPct(data.avg_cache_hit_rate)})`,
+      `- Findings: ${data.findings_summary.total} (adoption: ${formatPct(data.findings_summary.adoption_rate)}, FP rate: ${formatPct(data.findings_summary.false_positive_rate)}, AI: ${data.findings_summary.ai_generated}, Manual: ${data.findings_summary.human_manual})`,
+      "",
+      "## Rule Signal Leaderboard",
+      "| Rule ID | Category | Total | Published | Addressed | FP | FP Rate |",
+      "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+      ...data.rule_leaderboard.map(
+        (r) =>
+          `| \`${r.rule_id}\` | ${r.category} | ${r.total} | ${r.published} | ${r.addressed} | ${r.false_positive} | ${formatPct(r.fp_rate)} |`
+      ),
+      "",
+      "## By Repository",
+      "| Repository | Reviews | Findings | FP Rate | Total Cost (USD) |",
+      "| --- | ---: | ---: | ---: | ---: |",
+      ...data.by_repository.map(
+        (rp) =>
+          `| \`${rp.full_name}\` | ${rp.reviews} | ${rp.findings} | ${formatPct(rp.false_positive_rate)} | $${rp.cost_usd.toFixed(4)} |`
+      ),
+    ];
+    triggerTextDownload(
+      `deepreviewer-analytics-${data.window_days}d.md`,
+      lines.join("\n") + "\n",
+      "text/markdown;charset=utf-8"
+    );
+    toast.success(t("toast.exportDone"));
+  };
+
+  const handleExportCsv = () => {
+    if (!data) return;
+    const header = "date,reviews,findings,cost_usd";
+    const rows = data.daily_series.map(
+      (d) => `${d.date},${d.reviews},${d.findings},${d.cost_usd.toFixed(4)}`
+    );
+    triggerTextDownload(
+      `deepreviewer-daily-${data.window_days}d.csv`,
+      [header, ...rows].join("\n") + "\n",
+      "text/csv;charset=utf-8"
+    );
+    toast.success(t("toast.exportDone"));
+  };
+
   return (
     <div className="mx-auto max-w-[1160px] space-y-6 px-6 py-7 lg:px-8">
       {/* Header & Controls */}
@@ -153,6 +218,28 @@ export function AnalyticsDashboard({
               </button>
             ))}
           </div>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!data}
+            onClick={handleExportMarkdown}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>{t("analytics.exportMd")}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!data}
+            onClick={handleExportCsv}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{t("analytics.exportCsv")}</span>
+          </Button>
 
           <Button
             type="button"

@@ -41,16 +41,19 @@ export function Checkbox({
   disabled,
   onCheckedChange,
   className,
+  "aria-label": ariaLabel,
 }: {
   checked: boolean;
   disabled?: boolean;
   onCheckedChange: (checked: boolean) => void;
   className?: string;
+  "aria-label"?: string;
 }) {
   return (
     <RadixCheckbox.Root
       checked={checked}
       disabled={disabled}
+      aria-label={ariaLabel}
       onCheckedChange={(v) => onCheckedChange(Boolean(v))}
       className={cn(
         "flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-strong)] bg-transparent transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer",

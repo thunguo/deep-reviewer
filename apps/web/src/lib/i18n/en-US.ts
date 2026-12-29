@@ -800,4 +800,31 @@ export const enUS: Record<I18nKey, string> = {
   "analytics.colFindings": "Findings",
   "analytics.colCost": "Total Cost",
   "analytics.loading": "Aggregating review analytics...",
+  "analytics.exportMd": "Export Markdown",
+  "analytics.exportCsv": "Export CSV",
+
+  "finding.existingThreadBadge": "Existing Thread",
+  "finding.existingThreadTooltip": "A similar GitHub review thread already exists near this line — unchecked by default to avoid duplicate comments",
+
+  "settings.sandboxNetBridge": "Network: Bridge (No Metadata)",
+  "settings.sandboxNetNone": "Network: Air-Gapped (none)",
+
+  "prs.filterConflict": "Conflict",
+  "prs.filterCiFail": "CI Failing",
+  "prs.filterDraft": "Draft",
+  "prs.filterAllLabels": "All Labels",
+  "prs.filterAllAuthors": "All Authors",
+  "prs.sortUpdated": "Recently Updated",
+  "prs.sortFindings": "Most Open Findings",
+  "prs.sortDiffSize": "Largest Diff",
+  "prs.clearFilters": "Clear Filters",
+  "prs.batchSelected": "{count}/5 PR(s) selected",
+  "prs.batchReviewBtn": "Batch AI Review ({count})",
+  "prs.batchReviewing": "Starting batch...",
+  "prs.batchLimitHint": "Select up to 5 reviewable PRs per batch",
+  "prs.batchSelectAria": "Select PR #{number} for batch review",
+
+  "toast.batchReviewDone": "Queued {queued} PR review(s) ({skipped} skipped)",
+  "toast.batchReviewFail": "Batch review failed: {err}",
+  "toast.exportDone": "Report exported",
 };

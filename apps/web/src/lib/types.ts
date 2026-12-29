@@ -119,6 +119,7 @@ export interface RepositoryItem {
   forge_api_base_url?: string | null;
   review_language?: "auto" | "en" | "zh";
   sandbox_mode?: "auto" | "custom_image" | "readonly_no_sandbox";
+  sandbox_network_mode?: "bridge" | "none";
   sandbox_image_override?: string | null;
   auto_review_enabled?: boolean;
   webhook_enabled?: boolean;
@@ -187,6 +188,7 @@ export interface ReviewFindingItem {
   published_by_login?: string | null;
   github_comment_id?: number | null;
   published_at?: string | null;
+  has_existing_github_thread?: boolean;
 }
 
 export interface TraceEventItem {

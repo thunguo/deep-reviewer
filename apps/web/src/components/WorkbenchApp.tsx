@@ -259,7 +259,12 @@ export function WorkbenchApp() {
     if (activeReview?.findings) {
       setSelectedFindingIds(
         activeReview.findings
-          .filter((f) => f.status === "PENDING" && f.resolution_status !== "FALSE_POSITIVE")
+          .filter(
+            (f) =>
+              f.status === "PENDING" &&
+              f.resolution_status !== "FALSE_POSITIVE" &&
+              !f.has_existing_github_thread
+          )
           .map((f) => f.id)
       );
     } else {
@@ -342,6 +347,26 @@ export function WorkbenchApp() {
       toast.success(res.message);
     } catch (e) {
       toast.error(t("toast.autoReviewFail", { err: (e as Error).message }));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBatchReviewPullRequests = async (prIds: string[]) => {
+    if (prIds.length === 0) return;
+    setBusyAction("batch-review");
+    try {
+      const res = await api.batchReviewPullRequests(prIds);
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      await qc.invalidateQueries({ queryKey: ["pr-detail"] });
+      toast.success(
+        t("toast.batchReviewDone", {
+          queued: res.queued_count,
+          skipped: res.skipped_count,
+        })
+      );
+    } catch (e) {
+      toast.error(t("toast.batchReviewFail", { err: (e as Error).message }));
     } finally {
       setBusyAction(null);
     }
@@ -1144,6 +1169,7 @@ export function WorkbenchApp() {
               user={user}
               isSyncing={busyAction === "sync-prs"}
               isScanningAutoReview={busyAction === "auto-review-scan"}
+              isBatchReviewing={busyAction === "batch-review"}
               busyPrId={
                 busyAction?.startsWith("review-pr-")
                   ? busyAction.replace("review-pr-", "")
@@ -1151,6 +1177,7 @@ export function WorkbenchApp() {
               }
               onSyncPullRequests={handleSyncPullRequests}
               onTriggerAutoReviewScan={handleTriggerAutoReviewScan}
+              onBatchReview={handleBatchReviewPullRequests}
               onOpenPullRequest={(prId) => {
                 setSelectedPrId(prId);
                 setSelectedRunHistoryId(null);
