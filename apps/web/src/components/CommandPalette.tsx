@@ -5,6 +5,7 @@ import { Command } from "cmdk";
 import {
   Activity,
   BarChart3,
+  BookOpen,
   GitPullRequest,
   Moon,
   RefreshCw,
@@ -86,6 +87,11 @@ export function CommandPalette({
       id: "analytics",
       label: t("nav.analytics"),
       icon: <BarChart3 className="h-4 w-4" />,
+    },
+    {
+      id: "rules",
+      label: t("nav.rules"),
+      icon: <BookOpen className="h-4 w-4" />,
     },
     {
       id: "users",

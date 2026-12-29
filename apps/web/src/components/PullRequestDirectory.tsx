@@ -7,12 +7,14 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  FolderGit2,
   GitBranch,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
@@ -52,6 +54,7 @@ interface PullRequestDirectoryProps {
   onBatchReview?: (prIds: string[]) => Promise<void>;
   onOpenPullRequest: (prId: string) => void;
   onQuickStartReview: (prId: string) => void;
+  onAddRepository?: () => void;
 }
 
 export function PullRequestDirectory({
@@ -69,6 +72,7 @@ export function PullRequestDirectory({
   onBatchReview,
   onOpenPullRequest,
   onQuickStartReview,
+  onAddRepository,
 }: PullRequestDirectoryProps) {
   const { locale, t } = useI18n();
   const [stageFilter, setStageFilter] = useState<StageFilter>("ALL");
@@ -231,7 +235,9 @@ export function PullRequestDirectory({
           <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
             {role === "contributor"
               ? t("prs.myPrsTitle")
-              : activeRepo?.full_name || t("prs.title")}
+              : selectedRepoId
+                ? activeRepo?.full_name || t("prs.title")
+                : t("prs.title")}
           </h1>
 
           {repositories.length > 1 && (
@@ -239,7 +245,7 @@ export function PullRequestDirectory({
               aria-label={t("prs.switchRepo")}
               value={selectedRepoId || ""}
               onChange={(e) => onSelectRepoId(e.target.value || null)}
-              className="h-8 rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground outline-none"
+              className="h-8 rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground outline-none lg:hidden"
             >
               <option value="">{t("prs.allRepos")}</option>
               {repositories.map((r) => (
@@ -454,9 +460,58 @@ export function PullRequestDirectory({
       {/* Focused PR Inbox List */}
       <div className="surface-card divide-y divide-border overflow-hidden rounded-xl">
         {pagedPrs.length === 0 ? (
-          <div className="py-16 text-center text-sm text-muted-foreground">
-            {t("prs.emptyTitle")}
-          </div>
+          repositories.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+                <FolderGit2 className="h-5 w-5" />
+              </div>
+              <h2 className="mt-4 text-base font-semibold text-foreground">
+                {t("empty.prsNoReposTitle")}
+              </h2>
+              <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
+                {t("empty.prsNoReposDesc")}
+              </p>
+              {onAddRepository && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="mt-5"
+                  onClick={onAddRepository}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t("empty.prsNoReposCta")}</span>
+                </Button>
+              )}
+            </div>
+          ) : prs.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+                <GitPullRequest className="h-5 w-5" />
+              </div>
+              <h2 className="mt-4 text-base font-semibold text-foreground">
+                {t("empty.prsNoneTitle")}
+              </h2>
+              <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
+                {t("empty.prsNoneDesc")}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                className="mt-5"
+                disabled={isSyncing}
+                onClick={onSyncPullRequests}
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
+                />
+                <span>{t("empty.prsNoneCta")}</span>
+              </Button>
+            </div>
+          ) : (
+            <div className="py-16 text-center text-sm text-muted-foreground">
+              {t("prs.emptyTitle")}
+            </div>
+          )
         ) : (
           pagedPrs.map((pr) => {
             const stageMeta = getStageMeta(pr.review_stage, locale);

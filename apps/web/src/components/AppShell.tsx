@@ -1,8 +1,12 @@
 "use client";
 
 import {
+  Activity,
   BarChart3,
+  BookOpen,
+  Check,
   ChevronDown,
+  FolderGit2,
   GitPullRequest,
   Globe,
   KeyRound,
@@ -18,12 +22,15 @@ import {
   Users,
 } from "lucide-react";
 import type {
+  BudgetSnapshotData,
   DevAccountItem,
+  HealthStatusData,
   PullRequestItem,
   RepositoryItem,
   UserProfile,
   UserRole,
 } from "@/lib/types";
+import type { SettingsSectionId, WorkspaceViewId } from "@/lib/routes";
 import { getRoleMeta, getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { QuietBadge, StatusDot } from "@/components/ui/badge";
@@ -36,13 +43,7 @@ import {
   Tooltip,
 } from "@/components/ui/primitives";
 
-export type WorkspaceViewId =
-  | "prs"
-  | "studio"
-  | "patrol"
-  | "analytics"
-  | "users"
-  | "settings";
+export type { WorkspaceViewId };
 
 export function isViewAllowedForRole(view: WorkspaceViewId, role?: UserRole): boolean {
   if (role === "admin") return true;
@@ -54,13 +55,17 @@ export function isViewAllowedForRole(view: WorkspaceViewId, role?: UserRole): bo
 
 interface AppSidebarProps {
   activeView: WorkspaceViewId;
-  onSelectView: (view: WorkspaceViewId) => void;
+  onSelectView: (view: WorkspaceViewId, settingsSection?: SettingsSectionId) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
+  repositories: RepositoryItem[];
+  selectedRepoId: string | null;
+  onSelectRepoId: (repoId: string | null) => void;
   prs: PullRequestItem[];
   activePrId: string | null;
   onSelectPr: (prId: string) => void;
-  activeRepository?: RepositoryItem | null;
+  health?: HealthStatusData | null;
+  budget?: BudgetSnapshotData | null;
   devAccounts: DevAccountItem[];
   user?: UserProfile;
   darkTheme: boolean;
@@ -76,10 +81,14 @@ export function AppSidebar({
   onSelectView,
   collapsed,
   onToggleCollapse,
+  repositories,
+  selectedRepoId,
+  onSelectRepoId,
   prs,
   activePrId,
   onSelectPr,
-  activeRepository,
+  health,
+  budget,
   devAccounts,
   user,
   darkTheme,
@@ -92,8 +101,11 @@ export function AppSidebar({
   const { locale, toggleLocale, t } = useI18n();
   const role: UserRole = user?.role || "contributor";
   const roleMeta = getRoleMeta(role, locale);
+  const selectedRepository =
+    repositories.find((r) => r.id === selectedRepoId) || null;
   const repoFullName =
-    activeRepository?.full_name ||
+    selectedRepository?.full_name ||
+    repositories[0]?.full_name ||
     prs[0]?.repository_full_name ||
     Object.keys(user?.github_repo_permissions || {})[0] ||
     "";
@@ -102,7 +114,7 @@ export function AppSidebar({
 
   const openPrCount = prs.filter((p) => p.state === "open").length;
 
-  const primaryNav: {
+  const workspaceNav: {
     id: WorkspaceViewId;
     label: string;
     icon: typeof GitPullRequest;
@@ -130,30 +142,55 @@ export function AppSidebar({
     },
   ];
 
-  const adminNav: {
+  const governanceNav: {
     id: WorkspaceViewId;
     label: string;
     icon: typeof Users;
+    roles: UserRole[];
   }[] = [
-    { id: "users", label: t("nav.users"), icon: Users },
-    { id: "settings", label: t("nav.settings"), icon: Settings },
+    {
+      id: "rules",
+      label: t("nav.rules"),
+      icon: BookOpen,
+      roles: ["admin"],
+    },
+    {
+      id: "users",
+      label: t("nav.users"),
+      icon: Users,
+      roles: ["admin"],
+    },
+    {
+      id: "settings",
+      label: t("nav.settings"),
+      icon: Settings,
+      roles: ["admin"],
+    },
   ];
 
-  const visiblePrimaryNav = primaryNav.filter((item) => item.roles.includes(role));
+  const visibleWorkspaceNav = workspaceNav.filter((item) => item.roles.includes(role));
+  const visibleGovernanceNav = governanceNav.filter((item) => item.roles.includes(role));
+
+  // Health & budget calculations
+  const isHealthy = health ? health.db_ok && health.status === "ok" : true;
+  const dailyBudgetPct =
+    budget && budget.daily_budget_usd && budget.daily_budget_usd > 0
+      ? Math.min(999, Math.round((budget.daily_spent_usd / budget.daily_budget_usd) * 100))
+      : null;
 
   return (
     <aside
       aria-label={t("nav.mainNav")}
       style={{
-        width: collapsed ? 64 : 236,
+        width: collapsed ? 64 : 244,
         transition: "width 220ms var(--ease-smooth-out)",
       }}
       className="hidden shrink-0 select-none flex-col justify-between bg-shell px-3.5 py-4 lg:flex"
     >
-      {/* Top: Brand + Search + Navigation */}
+      {/* Top: Brand + Global Repo Switcher + Search + Navigation */}
       <div className="flex min-h-0 flex-1 flex-col">
         {/* Brand Header */}
-        <div className="mb-4 flex h-8 items-center justify-between px-1">
+        <div className="mb-3 flex h-8 items-center justify-between px-1">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
               <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true">
@@ -191,6 +228,63 @@ export function AppSidebar({
           )}
         </div>
 
+        {/* Global Repository Switcher */}
+        {repositories.length > 0 && !collapsed && (
+          <div className="mb-2.5">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t("nav.repoSwitcherLabel")}
+                  className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-border bg-card/75 px-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-card cursor-pointer"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--ai-accent)]" />
+                    <span className="truncate font-mono-code text-xs font-medium text-foreground">
+                      {selectedRepository
+                        ? selectedRepository.full_name
+                        : t("nav.allRepos")}
+                    </span>
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-60">
+                <div className="px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
+                  {t("nav.repoSwitcherLabel")} ·{" "}
+                  {t("nav.repoCount", { count: repositories.length })}
+                </div>
+                <DropdownMenuItem onSelect={() => onSelectRepoId(null)}>
+                  <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                    <span className="truncate text-[13px] font-medium">
+                      {t("nav.allRepos")}
+                    </span>
+                    {selectedRepoId === null && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--tone-emerald-fg)]" />
+                    )}
+                  </span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {repositories.map((repo) => (
+                  <DropdownMenuItem
+                    key={repo.id}
+                    onSelect={() => onSelectRepoId(repo.id)}
+                  >
+                    <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                      <span className="truncate font-mono-code text-xs">
+                        {repo.full_name}
+                      </span>
+                      {selectedRepoId === repo.id && (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--tone-emerald-fg)]" />
+                      )}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
+
         {/* Search Trigger */}
         {collapsed ? (
           <div className="mb-4 flex flex-col items-center gap-1.5">
@@ -220,7 +314,7 @@ export function AppSidebar({
             <button
               type="button"
               onClick={onOpenCommandPalette}
-              className="flex h-8.5 w-full items-center justify-between rounded-lg border border-border bg-card/60 px-3 text-[13px] text-muted-foreground transition-colors hover:border-[var(--border-strong)] hover:text-foreground cursor-pointer"
+              className="flex h-8.5 w-full items-center justify-between rounded-lg border border-border bg-card/45 px-2.5 text-[13px] text-muted-foreground transition-colors hover:border-[var(--border-strong)] hover:text-foreground cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <Search className="h-3.5 w-3.5" />
@@ -231,69 +325,78 @@ export function AppSidebar({
           </div>
         )}
 
-        {/* Primary Nav (Linear Soft-Fill Style — Zero Hard Borders) */}
-        <nav className="space-y-1" aria-label={t("nav.workspace")}>
-          {visiblePrimaryNav.map((item) => {
-            const Icon = item.icon;
-            const active =
-              activeView === item.id ||
-              (item.id === "prs" && activeView === "studio");
-            const btn = (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectView(item.id)}
-                className={`flex h-9 w-full items-center ${
-                  collapsed ? "justify-center px-0" : "justify-between px-2.5"
-                } rounded-lg text-[13.5px] font-medium transition-colors cursor-pointer ${
-                  active
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Icon
-                    className={`h-4 w-4 shrink-0 ${
-                      active ? "text-foreground" : "text-muted-foreground"
-                    }`}
-                  />
-                  {!collapsed && <span className="truncate">{item.label}</span>}
-                </span>
-                {!collapsed && typeof item.badge === "number" && (
-                  <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
-                    {item.badge}
+        {/* Section 1: Workspace */}
+        <div>
+          {!collapsed && (
+            <div className="mb-1 px-2.5 text-[11px] font-medium text-muted-foreground">
+              {t("nav.workspaceSection")}
+            </div>
+          )}
+          <nav className="space-y-0.5" aria-label={t("nav.workspace")}>
+            {visibleWorkspaceNav.map((item) => {
+              const Icon = item.icon;
+              const active =
+                activeView === item.id ||
+                (item.id === "prs" && activeView === "studio");
+              const btn = (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectView(item.id)}
+                  className={`flex h-9 w-full items-center ${
+                    collapsed ? "justify-center px-0" : "justify-between px-2.5"
+                  } rounded-lg text-[13.5px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        active ? "text-foreground" : "text-muted-foreground"
+                      }`}
+                    />
+                    {!collapsed && <span className="truncate">{item.label}</span>}
                   </span>
-                )}
-              </button>
-            );
+                  {!collapsed && typeof item.badge === "number" && (
+                    <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
 
-            return collapsed ? (
-              <Tooltip key={item.id} content={item.label} side="right">
-                {btn}
-              </Tooltip>
-            ) : (
-              btn
-            );
-          })}
-        </nav>
+              return collapsed ? (
+                <Tooltip key={item.id} content={item.label} side="right">
+                  {btn}
+                </Tooltip>
+              ) : (
+                btn
+              );
+            })}
+          </nav>
+        </div>
 
-        {/* Admin Management Nav */}
-        {role === "admin" && (
-          <div className="mt-5">
+        {/* Section 2: Governance (Admin) */}
+        {visibleGovernanceNav.length > 0 && (
+          <div className="mt-4">
             {!collapsed && (
-              <div className="mb-1.5 px-2.5 text-xs font-medium text-muted-foreground">
-                {t("nav.adminSection")}
+              <div className="mb-1 px-2.5 text-[11px] font-medium text-muted-foreground">
+                {t("nav.governanceSection")}
               </div>
             )}
-            <nav className="space-y-1" aria-label={t("nav.adminNav")}>
-              {adminNav.map((item) => {
+            <nav className="space-y-0.5" aria-label={t("nav.adminNav")}>
+              {visibleGovernanceNav.map((item) => {
                 const Icon = item.icon;
                 const active = activeView === item.id;
                 const btn = (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => onSelectView(item.id)}
+                    onClick={() =>
+                      onSelectView(item.id, item.id === "settings" ? "ai" : undefined)
+                    }
                     className={`flex h-9 w-full items-center ${
                       collapsed ? "justify-center px-0" : "justify-start gap-2.5 px-2.5"
                     } rounded-lg text-[13.5px] font-medium transition-colors cursor-pointer ${
@@ -325,24 +428,21 @@ export function AppSidebar({
 
         {/* Single-Line Clean PR Quick-Jump Directory */}
         {!collapsed && prs.length > 0 && (
-          <div className="mt-6 flex min-h-0 flex-1 flex-col">
-            <div className="mb-1.5 px-2.5 text-xs font-medium text-muted-foreground">
+          <div className="mt-5 flex min-h-0 flex-1 flex-col">
+            <div className="mb-1 px-2.5 text-[11px] font-medium text-muted-foreground">
               {t("nav.recentPrs")}
             </div>
 
             <div className="flex-1 space-y-0.5 overflow-y-auto">
-              {prs.map((pr) => {
+              {prs.slice(0, 12).map((pr) => {
                 const isSelected = pr.id === activePrId && activeView === "studio";
                 const sm = getStageMeta(pr.review_stage, locale);
                 return (
                   <button
                     key={pr.id}
                     type="button"
-                    onClick={() => {
-                      onSelectPr(pr.id);
-                      onSelectView("studio");
-                    }}
-                    title={`#${pr.pr_number} ${pr.title}`}
+                    onClick={() => onSelectPr(pr.id)}
+                    title={`${pr.repository_full_name} #${pr.pr_number} ${pr.title}`}
                     className={`flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] transition-colors cursor-pointer ${
                       isSelected
                         ? "bg-accent font-medium text-foreground"
@@ -362,8 +462,94 @@ export function AppSidebar({
         )}
       </div>
 
-      {/* Bottom: Single Clean User Identity Row */}
-      <div className="mt-3 border-t border-border pt-3">
+      {/* Footer: System Health & Budget Status Pill + User Identity */}
+      <div className="mt-3 space-y-2 border-t border-border pt-3">
+        {health && !collapsed && (
+          <Tooltip
+            content={t("nav.healthTooltip", {
+              db: health.db_ok
+                ? `OK${health.db_latency_ms ? ` (${Math.round(health.db_latency_ms)}ms)` : ""}`
+                : "ERR",
+              driver: health.sandbox_driver,
+            })}
+            side="right"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (role === "admin") {
+                  onSelectView(
+                    "settings",
+                    dailyBudgetPct !== null && dailyBudgetPct >= 80 ? "ai" : "sandboxes"
+                  );
+                }
+              }}
+              className={`flex w-full items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/50 px-2.5 py-1.5 text-left text-xs transition-colors ${
+                role === "admin"
+                  ? "hover:border-[var(--border-strong)] hover:bg-card cursor-pointer"
+                  : "cursor-default"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <StatusDot tone={isHealthy ? "emerald" : "scarlet"} />
+                <span className="truncate font-medium text-foreground">
+                  {isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")}
+                </span>
+              </span>
+              {dailyBudgetPct !== null ? (
+                <span
+                  className={`shrink-0 font-mono-code tabular-nums text-[11px] ${
+                    dailyBudgetPct >= 100
+                      ? "text-[var(--tone-rose-fg)] font-semibold"
+                      : dailyBudgetPct >= 80
+                        ? "text-[var(--tone-amber-fg)]"
+                        : "text-muted-foreground"
+                  }`}
+                >
+                  {t("nav.budgetUsed", { pct: dailyBudgetPct })}
+                </span>
+              ) : (
+                <span className="shrink-0 font-mono-code text-[11px] text-muted-foreground">
+                  v{health.version || "1.5.0"}
+                </span>
+              )}
+            </button>
+          </Tooltip>
+        )}
+
+        {health && collapsed && (
+          <div className="flex justify-center">
+            <Tooltip
+              content={
+                (isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")) +
+                " · " +
+                t("nav.healthTooltip", {
+                  db: health.db_ok ? "OK" : "ERR",
+                  driver: health.sandbox_driver,
+                })
+              }
+              side="right"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (role === "admin") onSelectView("settings", "sandboxes");
+                }}
+                aria-label={isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/80 bg-card/50 text-muted-foreground transition-colors hover:bg-accent cursor-pointer"
+              >
+                <Activity
+                  className={`h-3.5 w-3.5 ${
+                    isHealthy
+                      ? "text-[var(--tone-emerald-fg)]"
+                      : "text-[var(--tone-rose-fg)]"
+                  }`}
+                />
+              </button>
+            </Tooltip>
+          </div>
+        )}
+
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button

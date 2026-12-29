@@ -22,7 +22,8 @@ import { Input } from "@/components/ui/input";
 interface RepoProfileEditorProps {
   repoId: string | null;
   repoFullName: string;
-  onClose: () => void;
+  onClose?: () => void;
+  embedded?: boolean;
 }
 
 type EditorTab = "skills" | "rubric" | "pack" | "memory";
@@ -31,6 +32,7 @@ export function RepoProfileEditor({
   repoId,
   repoFullName,
   onClose,
+  embedded = false,
 }: RepoProfileEditorProps) {
   const { t } = useI18n();
   const [loading, setLoading] = useState(false);
@@ -154,51 +156,57 @@ export function RepoProfileEditor({
 
   const activeSkill = skills[selectedSkillIdx] || null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[88vh] w-full max-w-[960px] flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <FileCode2 className="h-4 w-4 text-[var(--ai-accent)]" />
-              <h2 className="truncate text-base font-semibold text-foreground">
-                {t("profile.title", { repo: repoFullName })}
-              </h2>
-              {profile && (
-                <QuietBadge tone="cobalt" className="font-mono-code">
-                  {profile.effective_pack_source}
-                </QuietBadge>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t("profile.priorityHint")}
-            </p>
-          </div>
-
+  const inner = (
+    <div
+      className={
+        embedded
+          ? "flex min-h-[600px] w-full flex-col overflow-hidden rounded-xl border border-border bg-card/30"
+          : "flex max-h-[88vh] w-full max-w-[960px] flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl"
+      }
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-4">
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={bootstrapping}
-              onClick={handleBootstrap}
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-              <span>
-                {bootstrapping ? t("profile.bootstrapping") : t("profile.bootstrapBtn")}
-              </span>
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={exporting}
-              onClick={handleExportZip}
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>{t("profile.exportZip")}</span>
-            </Button>
+            <FileCode2 className="h-4 w-4 text-[var(--ai-accent)]" />
+            <h2 className="truncate text-base font-semibold text-foreground">
+              {t("profile.title", { repo: repoFullName })}
+            </h2>
+            {profile && (
+              <QuietBadge tone="cobalt" className="font-mono-code">
+                {profile.effective_pack_source}
+              </QuietBadge>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t("profile.priorityHint")}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={bootstrapping}
+            onClick={handleBootstrap}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+            <span>
+              {bootstrapping ? t("profile.bootstrapping") : t("profile.bootstrapBtn")}
+            </span>
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={exporting}
+            onClick={handleExportZip}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>{t("profile.exportZip")}</span>
+          </Button>
+          {!embedded && onClose && (
             <Button
               type="button"
               variant="ghost"
@@ -208,8 +216,9 @@ export function RepoProfileEditor({
             >
               <X className="h-4 w-4" />
             </Button>
-          </div>
+          )}
         </div>
+      </div>
 
         {/* Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/40 px-6 py-2">
@@ -412,9 +421,11 @@ export function RepoProfileEditor({
               : t("profile.notBootstrapped")}
           </span>
           <div className="flex items-center gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-              {t("common.cancel")}
-            </Button>
+            {!embedded && onClose && (
+              <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+                {t("common.cancel")}
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -433,6 +444,13 @@ export function RepoProfileEditor({
           </div>
         </div>
       </div>
+  );
+
+  if (embedded) return inner;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+      {inner}
     </div>
   );
 }

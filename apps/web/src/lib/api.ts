@@ -4,6 +4,7 @@ import type {
   AuthConfigData,
   ConflictItem,
   FindingResolutionStatus,
+  HealthStatusData,
   LLMProviderPresetItem,
   NotificationChannelItem,
   PatrolReportItem,
@@ -82,6 +83,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   getSetupStatus: () => apiFetch<SetupStatusData>("/api/setup/status"),
+  getHealth: () => apiFetch<HealthStatusData>("/api/health"),
 
   initSoloInstance: (payload: {
     setup_token: string;

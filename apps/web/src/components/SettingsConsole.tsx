@@ -3,16 +3,17 @@
 import { useEffect, useState } from "react";
 import {
   Bell,
+  BookOpen,
   Box,
   ChevronDown,
   ChevronRight,
   Cpu,
   DollarSign,
+  FolderGit2,
   Layers,
   Plus,
   RefreshCw,
   Send,
-  Sparkles,
   Trash2,
   Webhook,
   Zap,
@@ -20,6 +21,7 @@ import {
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useI18n, type I18nKey } from "@/lib/i18n";
+import type { SettingsSectionId } from "@/lib/routes";
 import { RepoProfileEditor } from "@/components/RepoProfileEditor";
 import type {
   LLMProviderPresetItem,
@@ -49,6 +51,9 @@ interface SettingsConsoleProps {
   packs: SkillPackItem[];
   workspaces: WorkspaceItem[];
   settings?: TenantSettingsData;
+  activeSection?: SettingsSectionId;
+  onSelectSection?: (section: SettingsSectionId) => void;
+  onOpenRulesForRepo?: (repoId: string) => void;
   busyAction: string | null;
   onAddRepo: (
     fullName: string,
@@ -71,6 +76,9 @@ export function SettingsConsole({
   packs,
   workspaces,
   settings,
+  activeSection,
+  onSelectSection,
+  onOpenRulesForRepo,
   busyAction,
   onAddRepo,
   onUpdateRepo,
@@ -80,6 +88,15 @@ export function SettingsConsole({
   onReapExpiredWorkspaces,
 }: SettingsConsoleProps) {
   const { locale, t } = useI18n();
+  const [internalSection, setInternalSection] = useState<SettingsSectionId>(
+    activeSection || "ai"
+  );
+  const currentSection: SettingsSectionId = activeSection || internalSection;
+  const setSection = (sec: SettingsSectionId) => {
+    setInternalSection(sec);
+    onSelectSection?.(sec);
+  };
+
   const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
   const [channels, setChannels] = useState<NotificationChannelItem[]>([]);
   const [newChName, setNewChName] = useState("");
@@ -250,10 +267,44 @@ export function SettingsConsole({
 
   const budget = settings?.budget_snapshot;
 
+  const navItems: {
+    id: SettingsSectionId;
+    label: string;
+    icon: typeof Cpu;
+    badge?: number;
+  }[] = [
+    { id: "ai", label: t("settings.navAi"), icon: Cpu },
+    {
+      id: "repos",
+      label: t("settings.navRepos"),
+      icon: FolderGit2,
+      badge: repositories.length,
+    },
+    {
+      id: "notifications",
+      label: t("settings.navNotifications"),
+      icon: Bell,
+      badge: channels.length || undefined,
+    },
+    {
+      id: "sandboxes",
+      label: t("settings.navSandboxes"),
+      icon: Box,
+      badge: activeWorkspaces.length || undefined,
+    },
+    {
+      id: "packs",
+      label: t("settings.navPacks"),
+      icon: Layers,
+      badge: packs.length || undefined,
+    },
+  ];
+
   return (
-    <div className="mx-auto max-w-[1160px] space-y-7 px-7 py-7">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
+    <div className="mx-auto max-w-[1160px] px-6 py-7 lg:px-8">
+      {/* Page Header */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-foreground">
           {t("settings.title")}
         </h1>
         {settings?.deployment_mode && (
@@ -265,684 +316,821 @@ export function SettingsConsole({
         )}
       </div>
 
-      {/* 1. Multi-Provider LLM Routing & Cost Guardrails */}
-      <section className="surface-card space-y-5 rounded-xl p-6">
-        <div className="flex items-center justify-between border-b border-border pb-4">
-          <div className="flex items-center gap-2.5">
-            <Cpu className="h-4 w-4 text-[var(--ai-accent)]" />
-            <h2 className="text-base font-semibold text-foreground">
-              {t("settings.llmSection")}
-            </h2>
-          </div>
-          <QuietBadge
-            tone={
-              settings?.has_custom_llm_key || settings?.has_platform_sub2api_key
-                ? "emerald"
-                : "neutral"
-            }
-          >
-            {settings?.has_custom_llm_key
-              ? t("settings.keyEncrypted")
-              : settings?.has_platform_sub2api_key
-                ? t("settings.keyEnv")
-                : t("settings.keyNone")}
-          </QuietBadge>
-        </div>
-
-        {/* Provider Preset Pills */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-          {(presets.length > 0
-            ? presets
-            : [
-                { id: "openai", name: "OpenAI" },
-                { id: "anthropic", name: "Anthropic" },
-                { id: "gemini", name: "Gemini" },
-                { id: "deepseek", name: "DeepSeek" },
-                { id: "openrouter", name: "OpenRouter" },
-                { id: "ollama", name: "Ollama" },
-                { id: "custom", name: "Custom" },
-              ]
-          ).map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => handleSelectPreset(p.id)}
-              className={`rounded-lg border px-2.5 py-2 text-center text-xs font-medium transition-colors cursor-pointer ${
-                providerPreset === p.id
-                  ? "border-[var(--ai-accent)] bg-accent text-foreground"
-                  : "border-border bg-card text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {p.name.split(" ")[0]}
-            </button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div>
-            <label className="mb-1.5 block text-[13px] font-medium text-foreground">
-              LLM Base URL
-            </label>
-            <Input
-              value={llmBaseUrl}
-              onChange={(e) => setLlmBaseUrl(e.target.value)}
-              placeholder="https://api.openai.com/v1"
-              className="h-9 font-mono-code text-[13px]"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[13px] font-medium text-foreground">
-              API Key
-            </label>
-            <div className="flex gap-2">
-              <Input
-                type="password"
-                value={llmApiKey}
-                onChange={(e) => setLlmApiKey(e.target.value)}
-                placeholder={t("settings.apiKeyKeepPlaceholder")}
-                className="h-9 flex-1 font-mono-code text-[13px]"
-              />
-              <Button
+      {/* 2-Column Sub-Navigated Settings Architecture */}
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+        <nav
+          aria-label={t("settings.title")}
+          className="flex shrink-0 gap-1 overflow-x-auto pb-1 lg:sticky lg:top-6 lg:w-52 lg:flex-col lg:overflow-visible lg:pb-0"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = currentSection === item.id;
+            return (
+              <button
+                key={item.id}
                 type="button"
-                variant="secondary"
-                size="sm"
-                disabled={testingLlm}
-                onClick={handleTestConnectivity}
+                onClick={() => setSection(item.id)}
+                className={`flex h-9 shrink-0 items-center justify-between gap-2.5 rounded-lg px-3 text-[13.5px] font-medium transition-colors cursor-pointer lg:w-full ${
+                  active
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                }`}
               >
-                <Zap className="h-3.5 w-3.5" />
-                <span>{testingLlm ? t("common.testing") : t("common.test")}</span>
-              </Button>
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-[13px] font-medium text-foreground">
-              {t("settings.patrolCron")}
-            </label>
-            <Input
-              value={patrolCron}
-              onChange={(e) => setPatrolCron(e.target.value)}
-              className="h-9 font-mono-code text-[13px]"
-            />
-          </div>
-        </div>
-
-        {llmTestFeedback && (
-          <div
-            className={`rounded-lg border px-3 py-2 text-xs ${
-              llmTestFeedback.ok
-                ? "border-[var(--tone-emerald)]/40 text-[var(--tone-emerald-fg)]"
-                : "border-[var(--tone-rose)]/40 text-[var(--tone-rose-fg)]"
-            }`}
-          >
-            {llmTestFeedback.text}
-          </div>
-        )}
-
-        {/* 3-Tier Quick Routing Selector */}
-        <div className="grid grid-cols-3 gap-2.5">
-          {(
-            [
-              { id: "economy", label: t("onboarding.tierEconomy"), hint: t("onboarding.tierEconomyHint") },
-              { id: "balanced", label: t("onboarding.tierBalanced"), hint: t("onboarding.tierBalancedHint") },
-              { id: "deep", label: t("onboarding.tierDeep"), hint: t("onboarding.tierDeepHint") },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => handleSelectTier(t.id)}
-              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
-                llmTier === t.id
-                  ? "border-[var(--ai-accent)] bg-accent"
-                  : "border-border bg-card hover:bg-accent/50"
-              }`}
-            >
-              <div className="text-xs font-semibold text-foreground">{t.label}</div>
-              <div className="mt-0.5 text-[11px] text-muted-foreground">{t.hint}</div>
-            </button>
-          ))}
-        </div>
-
-        {/* Budget & Contributor Quota Guardrails */}
-        <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
-              <DollarSign className="h-4 w-4 text-[var(--ai-accent)]" />
-              <span>{t("settings.budgetSection")}</span>
-            </div>
-            {budget && (
-              <span className="font-mono-code text-xs text-muted-foreground">
-                {t("settings.budgetSpentSummary", {
-                  daily: budget.daily_spent_usd.toFixed(4),
-                  monthly: budget.monthly_spent_usd.toFixed(4),
-                })}
-              </span>
-            )}
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs text-muted-foreground">
-                {t("settings.dailyBudget")}
-              </label>
-              <Input
-                value={dailyBudget}
-                onChange={(e) => setDailyBudget(e.target.value)}
-                placeholder={t("settings.dailyBudgetPlaceholder")}
-                className="h-8.5 font-mono-code text-xs"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-muted-foreground">
-                {t("settings.monthlyBudget")}
-              </label>
-              <Input
-                value={monthlyBudget}
-                onChange={(e) => setMonthlyBudget(e.target.value)}
-                placeholder={t("settings.monthlyBudgetPlaceholder")}
-                className="h-8.5 font-mono-code text-xs"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-muted-foreground">
-                {t("settings.contributorLimit")}
-              </label>
-              <Input
-                value={contributorLimit}
-                onChange={(e) => setContributorLimit(e.target.value)}
-                className="h-8.5 font-mono-code text-xs"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Collapsible Advanced Per-Role Overrides */}
-        <div>
-          <button
-            type="button"
-            onClick={() => setShowAdvancedRoles((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            {showAdvancedRoles ? (
-              <ChevronDown className="h-4 w-4" />
-            ) : (
-              <ChevronRight className="h-4 w-4" />
-            )}
-            <span>
-              {showAdvancedRoles
-                ? t("settings.hideAdvancedRoles")
-                : t("settings.advancedRoles")}
-            </span>
-          </button>
-
-          {showAdvancedRoles && (
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {AGENT_ROLE_KEYS.map((role) => (
-                <div key={role.key} className="space-y-1">
-                  <label className="block text-xs text-muted-foreground">
-                    {t(role.labelKey)}
-                  </label>
-                  <Input
-                    value={modelOverrides[role.key] || ""}
-                    onChange={(e) =>
-                      setModelOverrides((prev) => ({
-                        ...prev,
-                        [role.key]: e.target.value,
-                      }))
-                    }
-                    className="h-8.5 font-mono-code text-xs"
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      active ? "text-foreground" : "text-muted-foreground"
+                    }`}
                   />
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
-          <div className="flex flex-wrap items-center gap-5 text-[13px]">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <Checkbox
-                checked={langfuseEnabled}
-                onCheckedChange={(v) => setLangfuseEnabled(Boolean(v))}
-              />
-              <span>{t("settings.enableLangfuse")}</span>
-            </label>
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <Checkbox
-                checked={langsmithEnabled}
-                onCheckedChange={(v) => setLangsmithEnabled(Boolean(v))}
-              />
-              <span>{t("settings.enableLangsmith")}</span>
-            </label>
-          </div>
-
-          <Button
-            type="button"
-            variant="default"
-            disabled={busyAction === "save-settings"}
-            onClick={() => {
-              onSaveSettings({
-                llm_provider_preset: providerPreset,
-                llm_tier: llmTier,
-                llm_base_url: llmBaseUrl,
-                llm_api_key: llmApiKey.trim() || undefined,
-                default_patrol_cron: patrolCron,
-                model_overrides: modelOverrides,
-                daily_budget_usd: dailyBudget.trim() ? Number(dailyBudget) : 0,
-                monthly_budget_usd: monthlyBudget.trim() ? Number(monthlyBudget) : 0,
-                contributor_daily_review_limit: Number(contributorLimit || "3"),
-                langfuse_enabled: langfuseEnabled,
-                langsmith_enabled: langsmithEnabled,
-              });
-              setLlmApiKey("");
-            }}
-          >
-            {busyAction === "save-settings"
-              ? t("common.saving")
-              : t("settings.saveSettings")}
-          </Button>
-        </div>
-      </section>
-
-      {/* 2. Repositories Management */}
-      <section className="surface-card space-y-4 rounded-xl p-6">
-        <h2 className="text-base font-semibold text-foreground">
-          {t("settings.reposSection", { count: repositories.length })}
-        </h2>
-
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-          <Input
-            value={newRepoName}
-            onChange={(e) => setNewRepoName(e.target.value)}
-            placeholder={t("settings.repoPlaceholder")}
-            className="h-9 md:col-span-4"
-          />
-          <Input
-            value={newRepoForgeUrl}
-            onChange={(e) => setNewRepoForgeUrl(e.target.value)}
-            placeholder={t("settings.ghesPlaceholder")}
-            className="h-9 md:col-span-3 font-mono-code text-xs"
-          />
-          <select
-            value={newRepoReviewLang}
-            onChange={(e) =>
-              setNewRepoReviewLang(e.target.value as "auto" | "en" | "zh")
-            }
-            className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
-          >
-            <option value="auto">{t("settings.reviewLangAutoLong")}</option>
-            <option value="en">{t("settings.reviewLangEnLong")}</option>
-            <option value="zh">{t("settings.reviewLangZhLong")}</option>
-          </select>
-          <select
-            value={newRepoSandboxMode}
-            onChange={(e) =>
-              setNewRepoSandboxMode(
-                e.target.value as "auto" | "custom_image" | "readonly_no_sandbox"
-              )
-            }
-            className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
-          >
-            <option value="auto">{t("settings.sandboxAutoLong")}</option>
-            <option value="readonly_no_sandbox">{t("settings.sandboxReadonlyLong")}</option>
-            <option value="custom_image">{t("settings.sandboxCustomLong")}</option>
-          </select>
-          <Button
-            type="button"
-            variant="secondary"
-            className="md:col-span-1"
-            disabled={busyAction === "add-repo" || !newRepoName.trim()}
-            onClick={() => {
-              onAddRepo(newRepoName.trim(), {
-                forgeApiBaseUrl: newRepoForgeUrl.trim() || undefined,
-                reviewLanguage: newRepoReviewLang,
-                sandboxMode: newRepoSandboxMode,
-              });
-              setNewRepoName("");
-              setNewRepoForgeUrl("");
-            }}
-          >
-            <Plus className="h-4 w-4" />
-            <span>{t("common.add")}</span>
-          </Button>
-        </div>
-
-        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-          {repositories.map((r) => (
-            <div
-              key={r.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
-            >
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-mono-code font-medium text-foreground">
-                  {r.full_name}
+                  <span className="whitespace-nowrap">{item.label}</span>
                 </span>
-                <QuietBadge
-                  tone={r.pack_id !== "generic" ? "cobalt" : "neutral"}
-                  className="font-mono-code"
-                >
-                  {r.pack_id}
-                </QuietBadge>
-                <span className="text-xs text-muted-foreground">
-                  {t("settings.defaultBranch", { branch: r.default_branch })}
-                </span>
-                {onUpdateRepo && (
-                  <>
-                    <select
-                      value={r.review_language || "auto"}
-                      onChange={(e) =>
-                        onUpdateRepo(r.id, { review_language: e.target.value })
-                      }
-                      className="h-7 rounded border border-border bg-background px-2 text-[11px]"
-                    >
-                      <option value="auto">{t("settings.reviewLangAuto")}</option>
-                      <option value="en">{t("settings.reviewLangEn")}</option>
-                      <option value="zh">{t("settings.reviewLangZh")}</option>
-                    </select>
-                    <select
-                      value={r.sandbox_mode || "auto"}
-                      onChange={(e) =>
-                        onUpdateRepo(r.id, { sandbox_mode: e.target.value })
-                      }
-                      className="h-7 rounded border border-border bg-background px-2 text-[11px]"
-                    >
-                      <option value="auto">{t("settings.sandboxAuto")}</option>
-                      <option value="readonly_no_sandbox">{t("settings.sandboxReadonly")}</option>
-                      <option value="custom_image">{t("settings.sandboxCustom")}</option>
-                    </select>
-                    <select
-                      value={r.sandbox_network_mode || "bridge"}
-                      onChange={(e) =>
-                        onUpdateRepo(r.id, { sandbox_network_mode: e.target.value })
-                      }
-                      className="h-7 rounded border border-border bg-background px-2 text-[11px]"
-                    >
-                      <option value="bridge">{t("settings.sandboxNetBridge")}</option>
-                      <option value="none">{t("settings.sandboxNetNone")}</option>
-                    </select>
-                    <Button
-                      type="button"
-                      variant={r.webhook_enabled ? "secondary" : "ghost"}
-                      size="xs"
-                      onClick={() =>
-                        onUpdateRepo(r.id, { webhook_enabled: !r.webhook_enabled })
-                      }
-                      className="h-7 text-[11px]"
-                    >
-                      <Webhook className="h-3 w-3" />
-                      <span>
-                        {r.webhook_enabled
-                          ? t("settings.webhookToggleOn")
-                          : t("settings.webhookToggleOff")}
-                      </span>
-                    </Button>
-                  </>
+                {typeof item.badge === "number" && (
+                  <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
+                    {item.badge}
+                  </span>
                 )}
-              </div>
+              </button>
+            );
+          })}
+        </nav>
 
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  onClick={() =>
-                    setEditingProfileRepo({ id: r.id, fullName: r.full_name })
+        <div className="min-w-0 flex-1 space-y-6">
+          {/* SECTION 1: AI Models & Budgets */}
+          {currentSection === "ai" && (
+            <section className="surface-card space-y-5 rounded-xl p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-foreground">
+                    {t("settings.llmSection")}
+                  </h2>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t("settings.sectionAiDesc")}
+                  </p>
+                </div>
+                <QuietBadge
+                  tone={
+                    settings?.has_custom_llm_key || settings?.has_platform_sub2api_key
+                      ? "emerald"
+                      : "neutral"
                   }
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                  <span>{t("settings.aiBootstrapBtn")}</span>
-                </Button>
-
-                {repositories.length > 1 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => onDeleteRepo(r.id)}
-                    aria-label={t("settings.removeRepoAria", { repo: r.full_name })}
-                  >
-                    <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
-                  </Button>
-                )}
+                  {settings?.has_custom_llm_key
+                    ? t("settings.keyEncrypted")
+                    : settings?.has_platform_sub2api_key
+                      ? t("settings.keyEnv")
+                      : t("settings.keyNone")}
+                </QuietBadge>
               </div>
-            </div>
-          ))}
-        </div>
-      </section>
 
-      {/* 3. Outbound High-Signal Notifications */}
-      <section className="surface-card space-y-4 rounded-xl p-6">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Bell className="h-4 w-4 text-[var(--ai-accent)]" />
-            <h2 className="text-base font-semibold text-foreground">
-              {t("settings.notificationsSection")}
-            </h2>
-          </div>
-          <QuietBadge tone="neutral">{channels.length}</QuietBadge>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.notificationsDesc")}
-        </p>
-
-        <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
-          <Input
-            value={newChName}
-            onChange={(e) => setNewChName(e.target.value)}
-            placeholder={t("settings.channelNamePlaceholder")}
-            className="h-9 text-xs md:col-span-3"
-          />
-          <select
-            value={newChType}
-            onChange={(e) =>
-              setNewChType(
-                e.target.value as "slack" | "discord" | "feishu" | "telegram" | "webhook"
-              )
-            }
-            className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
-          >
-            <option value="slack">Slack</option>
-            <option value="discord">Discord</option>
-            <option value="feishu">{t("settings.channelFeishu")}</option>
-            <option value="telegram">Telegram</option>
-            <option value="webhook">JSON HMAC</option>
-          </select>
-          <Input
-            value={newChUrl}
-            onChange={(e) => setNewChUrl(e.target.value)}
-            placeholder={t("settings.channelUrlPlaceholder")}
-            className="h-9 font-mono-code text-xs md:col-span-3"
-          />
-          <Input
-            type="password"
-            value={newChSecret}
-            onChange={(e) => setNewChSecret(e.target.value)}
-            placeholder={t("settings.channelSecretPlaceholder")}
-            className="h-9 font-mono-code text-xs md:col-span-2"
-          />
-          <Button
-            type="button"
-            variant="secondary"
-            className="h-9 md:col-span-2"
-            disabled={channelBusy === "create" || !newChName.trim() || !newChUrl.trim()}
-            onClick={handleCreateChannel}
-          >
-            <Plus className="h-4 w-4" />
-            <span>{t("settings.addChannel")}</span>
-          </Button>
-        </div>
-
-        {channels.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
-            {t("settings.noChannels")}
-          </div>
-        ) : (
-          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-            {channels.map((ch) => (
-              <div
-                key={ch.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-foreground">{ch.name}</span>
-                  <QuietBadge tone="cobalt" className="font-mono-code uppercase">
-                    {ch.channel_type}
-                  </QuietBadge>
-                  <span className="font-mono-code text-[11px] text-muted-foreground">
-                    {ch.events.join(" · ")}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
+              {/* Provider Preset Pills */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                {(presets.length > 0
+                  ? presets
+                  : [
+                      { id: "openai", name: "OpenAI" },
+                      { id: "anthropic", name: "Anthropic" },
+                      { id: "gemini", name: "Gemini" },
+                      { id: "deepseek", name: "DeepSeek" },
+                      { id: "openrouter", name: "OpenRouter" },
+                      { id: "ollama", name: "Ollama" },
+                      { id: "custom", name: "Custom" },
+                    ]
+                ).map((p) => (
+                  <button
+                    key={p.id}
                     type="button"
-                    variant="secondary"
-                    size="xs"
-                    disabled={channelBusy === `test-${ch.id}`}
-                    onClick={() => handleTestChannel(ch.id)}
+                    onClick={() => handleSelectPreset(p.id)}
+                    className={`rounded-lg border px-2.5 py-2 text-center text-xs font-medium transition-colors cursor-pointer ${
+                      providerPreset === p.id
+                        ? "border-[var(--ai-accent)] bg-accent text-foreground"
+                        : "border-border bg-card text-muted-foreground hover:text-foreground"
+                    }`}
                   >
-                    <Send className="h-3 w-3" />
-                    <span>{t("settings.testChannel")}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    disabled={channelBusy === `del-${ch.id}`}
-                    onClick={() => handleDeleteChannel(ch.id)}
-                    aria-label={t("common.delete")}
-                  >
-                    <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
-                  </Button>
-                </div>
+                    {p.name.split(" ")[0]}
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
 
-      {/* 4. Domain Skill Packs & Sandbox Containers */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="surface-card space-y-4 rounded-xl p-6">
-          <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-[var(--ai-accent)]" />
-            <h2 className="text-base font-semibold text-foreground">
-              {t("settings.packsSection", { count: packs.length })}
-            </h2>
-          </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-foreground">
+                    LLM Base URL
+                  </label>
+                  <Input
+                    value={llmBaseUrl}
+                    onChange={(e) => setLlmBaseUrl(e.target.value)}
+                    placeholder="https://api.openai.com/v1"
+                    className="h-9 font-mono-code text-[13px]"
+                  />
+                </div>
 
-          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-            {packs.map((p) => {
-              const isExpanded = expandedPackId === p.id;
-              return (
-                <div key={p.id} className="p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-semibold text-foreground">
-                        {p.name}
-                      </div>
-                      <div className="mt-0.5 text-xs text-muted-foreground">
-                        {t("settings.packMeta", {
-                          skills: p.skills.length,
-                          sidecars: p.sidecar_profiles.length,
-                        })}
-                      </div>
-                    </div>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-foreground">
+                    API Key
+                  </label>
+                  <div className="flex gap-2">
+                    <Input
+                      type="password"
+                      value={llmApiKey}
+                      onChange={(e) => setLlmApiKey(e.target.value)}
+                      placeholder={t("settings.apiKeyKeepPlaceholder")}
+                      className="h-9 flex-1 font-mono-code text-[13px]"
+                    />
                     <Button
                       type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={() =>
-                        setExpandedPackId(isExpanded ? null : p.id)
-                      }
+                      variant="secondary"
+                      size="sm"
+                      disabled={testingLlm}
+                      onClick={handleTestConnectivity}
                     >
-                      {isExpanded ? t("common.collapse") : t("settings.viewRules")}
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>{testingLlm ? t("common.testing") : t("common.test")}</span>
                     </Button>
                   </div>
+                </div>
 
-                  {isExpanded && (
-                    <div className="mt-3 space-y-2 border-t border-border pt-3 text-xs">
-                      {p.skills.map((s) => (
-                        <div key={s.name} className="space-y-0.5">
-                          <div className="font-mono-code font-medium text-foreground">
-                            {s.name}
-                          </div>
-                          <div className="text-muted-foreground">
-                            {s.description}
-                          </div>
-                        </div>
-                      ))}
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-foreground">
+                    {t("settings.patrolCron")}
+                  </label>
+                  <Input
+                    value={patrolCron}
+                    onChange={(e) => setPatrolCron(e.target.value)}
+                    className="h-9 font-mono-code text-[13px]"
+                  />
+                </div>
+              </div>
+
+              {llmTestFeedback && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs ${
+                    llmTestFeedback.ok
+                      ? "border-[var(--tone-emerald)]/40 text-[var(--tone-emerald-fg)]"
+                      : "border-[var(--tone-rose)]/40 text-[var(--tone-rose-fg)]"
+                  }`}
+                >
+                  {llmTestFeedback.text}
+                </div>
+              )}
+
+              {/* 3-Tier Quick Routing Selector */}
+              <div className="grid grid-cols-3 gap-2.5">
+                {(
+                  [
+                    {
+                      id: "economy",
+                      label: t("onboarding.tierEconomy"),
+                      hint: t("onboarding.tierEconomyHint"),
+                    },
+                    {
+                      id: "balanced",
+                      label: t("onboarding.tierBalanced"),
+                      hint: t("onboarding.tierBalancedHint"),
+                    },
+                    {
+                      id: "deep",
+                      label: t("onboarding.tierDeep"),
+                      hint: t("onboarding.tierDeepHint"),
+                    },
+                  ] as const
+                ).map((tier) => (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    onClick={() => handleSelectTier(tier.id)}
+                    className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                      llmTier === tier.id
+                        ? "border-[var(--ai-accent)] bg-accent"
+                        : "border-border bg-card hover:bg-accent/50"
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-foreground">
+                      {tier.label}
                     </div>
+                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                      {tier.hint}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {/* Budget & Contributor Quota Guardrails */}
+              <div className="space-y-3 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+                    <DollarSign className="h-4 w-4 text-[var(--ai-accent)]" />
+                    <span>{t("settings.budgetSection")}</span>
+                  </div>
+                  {budget && (
+                    <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
+                      {t("settings.budgetSpentSummary", {
+                        daily: budget.daily_spent_usd.toFixed(4),
+                        monthly: budget.monthly_spent_usd.toFixed(4),
+                      })}
+                    </span>
                   )}
                 </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="surface-card space-y-4 rounded-xl p-6">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Box className="h-4 w-4 text-[var(--ai-accent)]" />
-              <h2 className="text-base font-semibold text-foreground">
-                {t("settings.workspacesSection", { count: activeWorkspaces.length })}
-              </h2>
-            </div>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={onReapExpiredWorkspaces}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>{t("settings.reapExpired")}</span>
-            </Button>
-          </div>
-
-          {activeWorkspaces.length === 0 ? (
-            <div className="rounded-xl border border-border py-10 text-center text-sm text-muted-foreground">
-              {t("settings.noWorkspaces")}
-            </div>
-          ) : (
-            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-              {activeWorkspaces.map((ws) => (
-                <div
-                  key={ws.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
-                >
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono-code font-medium text-foreground">
-                        PR #{ws.pr_number}
-                      </span>
-                      <QuietBadge tone={workspaceTone(ws.status)} dot>
-                        {ws.status}
-                      </QuietBadge>
-                    </div>
-                    <div className="mt-0.5 font-mono-code text-xs text-muted-foreground">
-                      {t("settings.remainingTtl", {
-                        ttl: formatCountdown(ws.remaining_ttl_seconds, locale),
-                      })}
-                    </div>
+                    <label className="mb-1 block text-xs text-muted-foreground">
+                      {t("settings.dailyBudget")}
+                    </label>
+                    <Input
+                      value={dailyBudget}
+                      onChange={(e) => setDailyBudget(e.target.value)}
+                      placeholder={t("settings.dailyBudgetPlaceholder")}
+                      className="h-8.5 font-mono-code text-xs"
+                    />
                   </div>
-
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={busyAction === "ws-destroy"}
-                    onClick={() => onDestroyWorkspace(ws.id)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
-                    <span>{t("studio.destroy")}</span>
-                  </Button>
+                  <div>
+                    <label className="mb-1 block text-xs text-muted-foreground">
+                      {t("settings.monthlyBudget")}
+                    </label>
+                    <Input
+                      value={monthlyBudget}
+                      onChange={(e) => setMonthlyBudget(e.target.value)}
+                      placeholder={t("settings.monthlyBudgetPlaceholder")}
+                      className="h-8.5 font-mono-code text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-muted-foreground">
+                      {t("settings.contributorLimit")}
+                    </label>
+                    <Input
+                      value={contributorLimit}
+                      onChange={(e) => setContributorLimit(e.target.value)}
+                      className="h-8.5 font-mono-code text-xs"
+                    />
+                  </div>
                 </div>
-              ))}
-            </div>
+              </div>
+
+              {/* Collapsible Advanced Per-Role Overrides */}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedRoles((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  {showAdvancedRoles ? (
+                    <ChevronDown className="h-4 w-4" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4" />
+                  )}
+                  <span>
+                    {showAdvancedRoles
+                      ? t("settings.hideAdvancedRoles")
+                      : t("settings.advancedRoles")}
+                  </span>
+                </button>
+
+                {showAdvancedRoles && (
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {AGENT_ROLE_KEYS.map((role) => (
+                      <div key={role.key} className="space-y-1">
+                        <label className="block text-xs text-muted-foreground">
+                          {t(role.labelKey)}
+                        </label>
+                        <Input
+                          value={modelOverrides[role.key] || ""}
+                          onChange={(e) =>
+                            setModelOverrides((prev) => ({
+                              ...prev,
+                              [role.key]: e.target.value,
+                            }))
+                          }
+                          className="h-8.5 font-mono-code text-xs"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center gap-5 text-[13px]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={langfuseEnabled}
+                      onCheckedChange={(v) => setLangfuseEnabled(Boolean(v))}
+                    />
+                    <span>{t("settings.enableLangfuse")}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={langsmithEnabled}
+                      onCheckedChange={(v) => setLangsmithEnabled(Boolean(v))}
+                    />
+                    <span>{t("settings.enableLangsmith")}</span>
+                  </label>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="default"
+                  disabled={busyAction === "save-settings"}
+                  onClick={() => {
+                    onSaveSettings({
+                      llm_provider_preset: providerPreset,
+                      llm_tier: llmTier,
+                      llm_base_url: llmBaseUrl,
+                      llm_api_key: llmApiKey.trim() || undefined,
+                      default_patrol_cron: patrolCron,
+                      model_overrides: modelOverrides,
+                      daily_budget_usd: dailyBudget.trim() ? Number(dailyBudget) : 0,
+                      monthly_budget_usd: monthlyBudget.trim()
+                        ? Number(monthlyBudget)
+                        : 0,
+                      contributor_daily_review_limit: Number(contributorLimit || "3"),
+                      langfuse_enabled: langfuseEnabled,
+                      langsmith_enabled: langsmithEnabled,
+                    });
+                    setLlmApiKey("");
+                  }}
+                >
+                  {busyAction === "save-settings"
+                    ? t("common.saving")
+                    : t("settings.saveSettings")}
+                </Button>
+              </div>
+            </section>
           )}
-        </section>
+
+          {/* SECTION 2: Repositories Management (Structured 2-Tier Repo Cards) */}
+          {currentSection === "repos" && (
+            <section className="surface-card space-y-5 rounded-xl p-6">
+              <div className="border-b border-border pb-4">
+                <h2 className="text-base font-semibold text-foreground">
+                  {t("settings.reposSection", { count: repositories.length })}
+                </h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {t("settings.sectionReposDesc")}
+                </p>
+              </div>
+
+              {/* Add Repository Bar */}
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
+                <Input
+                  value={newRepoName}
+                  onChange={(e) => setNewRepoName(e.target.value)}
+                  placeholder={t("settings.repoPlaceholder")}
+                  className="h-9 md:col-span-4"
+                />
+                <Input
+                  value={newRepoForgeUrl}
+                  onChange={(e) => setNewRepoForgeUrl(e.target.value)}
+                  placeholder={t("settings.ghesPlaceholder")}
+                  className="h-9 font-mono-code text-xs md:col-span-3"
+                />
+                <select
+                  value={newRepoReviewLang}
+                  onChange={(e) =>
+                    setNewRepoReviewLang(e.target.value as "auto" | "en" | "zh")
+                  }
+                  className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
+                >
+                  <option value="auto">{t("settings.reviewLangAutoLong")}</option>
+                  <option value="en">{t("settings.reviewLangEnLong")}</option>
+                  <option value="zh">{t("settings.reviewLangZhLong")}</option>
+                </select>
+                <select
+                  value={newRepoSandboxMode}
+                  onChange={(e) =>
+                    setNewRepoSandboxMode(
+                      e.target.value as "auto" | "custom_image" | "readonly_no_sandbox"
+                    )
+                  }
+                  className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
+                >
+                  <option value="auto">{t("settings.sandboxAutoLong")}</option>
+                  <option value="readonly_no_sandbox">
+                    {t("settings.sandboxReadonlyLong")}
+                  </option>
+                  <option value="custom_image">{t("settings.sandboxCustomLong")}</option>
+                </select>
+                <Button
+                  type="button"
+                  variant="default"
+                  className="h-9 md:col-span-1"
+                  disabled={busyAction === "add-repo" || !newRepoName.trim()}
+                  onClick={() => {
+                    onAddRepo(newRepoName.trim(), {
+                      forgeApiBaseUrl: newRepoForgeUrl.trim() || undefined,
+                      reviewLanguage: newRepoReviewLang,
+                      sandboxMode: newRepoSandboxMode,
+                    });
+                    setNewRepoName("");
+                    setNewRepoForgeUrl("");
+                  }}
+                >
+                  <Plus className="h-4 w-4" />
+                  <span className="md:hidden">{t("common.add")}</span>
+                </Button>
+              </div>
+
+              {/* Structured Repository Rows */}
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                {repositories.map((r) => (
+                  <div key={r.id} className="space-y-3.5 px-5 py-4">
+                    {/* Tier 1: Identity & Primary Actions */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <FolderGit2 className="h-4 w-4 text-[var(--ai-accent)]" />
+                        <span className="font-mono-code text-sm font-semibold text-foreground">
+                          {r.full_name}
+                        </span>
+                        <QuietBadge
+                          tone={r.pack_id !== "generic" ? "cobalt" : "neutral"}
+                          className="font-mono-code"
+                        >
+                          {r.pack_id}
+                        </QuietBadge>
+                        <span className="text-xs text-muted-foreground">
+                          {t("settings.defaultBranch", { branch: r.default_branch })}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => {
+                            if (onOpenRulesForRepo) {
+                              onOpenRulesForRepo(r.id);
+                            } else {
+                              setEditingProfileRepo({ id: r.id, fullName: r.full_name });
+                            }
+                          }}
+                        >
+                          <BookOpen className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+                          <span>{t("settings.repoConfigRules")}</span>
+                        </Button>
+
+                        {repositories.length > 1 && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => onDeleteRepo(r.id)}
+                            aria-label={t("settings.removeRepoAria", {
+                              repo: r.full_name,
+                            })}
+                          >
+                            <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Tier 2: Crisp 4-Column Controls Grid */}
+                    {onUpdateRepo && (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                        <label className="space-y-1">
+                          <span className="block text-[11px] font-medium text-muted-foreground">
+                            {t("settings.repoFieldLang")}
+                          </span>
+                          <select
+                            value={r.review_language || "auto"}
+                            onChange={(e) =>
+                              onUpdateRepo(r.id, { review_language: e.target.value })
+                            }
+                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                          >
+                            <option value="auto">{t("settings.reviewLangAuto")}</option>
+                            <option value="en">{t("settings.reviewLangEn")}</option>
+                            <option value="zh">{t("settings.reviewLangZh")}</option>
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="block text-[11px] font-medium text-muted-foreground">
+                            {t("settings.repoFieldSandbox")}
+                          </span>
+                          <select
+                            value={r.sandbox_mode || "auto"}
+                            onChange={(e) =>
+                              onUpdateRepo(r.id, { sandbox_mode: e.target.value })
+                            }
+                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                          >
+                            <option value="auto">{t("settings.sandboxAuto")}</option>
+                            <option value="readonly_no_sandbox">
+                              {t("settings.sandboxReadonly")}
+                            </option>
+                            <option value="custom_image">
+                              {t("settings.sandboxCustom")}
+                            </option>
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="block text-[11px] font-medium text-muted-foreground">
+                            {t("settings.repoFieldNetwork")}
+                          </span>
+                          <select
+                            value={r.sandbox_network_mode || "bridge"}
+                            onChange={(e) =>
+                              onUpdateRepo(r.id, {
+                                sandbox_network_mode: e.target.value,
+                              })
+                            }
+                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                          >
+                            <option value="bridge">
+                              {t("settings.sandboxNetBridge")}
+                            </option>
+                            <option value="none">{t("settings.sandboxNetNone")}</option>
+                          </select>
+                        </label>
+
+                        <div className="space-y-1">
+                          <span className="block text-[11px] font-medium text-muted-foreground">
+                            {t("settings.repoFieldAutomation")}
+                          </span>
+                          <Button
+                            type="button"
+                            variant={r.webhook_enabled ? "secondary" : "outline"}
+                            size="sm"
+                            onClick={() =>
+                              onUpdateRepo(r.id, {
+                                webhook_enabled: !r.webhook_enabled,
+                              })
+                            }
+                            className="h-8 w-full justify-start text-xs"
+                          >
+                            <Webhook className="h-3.5 w-3.5" />
+                            <span>
+                              {r.webhook_enabled
+                                ? t("settings.webhookToggleOn")
+                                : t("settings.webhookToggleOff")}
+                            </span>
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 3: Outbound High-Signal Notifications */}
+          {currentSection === "notifications" && (
+            <section className="surface-card space-y-5 rounded-xl p-6">
+              <div className="flex items-start justify-between gap-3 border-b border-border pb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-foreground">
+                    {t("settings.notificationsSection")}
+                  </h2>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t("settings.sectionNotifDesc")}
+                  </p>
+                </div>
+                <QuietBadge tone="neutral">{channels.length}</QuietBadge>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
+                <Input
+                  value={newChName}
+                  onChange={(e) => setNewChName(e.target.value)}
+                  placeholder={t("settings.channelNamePlaceholder")}
+                  className="h-9 text-xs md:col-span-3"
+                />
+                <select
+                  value={newChType}
+                  onChange={(e) =>
+                    setNewChType(
+                      e.target.value as
+                        | "slack"
+                        | "discord"
+                        | "feishu"
+                        | "telegram"
+                        | "webhook"
+                    )
+                  }
+                  className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
+                >
+                  <option value="slack">Slack</option>
+                  <option value="discord">Discord</option>
+                  <option value="feishu">{t("settings.channelFeishu")}</option>
+                  <option value="telegram">Telegram</option>
+                  <option value="webhook">JSON HMAC</option>
+                </select>
+                <Input
+                  value={newChUrl}
+                  onChange={(e) => setNewChUrl(e.target.value)}
+                  placeholder={t("settings.channelUrlPlaceholder")}
+                  className="h-9 font-mono-code text-xs md:col-span-3"
+                />
+                <Input
+                  type="password"
+                  value={newChSecret}
+                  onChange={(e) => setNewChSecret(e.target.value)}
+                  placeholder={t("settings.channelSecretPlaceholder")}
+                  className="h-9 font-mono-code text-xs md:col-span-2"
+                />
+                <Button
+                  type="button"
+                  variant="default"
+                  className="h-9 md:col-span-2"
+                  disabled={
+                    channelBusy === "create" || !newChName.trim() || !newChUrl.trim()
+                  }
+                  onClick={handleCreateChannel}
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>{t("settings.addChannel")}</span>
+                </Button>
+              </div>
+
+              {channels.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
+                  {t("settings.noChannels")}
+                </div>
+              ) : (
+                <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                  {channels.map((ch) => (
+                    <div
+                      key={ch.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-foreground">{ch.name}</span>
+                        <QuietBadge tone="cobalt" className="font-mono-code uppercase">
+                          {ch.channel_type}
+                        </QuietBadge>
+                        <span className="font-mono-code text-[11px] text-muted-foreground">
+                          {ch.events.join(" · ")}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="xs"
+                          disabled={channelBusy === `test-${ch.id}`}
+                          onClick={() => handleTestChannel(ch.id)}
+                        >
+                          <Send className="h-3 w-3" />
+                          <span>{t("settings.testChannel")}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          disabled={channelBusy === `del-${ch.id}`}
+                          onClick={() => handleDeleteChannel(ch.id)}
+                          aria-label={t("common.delete")}
+                        >
+                          <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SECTION 4: Sandboxes & Security */}
+          {currentSection === "sandboxes" && (
+            <section className="surface-card space-y-5 rounded-xl p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-foreground">
+                    {t("settings.workspacesSection", {
+                      count: activeWorkspaces.length,
+                    })}
+                  </h2>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t("settings.sectionSandboxDesc")}
+                  </p>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onReapExpiredWorkspaces}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{t("settings.reapExpired")}</span>
+                </Button>
+              </div>
+
+              {activeWorkspaces.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
+                  {t("settings.noWorkspaces")}
+                </div>
+              ) : (
+                <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                  {activeWorkspaces.map((ws) => (
+                    <div
+                      key={ws.id}
+                      className="flex items-center justify-between gap-3 px-4 py-3.5 text-sm"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-code font-medium text-foreground">
+                            PR #{ws.pr_number}
+                          </span>
+                          <QuietBadge tone={workspaceTone(ws.status)} dot>
+                            {ws.status}
+                          </QuietBadge>
+                          <span className="font-mono-code text-xs text-muted-foreground">
+                            {ws.driver}
+                          </span>
+                        </div>
+                        <div className="mt-1 font-mono-code text-xs text-muted-foreground">
+                          {t("settings.remainingTtl", {
+                            ttl: formatCountdown(ws.remaining_ttl_seconds, locale),
+                          })}
+                        </div>
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={busyAction === "ws-destroy"}
+                        onClick={() => onDestroyWorkspace(ws.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                        <span>{t("studio.destroy")}</span>
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SECTION 5: Built-In Skill Packs */}
+          {currentSection === "packs" && (
+            <section className="surface-card space-y-5 rounded-xl p-6">
+              <div className="border-b border-border pb-4">
+                <h2 className="text-base font-semibold text-foreground">
+                  {t("settings.packsSection", { count: packs.length })}
+                </h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {t("settings.sectionPacksDesc")}
+                </p>
+              </div>
+
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                {packs.map((p) => {
+                  const isExpanded = expandedPackId === p.id;
+                  return (
+                    <div key={p.id} className="p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-semibold text-foreground">
+                            {p.name}
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-foreground">
+                            {t("settings.packMeta", {
+                              skills: p.skills.length,
+                              sidecars: p.sidecar_profiles.length,
+                            })}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() =>
+                            setExpandedPackId(isExpanded ? null : p.id)
+                          }
+                        >
+                          {isExpanded ? t("common.collapse") : t("settings.viewRules")}
+                        </Button>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="mt-3 space-y-2 border-t border-border pt-3 text-xs">
+                          {p.skills.map((s) => (
+                            <div key={s.name} className="space-y-0.5">
+                              <div className="font-mono-code font-medium text-foreground">
+                                {s.name}
+                              </div>
+                              <div className="text-muted-foreground">
+                                {s.description}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
       </div>
+
       <RepoProfileEditor
         repoId={editingProfileRepo?.id || null}
         repoFullName={editingProfileRepo?.fullName || ""}

@@ -9,6 +9,7 @@ import {
   Coins,
   Download,
   FileText,
+  GitPullRequest,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -30,6 +31,7 @@ interface AnalyticsDashboardProps {
   onSelectRepoId: (repoId: string | null) => void;
   onSelectWindowDays: (days: number) => void;
   onRefresh: () => void;
+  onOpenPrs?: () => void;
 }
 
 function formatDuration(sec: number): string {
@@ -66,6 +68,7 @@ export function AnalyticsDashboard({
   onSelectRepoId,
   onSelectWindowDays,
   onRefresh,
+  onOpenPrs,
 }: AnalyticsDashboardProps) {
   const { locale, t } = useI18n();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -257,6 +260,29 @@ export function AnalyticsDashboard({
       {isLoading && !data ? (
         <div className="surface-card rounded-xl py-16 text-center text-sm text-muted-foreground">
           {t("analytics.loading")}
+        </div>
+      ) : data && data.total_reviews === 0 ? (
+        <div className="surface-card flex flex-col items-center justify-center rounded-xl px-6 py-16 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+            <BarChart3 className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-base font-semibold text-foreground">
+            {t("empty.analyticsTitle")}
+          </h2>
+          <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
+            {t("empty.analyticsDesc")}
+          </p>
+          {onOpenPrs && (
+            <Button
+              type="button"
+              size="sm"
+              className="mt-5"
+              onClick={onOpenPrs}
+            >
+              <GitPullRequest className="h-3.5 w-3.5" />
+              <span>{t("empty.analyticsCta")}</span>
+            </Button>
+          )}
         </div>
       ) : (
         <>

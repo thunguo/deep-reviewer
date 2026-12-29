@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
+  BookOpen,
   GitPullRequest,
   Globe,
   Moon,
@@ -19,14 +20,17 @@ import type { FindingResolutionStatus, UserRole } from "@/lib/types";
 import { api, getStoredToken, setStoredToken } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { getRoleMeta, getVerdictMeta } from "@/lib/format";
+import {
+  buildAppUrl,
+  parseAppLocation,
+  type SettingsSectionId,
+  type StudioTabId,
+  type WorkspaceViewId,
+} from "@/lib/routes";
 import { AdminUsersView } from "@/components/AdminUsersView";
 import { AnalyticsDashboard } from "@/components/AnalyticsDashboard";
 import { MatrixLoader } from "@/components/beautifului/primitives";
-import {
-  AppSidebar,
-  isViewAllowedForRole,
-  type WorkspaceViewId,
-} from "@/components/AppShell";
+import { AppSidebar, isViewAllowedForRole } from "@/components/AppShell";
 import { CommandPalette } from "@/components/CommandPalette";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { GitHubPATDialog } from "@/components/GitHubPATDialog";
@@ -35,6 +39,7 @@ import { OnboardingWizard } from "@/components/OnboardingWizard";
 import { PatrolDashboard } from "@/components/PatrolDashboard";
 import { PullRequestDirectory } from "@/components/PullRequestDirectory";
 import { ReviewStudio } from "@/components/ReviewStudio";
+import { RulesWorkspace } from "@/components/RulesWorkspace";
 import { SettingsConsole } from "@/components/SettingsConsole";
 import { Button } from "@/components/ui/button";
 
@@ -57,8 +62,9 @@ export function WorkbenchApp() {
   const [authHydrated, setAuthHydrated] = useState(false);
 
   const [activeView, setActiveView] = useState<WorkspaceViewId>("prs");
+  const [studioTab, setStudioTab] = useState<StudioTabId>("overview");
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("ai");
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
-  const [analyticsRepoId, setAnalyticsRepoId] = useState<string | null>(null);
   const [analyticsDays, setAnalyticsDays] = useState<number>(30);
   const [selectedPrId, setSelectedPrId] = useState<string | null>(null);
   const [selectedRunHistoryId, setSelectedRunHistoryId] = useState<string | null>(null);
@@ -74,6 +80,53 @@ export function WorkbenchApp() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [patDialogOpen, setPatDialogOpen] = useState(false);
 
+  const navigateTo = useCallback(
+    (
+      next: {
+        view: WorkspaceViewId;
+        prId?: string | null;
+        studioTab?: StudioTabId;
+        settingsSection?: SettingsSectionId;
+        repoId?: string | null;
+      },
+      options?: { replace?: boolean }
+    ) => {
+      setActiveView(next.view);
+      if (next.view === "studio" && next.prId !== undefined) {
+        setSelectedPrId(next.prId);
+      }
+      if (next.studioTab !== undefined) {
+        setStudioTab(next.studioTab);
+      } else if (next.view !== "studio") {
+        setStudioTab("overview");
+      }
+      if (next.settingsSection !== undefined) {
+        setSettingsSection(next.settingsSection);
+      }
+      if (next.repoId !== undefined) {
+        setSelectedRepoId(next.repoId);
+      }
+      if (typeof window !== "undefined") {
+        const targetUrl = buildAppUrl({
+          view: next.view,
+          prId: next.prId !== undefined ? next.prId : selectedPrId,
+          studioTab: next.studioTab ?? (next.view === "studio" ? studioTab : "overview"),
+          settingsSection: next.settingsSection ?? settingsSection,
+          repoId: next.repoId !== undefined ? next.repoId : selectedRepoId,
+        });
+        const currentUrl = `${window.location.pathname}${window.location.search}`;
+        if (currentUrl !== targetUrl) {
+          if (options?.replace) {
+            window.history.replaceState({}, "", targetUrl);
+          } else {
+            window.history.pushState({}, "", targetUrl);
+          }
+        }
+      }
+    },
+    [selectedPrId, studioTab, settingsSection, selectedRepoId]
+  );
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -81,11 +134,38 @@ export function WorkbenchApp() {
     if (urlToken) {
       setStoredToken(urlToken);
       setToken(urlToken);
-      window.history.replaceState({}, "", "/");
+      window.history.replaceState({}, "", "/prs");
+      setActiveView("prs");
     } else {
       setToken(getStoredToken());
+      const parsed = parseAppLocation(window.location.pathname, window.location.search);
+      setActiveView(parsed.view);
+      if (parsed.prId) setSelectedPrId(parsed.prId);
+      setStudioTab(parsed.studioTab);
+      setSettingsSection(parsed.settingsSection);
+      if (parsed.repoId) setSelectedRepoId(parsed.repoId);
+      // Normalize legacy `/?pr=<id>` or `/` to canonical path cleanly without adding history entry
+      const canonical = buildAppUrl(parsed);
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (params.get("pr") || current === "/") {
+        window.history.replaceState({}, "", canonical);
+      }
     }
     setAuthHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const parsed = parseAppLocation(window.location.pathname, window.location.search);
+      setActiveView(parsed.view);
+      if (parsed.prId) setSelectedPrId(parsed.prId);
+      setStudioTab(parsed.studioTab);
+      setSettingsSection(parsed.settingsSection);
+      if (parsed.repoId !== null) setSelectedRepoId(parsed.repoId);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   useEffect(() => {
@@ -152,6 +232,13 @@ export function WorkbenchApp() {
     queryFn: () => api.getSetupStatus(),
   });
 
+  const healthQuery = useQuery({
+    queryKey: ["health"],
+    queryFn: () => api.getHealth(),
+    refetchInterval: 30_000,
+    enabled: Boolean(token),
+  });
+
   const meQuery = useQuery({
     queryKey: ["me", token],
     queryFn: () => api.getMe(),
@@ -167,12 +254,12 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     if (user && !isViewAllowedForRole(activeView, user.role)) {
-      setActiveView("prs");
+      navigateTo({ view: "prs" }, { replace: true });
     }
     if (user?.ui_language === "zh-CN" || user?.ui_language === "en-US") {
       setLocale(user.ui_language);
     }
-  }, [user, activeView, setLocale]);
+  }, [user, activeView, setLocale, navigateTo]);
 
   const reposQuery = useQuery({
     queryKey: ["repos", token],
@@ -205,8 +292,8 @@ export function WorkbenchApp() {
   });
 
   const analyticsQuery = useQuery({
-    queryKey: ["analytics", analyticsRepoId, analyticsDays, token, userRole],
-    queryFn: () => api.getAnalyticsSummary(analyticsRepoId, analyticsDays),
+    queryKey: ["analytics", selectedRepoId, analyticsDays, token, userRole],
+    queryFn: () => api.getAnalyticsSummary(selectedRepoId, analyticsDays),
     enabled: isMaintainerOrAdmin && activeView === "analytics",
   });
 
@@ -230,10 +317,12 @@ export function WorkbenchApp() {
 
   const prs = prsQuery.data?.prs || [];
   const repositories = reposQuery.data?.repositories || [];
-  const activeRepository =
-    repositories.find((r) => r.id === selectedRepoId) || repositories[0] || null;
   const validSelectedPr = prs.find((p) => p.id === selectedPrId);
-  const activePrId = validSelectedPr?.id || prs[0]?.id || null;
+  // Allow direct deep-link `/prs/<id>` to fetch detail even if PR list is still loading or filtered
+  const activePrId =
+    activeView === "studio" && selectedPrId
+      ? selectedPrId
+      : validSelectedPr?.id || prs[0]?.id || null;
 
   const prDetailQuery = useQuery({
     queryKey: ["pr-detail", activePrId, selectedRunHistoryId, token, locale],
@@ -408,7 +497,7 @@ export function WorkbenchApp() {
       const res = await api.reviewPullRequest(targetPrId, true);
       setSelectedPrId(targetPrId);
       setSelectedRunHistoryId(null);
-      setActiveView("studio");
+      navigateTo({ view: "studio", prId: targetPrId, studioTab: "overview" });
       setTraceDrawerOpen(true);
       await qc.invalidateQueries({ queryKey: ["prs"] });
       await qc.invalidateQueries({ queryKey: ["pr-detail", targetPrId] });
@@ -1016,6 +1105,7 @@ export function WorkbenchApp() {
       return (
         <OnboardingWizard
           darkTheme={darkTheme}
+          setupStatus={setupStatus}
           onToggleTheme={toggleTheme}
           onCompleted={handleOnboardingComplete}
         />
@@ -1052,26 +1142,42 @@ export function WorkbenchApp() {
       },
       { id: "patrol" as WorkspaceViewId, label: t("nav.patrolShort"), icon: ShieldCheck },
       { id: "analytics" as WorkspaceViewId, label: t("nav.analyticsShort"), icon: BarChart3 },
+      { id: "rules" as WorkspaceViewId, label: t("nav.rulesShort"), icon: BookOpen },
       { id: "users" as WorkspaceViewId, label: t("nav.usersShort"), icon: Users },
       { id: "settings" as WorkspaceViewId, label: t("nav.settingsShort"), icon: Settings },
     ] as const
   ).filter((it) => isViewAllowedForRole(it.id, userRole));
+
+  const filteredPatrolReports = selectedRepoId
+    ? patrolReports.filter((r) => r.repository_id === selectedRepoId)
+    : patrolReports;
 
   return (
     <div className="flex min-h-screen flex-col bg-shell text-foreground lg:h-screen lg:flex-row lg:overflow-hidden">
       {/* Desktop Left Sidebar */}
       <AppSidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={(view, sec) =>
+          navigateTo({ view, settingsSection: sec ?? settingsSection })
+        }
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        repositories={repositories}
+        selectedRepoId={selectedRepoId}
+        onSelectRepoId={(rid) => {
+          setSelectedRepoId(rid);
+          if (activeView === "rules") {
+            navigateTo({ view: "rules", repoId: rid }, { replace: true });
+          }
+        }}
         prs={prs}
         activePrId={activePrId}
         onSelectPr={(id) => {
-          setSelectedPrId(id);
           setSelectedRunHistoryId(null);
+          navigateTo({ view: "studio", prId: id, studioTab: "overview" });
         }}
-        activeRepository={activeRepository}
+        health={healthQuery.data}
+        budget={settingsQuery.data?.budget_snapshot}
         devAccounts={devAccounts}
         user={user}
         darkTheme={darkTheme}
@@ -1145,7 +1251,7 @@ export function WorkbenchApp() {
             <button
               key={it.id}
               type="button"
-              onClick={() => setActiveView(it.id)}
+              onClick={() => navigateTo({ view: it.id })}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium ${
                 active ? "bg-card text-foreground shadow-xs" : "text-muted-foreground"
               }`}
@@ -1179,11 +1285,15 @@ export function WorkbenchApp() {
               onTriggerAutoReviewScan={handleTriggerAutoReviewScan}
               onBatchReview={handleBatchReviewPullRequests}
               onOpenPullRequest={(prId) => {
-                setSelectedPrId(prId);
                 setSelectedRunHistoryId(null);
-                setActiveView("studio");
+                navigateTo({ view: "studio", prId, studioTab: "overview" });
               }}
               onQuickStartReview={(prId) => handleStartOrReReviewPr(prId)}
+              onAddRepository={
+                isAdmin
+                  ? () => navigateTo({ view: "settings", settingsSection: "repos" })
+                  : undefined
+              }
             />
           </div>
         )}
@@ -1200,10 +1310,14 @@ export function WorkbenchApp() {
                 busyAction={busyAction}
                 darkTheme={darkTheme}
                 traceDrawerOpen={traceDrawerOpen}
+                activeTab={studioTab}
+                onTabChange={(nextTab) =>
+                  navigateTo({ view: "studio", prId: activePr.id, studioTab: nextTab })
+                }
                 ciDiagnosis={ciDiagnosisByPr[activePr.id] || null}
                 isDiagnosingCI={busyAction === `ci-diag-${activePr.id}`}
                 isApprovingCI={busyAction === `ci-approve-${activePr.id}`}
-                onBackToDirectory={() => setActiveView("prs")}
+                onBackToDirectory={() => navigateTo({ view: "prs" })}
                 onToggleTraceDrawer={() => setTraceDrawerOpen((v) => !v)}
                 onSetTraceDrawerOpen={setTraceDrawerOpen}
                 onSelectRunHistory={(runId) => setSelectedRunHistoryId(runId)}
@@ -1242,7 +1356,11 @@ export function WorkbenchApp() {
                 <p className="text-sm font-medium text-foreground">
                   {t("toast.noPrSelected")}
                 </p>
-                <Button type="button" size="sm" onClick={() => setActiveView("prs")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => navigateTo({ view: "prs" })}
+                >
                   {t("toast.backToPrList")}
                 </Button>
               </div>
@@ -1253,18 +1371,17 @@ export function WorkbenchApp() {
         {activeView === "patrol" && isMaintainerOrAdmin && (
           <div className="flex-1 overflow-y-auto">
             <PatrolDashboard
-              reports={patrolReports}
+              reports={filteredPatrolReports}
               repositories={repositories}
               busyAction={busyAction}
               onRunPatrol={handleRunPatrol}
               onOpenPrByNumber={(prNum) => {
                 const match = prs.find((p) => p.pr_number === prNum);
                 if (match) {
-                  setSelectedPrId(match.id);
                   setSelectedRunHistoryId(null);
-                  setActiveView("studio");
+                  navigateTo({ view: "studio", prId: match.id, studioTab: "overview" });
                 } else {
-                  setActiveView("prs");
+                  navigateTo({ view: "prs" });
                 }
               }}
             />
@@ -1278,13 +1395,31 @@ export function WorkbenchApp() {
               isLoading={analyticsQuery.isLoading}
               isFetching={analyticsQuery.isFetching}
               repositories={repositories}
-              selectedRepoId={analyticsRepoId}
+              selectedRepoId={selectedRepoId}
               windowDays={analyticsDays}
-              onSelectRepoId={setAnalyticsRepoId}
+              onSelectRepoId={setSelectedRepoId}
               onSelectWindowDays={setAnalyticsDays}
               onRefresh={() => {
                 void qc.invalidateQueries({ queryKey: ["analytics"] });
               }}
+              onOpenPrs={() => navigateTo({ view: "prs" })}
+            />
+          </div>
+        )}
+
+        {activeView === "rules" && isAdmin && (
+          <div className="flex-1 overflow-y-auto">
+            <RulesWorkspace
+              repositories={repositories}
+              selectedRepoId={selectedRepoId}
+              onSelectRepoId={(rid) => {
+                setSelectedRepoId(rid);
+                navigateTo({ view: "rules", repoId: rid }, { replace: true });
+              }}
+              onOpenPrs={() => navigateTo({ view: "prs" })}
+              onOpenAddRepo={() =>
+                navigateTo({ view: "settings", settingsSection: "repos" })
+              }
             />
           </div>
         )}
@@ -1314,6 +1449,13 @@ export function WorkbenchApp() {
               packs={packsQuery.data?.packs || []}
               workspaces={workspaces}
               settings={settingsQuery.data}
+              activeSection={settingsSection}
+              onSelectSection={(sec) =>
+                navigateTo({ view: "settings", settingsSection: sec })
+              }
+              onOpenRulesForRepo={(rid) =>
+                navigateTo({ view: "rules", repoId: rid })
+              }
               busyAction={busyAction}
               onAddRepo={handleAddRepo}
               onUpdateRepo={handleUpdateRepo}
@@ -1347,10 +1489,10 @@ export function WorkbenchApp() {
         userRole={userRole}
         darkTheme={darkTheme}
         onSelectPr={(id) => {
-          setSelectedPrId(id);
           setSelectedRunHistoryId(null);
+          navigateTo({ view: "studio", prId: id, studioTab: "overview" });
         }}
-        onSwitchView={setActiveView}
+        onSwitchView={(view) => navigateTo({ view })}
         onSyncPrs={handleSyncPullRequests}
         onReReview={
           activePr && activePr.can_re_review

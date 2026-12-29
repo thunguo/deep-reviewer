@@ -97,8 +97,13 @@ export function LoginScreen({
               </svg>
             </div>
 
-            <h1 className="mt-4 text-lg font-semibold tracking-[-0.02em] text-foreground">
-              {t("brand.name")}
+            <h1 className="mt-4 flex items-center gap-2 text-lg font-semibold tracking-[-0.02em] text-foreground">
+              <span>{t("brand.name")}</span>
+              {setupStatus?.version && (
+                <QuietBadge tone="neutral" className="font-mono-code text-[11px]">
+                  {`v${setupStatus.version}`}
+                </QuietBadge>
+              )}
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">
               {t("brand.tagline")}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, CheckCircle2, Clock, RefreshCw, XCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, Clock, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import type { PatrolReportItem, RepositoryItem } from "@/lib/types";
 import { QuietBadge } from "@/components/ui/badge";
@@ -112,8 +112,32 @@ export function PatrolDashboard({
       )}
 
       {!latestReport ? (
-        <div className="surface-card rounded-xl py-16 text-center text-sm text-muted-foreground">
-          {t("patrol.empty")}
+        <div className="surface-card flex flex-col items-center justify-center rounded-xl px-6 py-16 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-base font-semibold text-foreground">
+            {t("empty.patrolTitle")}
+          </h2>
+          <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
+            {t("empty.patrolDesc")}
+          </p>
+          {primaryRepo && (
+            <Button
+              type="button"
+              size="sm"
+              className="mt-5"
+              onClick={() => onRunPatrol(primaryRepo.id)}
+              disabled={busyAction === `patrol-${primaryRepo.id}`}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  busyAction === `patrol-${primaryRepo.id}` ? "animate-spin" : ""
+                }`}
+              />
+              <span>{t("empty.patrolCta")}</span>
+            </Button>
+          )}
         </div>
       ) : (
         <section className="surface-card overflow-hidden rounded-xl">

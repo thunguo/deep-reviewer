@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
@@ -8,7 +8,6 @@ import {
   Box,
   Check,
   CheckCircle2,
-  ChevronDown,
   Clock,
   Code2,
   Coins,
@@ -21,6 +20,8 @@ import {
   GitPullRequestDraft,
   Globe,
   History,
+  Keyboard,
+  Link2,
   Lock,
   MessageSquare,
   PauseCircle,
@@ -28,6 +29,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   XCircle,
@@ -39,6 +41,7 @@ import type {
   ReviewRunDetail,
   UserProfile,
 } from "@/lib/types";
+import type { StudioTabId } from "@/lib/routes";
 import {
   ciTone,
   formatCountdown,
@@ -46,6 +49,7 @@ import {
   workspaceTone,
 } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { useReviewKeyboard } from "@/hooks/useReviewKeyboard";
 import {
   FloatingSelectionDock,
   MatrixLoader,
@@ -56,16 +60,13 @@ import {
   FindingCard,
   splitMultiFileDiff,
 } from "@/components/DiffReviewPanel";
+import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { PRSemanticDigestCard } from "@/components/PRSemanticDigestCard";
 import { PRTimelinePanel } from "@/components/PRTimelinePanel";
 import { TraceConsole } from "@/components/TraceConsole";
 import { QuietBadge, StatusDot } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -76,6 +77,20 @@ import { SpringTabs } from "@/components/ui/spotlight";
 
 export type StudioLens = "walkthrough" | "diff" | "timeline" | "patch-ci";
 
+function tabToLens(tab?: StudioTabId): StudioLens {
+  if (tab === "diff") return "diff";
+  if (tab === "timeline") return "timeline";
+  if (tab === "conflicts") return "patch-ci";
+  return "walkthrough";
+}
+
+function lensToTab(lens: StudioLens): StudioTabId {
+  if (lens === "diff") return "diff";
+  if (lens === "timeline") return "timeline";
+  if (lens === "patch-ci") return "conflicts";
+  return "overview";
+}
+
 interface ReviewStudioProps {
   pr: PullRequestItem;
   detail: ReviewRunDetail | null;
@@ -85,6 +100,8 @@ interface ReviewStudioProps {
   busyAction: string | null;
   darkTheme: boolean;
   traceDrawerOpen: boolean;
+  activeTab?: StudioTabId;
+  onTabChange?: (tab: StudioTabId) => void;
   ciDiagnosis?: CIDiagnosisResult | null;
   isDiagnosingCI?: boolean;
   isApprovingCI?: boolean;
@@ -192,6 +209,8 @@ export function ReviewStudio({
   busyAction,
   darkTheme,
   traceDrawerOpen,
+  activeTab,
+  onTabChange,
   ciDiagnosis,
   isDiagnosingCI = false,
   isApprovingCI = false,
@@ -226,12 +245,78 @@ export function ReviewStudio({
   onNotify,
 }: ReviewStudioProps) {
   const { locale, t } = useI18n();
-  const [lens, setLens] = useState<StudioLens>("walkthrough");
+  const [internalLens, setInternalLens] = useState<StudioLens>(tabToLens(activeTab));
+  const lens: StudioLens = activeTab ? tabToLens(activeTab) : internalLens;
+  const setLens = useCallback(
+    (next: StudioLens) => {
+      setInternalLens(next);
+      onTabChange?.(lensToTab(next));
+    },
+    [onTabChange]
+  );
   const [focusFile, setFocusFile] = useState<string | null>(null);
+  const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [runMetaOpen, setRunMetaOpen] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
   const [mergePopoverOpen, setMergePopoverOpen] = useState(false);
   const [approvePopoverOpen, setApprovePopoverOpen] = useState(false);
   const [approveBody, setApproveBody] = useState("");
+
+  const handleCopyShareLink = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const tabParam = lensToTab(lens);
+    const path =
+      tabParam === "overview"
+        ? `/prs/${encodeURIComponent(pr.id)}`
+        : `/prs/${encodeURIComponent(pr.id)}?tab=${encodeURIComponent(tabParam)}`;
+    const fullUrl = `${window.location.origin}${path}`;
+    void navigator.clipboard?.writeText(fullUrl).catch(() => {});
+    setCopiedLink(true);
+    onNotify(t("studio.linkCopied"));
+    window.setTimeout(() => setCopiedLink(false), 1800);
+  }, [pr.id, lens, onNotify, t]);
+
+  const findingList = useMemo(() => detail?.findings || [], [detail?.findings]);
+  const findingIds = useMemo(() => findingList.map((f) => f.id), [findingList]);
+
+  useReviewKeyboard({
+    enabled: true,
+    findingIds,
+    focusedFindingId,
+    onFocusFinding: setFocusedFindingId,
+    onToggleSelectFocused: (id) => {
+      const target = findingList.find((f) => f.id === id);
+      if (target && target.status === "PENDING") {
+        onToggleSelectFinding(id);
+      }
+    },
+    onToggleAddressFocused: (id) => {
+      const target = findingList.find((f) => f.id === id);
+      if (!target) return;
+      const nextStatus: FindingResolutionStatus =
+        target.resolution_status === "ADDRESSED" ? "OPEN" : "ADDRESSED";
+      onResolveFinding(id, nextStatus);
+    },
+    onSwitchTabIndex: (idx) => {
+      const map: Record<1 | 2 | 3 | 4, StudioLens> = {
+        1: "walkthrough",
+        2: "diff",
+        3: "timeline",
+        4: "patch-ci",
+      };
+      setLens(map[idx]);
+    },
+    onCopyLink: handleCopyShareLink,
+    onToggleShortcutsModal: () => setShortcutsOpen((v) => !v),
+    onEscape: () => {
+      setShortcutsOpen(false);
+      setRunMetaOpen(false);
+      setMergePopoverOpen(false);
+      setApprovePopoverOpen(false);
+    },
+  });
 
   const approval = pr.approval_summary;
   const mergeChecks = pr.merge_gate_checks || [];
@@ -708,74 +793,86 @@ export function ReviewStudio({
     const ct = ciTone(ciOverall);
     return (
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-        <header className="shrink-0 border-b border-border bg-background px-7 pb-0 pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5 text-[13px] text-muted-foreground">
-              <button
-                type="button"
-                onClick={onBackToDirectory}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span>Pull Requests</span>
-              </button>
+        <header className="shrink-0 border-b border-border bg-background px-6 pb-0 pt-3">
+          {/* Row 1: Back + #PR Title + Key Badges + Primary Actions */}
+          <div className="flex items-center justify-between gap-3 pb-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-muted-foreground">
+              <Tooltip content="Pull Requests">
+                <button
+                  type="button"
+                  onClick={onBackToDirectory}
+                  aria-label="Pull Requests"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+              </Tooltip>
 
               <PRStateIcon pr={pr} />
 
-              <span className="font-mono-code font-medium text-foreground">
+              <span className="shrink-0 font-mono-code text-xs font-medium text-muted-foreground">
                 #{pr.pr_number}
               </span>
 
-              <QuietBadge tone="neutral" dot>
-                {t("studio.pendingReview")}
-              </QuietBadge>
+              <h1
+                title={pr.title}
+                className="min-w-0 truncate text-[15.5px] font-semibold tracking-[-0.02em] text-foreground"
+              >
+                {pr.title}
+              </h1>
 
-              {pr.draft && <QuietBadge tone="neutral">Draft</QuietBadge>}
-
-              {pr.has_conflict && pr.state === "open" && (
+              <div className="hidden shrink-0 items-center gap-1.5 md:flex">
+                <QuietBadge tone="neutral" dot>
+                  {t("studio.pendingReview")}
+                </QuietBadge>
+                {pr.draft && <QuietBadge tone="neutral">Draft</QuietBadge>}
+                {pr.has_conflict && pr.state === "open" && (
+                  <button
+                    type="button"
+                    onClick={() => setLens("patch-ci")}
+                    className="cursor-pointer transition-opacity hover:opacity-85"
+                    title={t("studio.conflictWorkbenchTip")}
+                  >
+                    <QuietBadge tone="scarlet" dot>
+                      {t("studio.mergeConflict")}
+                    </QuietBadge>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setLens("patch-ci")}
                   className="cursor-pointer transition-opacity hover:opacity-85"
-                  title={t("studio.conflictWorkbenchTip")}
+                  title={t("studio.ciDetailTip")}
                 >
-                  <QuietBadge tone="scarlet" dot>
-                    {t("studio.mergeConflict")}
+                  <QuietBadge tone={ct} dot className="font-mono-code">
+                    {ciPillLabel}
                   </QuietBadge>
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setLens("patch-ci")}
-                className="cursor-pointer transition-opacity hover:opacity-85"
-                title={t("studio.ciDetailTip")}
-              >
-                <QuietBadge tone={ct} dot className="font-mono-code">
-                  {ciPillLabel}
-                </QuietBadge>
-              </button>
-
-              {renderApprovalBadge()}
-
-              {pr.html_url && (
-                <a
-                  href={pr.html_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
-                >
-                  <span>GitHub</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
+                {renderApprovalBadge()}
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Tooltip content={t("studio.copyLink")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={handleCopyShareLink}
+                  aria-label={t("studio.copyLink")}
+                >
+                  {copiedLink ? (
+                    <Check className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
+                  ) : (
+                    <Link2 className="h-4 w-4" />
+                  )}
+                </Button>
+              </Tooltip>
+
               <Tooltip content={t("studio.refreshPrTip")}>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="icon"
                   disabled={isRefreshBusy}
                   onClick={onRefreshFromGitHub}
@@ -796,7 +893,7 @@ export function ReviewStudio({
                   <Button
                     type="button"
                     variant={pr.draft ? "secondary" : "default"}
-                    size="default"
+                    size="sm"
                     disabled={isReviewBusy || pr.draft || !pr.can_start_review}
                     onClick={onStartOrReReview}
                   >
@@ -804,7 +901,7 @@ export function ReviewStudio({
                       <MatrixLoader label={t("studio.startingReview")} />
                     ) : (
                       <>
-                        {pr.draft ? <Lock className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                        {pr.draft ? <Lock className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                         <span>{t("studio.startAiReview")}</span>
                       </>
                     )}
@@ -817,66 +914,90 @@ export function ReviewStudio({
             </div>
           </div>
 
-          <div className="mt-3 flex flex-wrap items-baseline justify-between gap-4 pb-3">
-            <h1 className="text-[19px] font-semibold leading-snug tracking-[-0.02em] text-foreground">
-              {pr.title}
-            </h1>
-            <span className="inline-flex items-center gap-2 font-mono-code text-xs text-muted-foreground">
-              <span>@{pr.author_login}</span>
-              <span>·</span>
-              <GitBranch className="h-3.5 w-3.5" />
-              <span>{`${pr.head_branch} → ${pr.base_branch}`}</span>
-              {(pr.additions > 0 || pr.deletions > 0) && (
-                <>
-                  <span>·</span>
-                  <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
-                  <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
-                </>
-              )}
-            </span>
-          </div>
+          {/* Row 2: 4 Lens Tabs + Compact Branch Meta & Shortcuts */}
+          <div className="flex items-center justify-between gap-3">
+            <SpringTabs<StudioLens>
+              layoutId="studio-unreviewed-lens"
+              variant="underline"
+              value={lens}
+              onChange={setLens}
+              options={[
+                {
+                  id: "walkthrough",
+                  label: t("studio.tabOverview"),
+                  icon: <FileText className="h-4 w-4" />,
+                },
+                {
+                  id: "diff",
+                  label: t("studio.tabDiff"),
+                  count: diffSections.length || undefined,
+                  icon: <Code2 className="h-4 w-4" />,
+                },
+                {
+                  id: "timeline",
+                  label: t("studio.tabTimeline"),
+                  count: timelineCount || undefined,
+                  icon: <MessageSquare className="h-4 w-4" />,
+                },
+                {
+                  id: "patch-ci",
+                  label: t("studio.tabPatchCi"),
+                  count:
+                    ciFailingCount +
+                      (pr.has_conflict ? Math.max(1, prConflicts.length) : prConflicts.length) ||
+                    undefined,
+                  icon:
+                    ciFailingCount > 0 || pr.has_conflict ? (
+                      <XCircle className="h-4 w-4 text-[var(--tone-rose-fg)]" />
+                    ) : ciOverall === "success" ? (
+                      <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
+                    ) : (
+                      <Clock className="h-4 w-4 text-[var(--tone-amber-fg)]" />
+                    ),
+                },
+              ]}
+            />
 
-          <SpringTabs<StudioLens>
-            layoutId="studio-unreviewed-lens"
-            variant="underline"
-            value={lens}
-            onChange={setLens}
-            options={[
-              {
-                id: "walkthrough",
-                label: t("studio.tabOverview"),
-                icon: <FileText className="h-4 w-4" />,
-              },
-              {
-                id: "diff",
-                label: t("studio.tabDiff"),
-                count: diffSections.length || undefined,
-                icon: <Code2 className="h-4 w-4" />,
-              },
-              {
-                id: "timeline",
-                label: t("studio.tabTimeline"),
-                count: timelineCount || undefined,
-                icon: <MessageSquare className="h-4 w-4" />,
-              },
-              {
-                id: "patch-ci",
-                label: t("studio.tabPatchCi"),
-                count:
-                  ciFailingCount +
-                    (pr.has_conflict ? Math.max(1, prConflicts.length) : prConflicts.length) ||
-                  undefined,
-                icon:
-                  ciFailingCount > 0 || pr.has_conflict ? (
-                    <XCircle className="h-4 w-4 text-[var(--tone-rose-fg)]" />
-                  ) : ciOverall === "success" ? (
-                    <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
-                  ) : (
-                    <Clock className="h-4 w-4 text-[var(--tone-amber-fg)]" />
-                  ),
-              },
-            ]}
-          />
+            <div className="flex shrink-0 items-center gap-2 pb-1.5">
+              <span className="hidden items-center gap-1.5 font-mono-code text-xs text-muted-foreground xl:inline-flex">
+                <span>@{pr.author_login}</span>
+                <span>·</span>
+                <GitBranch className="h-3 w-3" />
+                <span className="max-w-[200px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
+                {(pr.additions > 0 || pr.deletions > 0) && (
+                  <>
+                    <span>·</span>
+                    <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
+                    <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
+                  </>
+                )}
+              </span>
+
+              {pr.html_url && (
+                <a
+                  href={pr.html_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hidden items-center gap-1 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
+                >
+                  <span>GitHub</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+
+              <Tooltip content={`${t("studio.shortcutsBtn")} (?)`}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setShortcutsOpen(true)}
+                  aria-label={t("studio.shortcutsBtn")}
+                >
+                  <Keyboard className="h-4 w-4" />
+                </Button>
+              </Tooltip>
+            </div>
+          </div>
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -1061,6 +1182,10 @@ export function ReviewStudio({
             />
           )}
         </div>
+        <KeyboardShortcutsModal
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+        />
       </div>
     );
   }
@@ -1116,337 +1241,332 @@ export function ReviewStudio({
     <div className="flex h-full min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
       {/* Main PR Canvas */}
       <div className="flex min-w-0 flex-1 flex-col lg:h-full lg:overflow-hidden">
-        {/* Clean Header */}
-        <header className="shrink-0 border-b border-border bg-background px-7 pb-0 pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5 text-[13px] text-muted-foreground">
-              <button
-                type="button"
-                onClick={onBackToDirectory}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span>Pull Requests</span>
-              </button>
+        {/* Slimmed 2-Row Operate Header (~40% less vertical chrome) */}
+        <header className="shrink-0 border-b border-border bg-background px-6 pb-0 pt-3">
+          {/* Row 1: Back + #PR Title + Key Status Badges + Copy Link + Run Meta Popover + Primary Actions */}
+          <div className="flex items-center justify-between gap-3 pb-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-muted-foreground">
+              <Tooltip content="Pull Requests">
+                <button
+                  type="button"
+                  onClick={onBackToDirectory}
+                  aria-label="Pull Requests"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+              </Tooltip>
 
               <PRStateIcon pr={pr} />
 
-              <span className="font-mono-code font-medium text-foreground">
+              <span className="shrink-0 font-mono-code text-xs font-medium text-muted-foreground">
                 #{pr.pr_number}
               </span>
 
-              {pr.state === "merged" ? (
-                <QuietBadge tone="emerald" dot>
-                  {t("studio.mergedByBadge", {
-                    login: pr.merged_by_login || "maintainer",
-                  })}
-                </QuietBadge>
-              ) : isRunActive ? (
-                <QuietBadge tone="cobalt" dot pulse>
-                  {t("studio.reviewing")}
-                </QuietBadge>
-              ) : isRunFailed ? (
-                <QuietBadge tone="scarlet" dot>
-                  {t("studio.reviewFailed")}
-                </QuietBadge>
-              ) : (
-                <QuietBadge tone={verdict.tone} dot>
-                  {verdict.label}
-                </QuietBadge>
-              )}
+              <h1
+                title={pr.title}
+                className="min-w-0 truncate text-[15.5px] font-semibold tracking-[-0.02em] text-foreground"
+              >
+                {pr.title}
+              </h1>
 
-              {pr.has_conflict && pr.state === "open" && (
+              <div className="hidden shrink-0 items-center gap-1.5 md:flex">
+                {pr.state === "merged" ? (
+                  <QuietBadge tone="emerald" dot>
+                    {t("studio.mergedByBadge", {
+                      login: pr.merged_by_login || "maintainer",
+                    })}
+                  </QuietBadge>
+                ) : isRunActive ? (
+                  <QuietBadge tone="cobalt" dot pulse>
+                    {t("studio.reviewing")}
+                  </QuietBadge>
+                ) : isRunFailed ? (
+                  <QuietBadge tone="scarlet" dot>
+                    {t("studio.reviewFailed")}
+                  </QuietBadge>
+                ) : (
+                  <QuietBadge tone={verdict.tone} dot>
+                    {verdict.label}
+                  </QuietBadge>
+                )}
+
+                {pr.has_conflict && pr.state === "open" && (
+                  <button
+                    type="button"
+                    onClick={() => setLens("patch-ci")}
+                    className="cursor-pointer transition-opacity hover:opacity-85"
+                    title={t("studio.conflictWorkbenchTip")}
+                  >
+                    <QuietBadge tone="scarlet" dot>
+                      {t("studio.mergeConflict")}
+                    </QuietBadge>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setLens("patch-ci")}
                   className="cursor-pointer transition-opacity hover:opacity-85"
-                  title={t("studio.conflictWorkbenchTip")}
+                  title={t("studio.ciDetailTip")}
                 >
-                  <QuietBadge tone="scarlet" dot>
-                    {t("studio.mergeConflict")}
+                  <QuietBadge tone={ct} dot className="font-mono-code">
+                    {ciPillLabel}
                   </QuietBadge>
                 </button>
-              )}
 
-              <button
-                type="button"
-                onClick={() => setLens("patch-ci")}
-                className="cursor-pointer transition-opacity hover:opacity-85"
-                title={t("studio.ciDetailTip")}
-              >
-                <QuietBadge tone={ct} dot className="font-mono-code">
-                  {ciPillLabel}
-                </QuietBadge>
-              </button>
+                {renderApprovalBadge()}
 
-              {renderApprovalBadge()}
-
-              {detail.sandbox_mode_used === "readonly_no_sandbox" && (
-                <span title={t("studio.readonlyTooltip")}>
-                  <QuietBadge tone="amber">{t("studio.readonlyBadge")}</QuietBadge>
-                </span>
-              )}
-
-              {runHistory.length > 1 && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/70 px-2.5 py-0.5 text-xs text-foreground hover:bg-accent cursor-pointer"
-                    >
-                      <History className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
-                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-60">
-                    {runHistory.map((rh, idx) => {
-                      const rNum = runHistory.length - idx;
-                      const vm = getVerdictMeta(rh.merge_verdict, locale);
-                      return (
-                        <DropdownMenuItem
-                          key={rh.id}
-                          onSelect={() => onSelectRunHistory(rh.id)}
-                        >
-                          <StatusDot tone={vm.tone} />
-                          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs">
-                            <span className="font-mono-code">
-                              {t("studio.roundEntry", {
-                                n: rNum,
-                                sha: (rh.head_sha || "").slice(0, 7),
-                              })}
-                            </span>
-                            <span className="text-muted-foreground">
-                              {`@${rh.triggered_by_login || "bot"}`}
-                            </span>
-                          </div>
-                        </DropdownMenuItem>
-                      );
-                    })}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-
-              {pr.html_url && (
-                <a
-                  href={pr.html_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
-                >
-                  <span>GitHub</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
+                {detail.sandbox_mode_used === "readonly_no_sandbox" && (
+                  <span title={t("studio.readonlyTooltip")}>
+                    <QuietBadge tone="amber">{t("studio.readonlyBadge")}</QuietBadge>
+                  </span>
+                )}
+              </div>
             </div>
 
-            {/* Right Action Bar */}
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {pr.state === "open" && (
-                <Tooltip content={t("studio.refreshPrTip")}>
+            {/* Right Action Cluster: Copy Link + Consolidated Run Meta Popover + Primary Actions */}
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Tooltip content={`${t("studio.copyLink")} (c)`}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={handleCopyShareLink}
+                  aria-label={t("studio.copyLink")}
+                >
+                  {copiedLink ? (
+                    <Check className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
+                  ) : (
+                    <Link2 className="h-4 w-4" />
+                  )}
+                </Button>
+              </Tooltip>
+
+              {/* Consolidated Run Meta Popover (Cost + Sandbox TTL + Run History + Refresh) */}
+              <Popover open={runMetaOpen} onOpenChange={setRunMetaOpen}>
+                <PopoverTrigger asChild>
                   <Button
                     type="button"
                     variant="outline"
-                    size="icon"
-                    disabled={isRefreshBusy}
-                    onClick={onRefreshFromGitHub}
-                    aria-label={t("studio.refreshPrAria")}
+                    size="sm"
+                    title={t("studio.runMetaTitle")}
                   >
-                    <RefreshCw
-                      className={`h-4 w-4 ${isRefreshBusy ? "animate-spin" : ""}`}
-                    />
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="hidden sm:inline">{t("studio.runMeta")}</span>
+                    {detail.token_usage &&
+                      typeof detail.token_usage.estimated_cost_usd === "number" &&
+                      detail.token_usage.estimated_cost_usd > 0 && (
+                        <span className="hidden font-mono-code tabular-nums text-[11px] text-muted-foreground xl:inline">
+                          · ${detail.token_usage.estimated_cost_usd.toFixed(3)}
+                        </span>
+                      )}
                   </Button>
-                </Tooltip>
-              )}
-
-              {detail.token_usage && (detail.token_usage.total_tokens || 0) > 0 && (
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      title={t("studio.tokenCostTip")}
-                    >
-                      <Coins className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
-                        {formatCompactTokens(detail.token_usage.total_tokens || 0)}
-                        {locale === "en-US" &&
-                        typeof detail.token_usage.estimated_cost_usd === "number"
-                          ? ` · $${detail.token_usage.estimated_cost_usd.toFixed(3)}`
-                          : typeof detail.token_usage.estimated_cost_cny === "number"
-                            ? ` · ¥${detail.token_usage.estimated_cost_cny.toFixed(2)}`
-                            : typeof detail.token_usage.estimated_cost_usd === "number"
-                              ? ` · $${detail.token_usage.estimated_cost_usd.toFixed(2)}`
-                              : ""}
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-[340px] max-h-[75vh] overflow-y-auto">
+                  <div className="space-y-4 text-[13px]">
+                    <div className="flex items-center justify-between border-b border-border pb-2.5">
+                      <span className="font-semibold text-foreground">
+                        {t("studio.runMetaTitle")}
                       </span>
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-80">
-                    <div className="space-y-3 text-[13px]">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-foreground">
-                          {t("studio.tokenCostTitle")}
-                        </span>
-                        <span className="font-mono-code text-xs font-semibold text-foreground">
-                          {typeof detail.token_usage.estimated_cost_usd === "number"
-                            ? `$${detail.token_usage.estimated_cost_usd.toFixed(3)}`
-                            : ""}
-                          {locale !== "en-US" &&
-                          typeof detail.token_usage.estimated_cost_cny === "number"
-                            ? ` (≈ ¥${detail.token_usage.estimated_cost_cny.toFixed(2)})`
-                            : ""}
-                        </span>
-                      </div>
-
-                      <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
-                        <div className="flex justify-between">
-                          <span>{t("studio.llmCalls")}</span>
-                          <span className="font-mono-code tabular-nums text-foreground">
-                            {t("studio.callsUnit", {
-                              n: detail.token_usage.total_calls || 0,
-                            })}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>{t("studio.inputVsCache")}</span>
-                          <span className="font-mono-code tabular-nums text-foreground">
-                            {formatCompactTokens(detail.token_usage.uncached_input_tokens || 0)} /{" "}
-                            {formatCompactTokens(detail.token_usage.cached_input_tokens || 0)} (
-                            {Math.round((detail.token_usage.cache_hit_rate || 0) * 100)}%)
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>{t("studio.outputWithReasoning")}</span>
-                          <span className="font-mono-code tabular-nums text-foreground">
-                            {formatCompactTokens(detail.token_usage.output_tokens || 0)} (
-                            {formatCompactTokens(detail.token_usage.reasoning_tokens || 0)})
-                          </span>
-                        </div>
-                      </div>
-
-                      {detail.token_usage.by_model &&
-                        Object.keys(detail.token_usage.by_model).length > 0 && (
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-medium text-muted-foreground">
-                              {t("studio.byModel")}
-                            </div>
-                            <div className="space-y-1">
-                              {Object.entries(detail.token_usage.by_model).map(([m, stat]) => (
-                                <div
-                                  key={m}
-                                  className="flex items-center justify-between rounded-md bg-secondary/50 px-2.5 py-1.5 text-xs"
-                                >
-                                  <span className="font-mono-code text-foreground">{m}</span>
-                                  <span className="font-mono-code tabular-nums text-muted-foreground">
-                                    {stat.calls}x · {formatCompactTokens(stat.total_tokens)} · $
-                                    {stat.estimated_cost_usd.toFixed(3)}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                      {detail.token_usage.by_agent &&
-                        Object.keys(detail.token_usage.by_agent).length > 0 && (
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-medium text-muted-foreground">
-                              {t("studio.byAgent")}
-                            </div>
-                            <div className="space-y-1">
-                              {Object.entries(detail.token_usage.by_agent).map(([ag, stat]) => (
-                                <div
-                                  key={ag}
-                                  className="flex items-center justify-between rounded-md bg-secondary/40 px-2.5 py-1 text-xs"
-                                >
-                                  <span className="font-mono-code text-foreground/90">{ag}</span>
-                                  <span className="font-mono-code tabular-nums text-muted-foreground">
-                                    {stat.calls}x · {formatCompactTokens(stat.total_tokens)} · $
-                                    {stat.estimated_cost_usd.toFixed(3)}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              )}
-
-              {ws && canManageWorkspace && (
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      title={t("studio.workspaceTip")}
-                    >
-                      <StatusDot tone={wsTone} pulse={ws.status === "ACTIVE"} />
-                      <Box className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="font-mono-code text-xs text-muted-foreground">
-                        {ws.status === "DESTROYED"
-                          ? t("studio.destroyed")
-                          : formatCountdown(ws.remaining_ttl_seconds, locale)}
-                      </span>
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end">
-                    <div className="space-y-3 text-[13px]">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold">{t("studio.workspaceTitle")}</span>
-                        <QuietBadge tone={wsTone} dot>
-                          {ws.status}
-                        </QuietBadge>
-                      </div>
-                      <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
-                        <div className="flex justify-between">
-                          <span>{t("studio.autoCleanupTtl")}</span>
-                          <span className="font-mono-code text-foreground">
-                            {ws.status === "DESTROYED"
-                              ? t("studio.destroyed")
-                              : formatCountdown(ws.remaining_ttl_seconds, locale)}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span>{t("studio.reactivationCount")}</span>
-                          <span className="font-mono-code text-foreground">
-                            {ws.reactivation_count}
-                          </span>
-                        </div>
-                      </div>
-                      {ws.status !== "DESTROYED" && (
-                        <div className="flex items-center gap-2">
-                          {ws.status === "ACTIVE" && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              className="flex-1"
-                              disabled={busyAction === "ws-suspend"}
-                              onClick={() => onWorkspaceAction(ws.id, "suspend")}
-                            >
-                              <PauseCircle className="h-3.5 w-3.5" /> {t("studio.suspend")}
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            className="flex-1"
-                            disabled={busyAction === "ws-destroy"}
-                            onClick={() => onWorkspaceAction(ws.id, "destroy")}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> {t("studio.destroy")}
-                          </Button>
-                        </div>
+                      {pr.state === "open" && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={isRefreshBusy}
+                          onClick={onRefreshFromGitHub}
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 ${isRefreshBusy ? "animate-spin" : ""}`}
+                          />
+                          <span>{t("common.sync")}</span>
+                        </Button>
                       )}
                     </div>
-                  </PopoverContent>
-                </Popover>
-              )}
+
+                    {/* Run History */}
+                    {runHistory.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                          <History className="h-3.5 w-3.5" />
+                          <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
+                        </div>
+                        <div className="max-h-36 space-y-1 overflow-y-auto">
+                          {runHistory.map((rh, idx) => {
+                            const rNum = runHistory.length - idx;
+                            const vm = getVerdictMeta(rh.merge_verdict, locale);
+                            const isCur = rh.id === detail.id;
+                            return (
+                              <button
+                                key={rh.id}
+                                type="button"
+                                onClick={() => {
+                                  onSelectRunHistory(rh.id);
+                                  setRunMetaOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                                  isCur
+                                    ? "bg-accent font-medium text-foreground"
+                                    : "bg-secondary/40 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 font-mono-code">
+                                  <StatusDot tone={vm.tone} />
+                                  <span>
+                                    {t("studio.roundEntry", {
+                                      n: rNum,
+                                      sha: (rh.head_sha || "").slice(0, 7),
+                                    })}
+                                  </span>
+                                </span>
+                                <span className="text-[11px]">
+                                  {`@${rh.triggered_by_login || "bot"}`}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Token & Cost Breakdown */}
+                    {detail.token_usage && (detail.token_usage.total_tokens || 0) > 0 && (
+                      <div className="space-y-2 border-t border-border/70 pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            <Coins className="h-3.5 w-3.5 text-muted-foreground" />
+                            {t("studio.tokenCostTitle")}
+                          </span>
+                          <span className="font-mono-code tabular-nums text-xs font-semibold text-foreground">
+                            {typeof detail.token_usage.estimated_cost_usd === "number"
+                              ? `$${detail.token_usage.estimated_cost_usd.toFixed(3)}`
+                              : ""}
+                            {locale !== "en-US" &&
+                            typeof detail.token_usage.estimated_cost_cny === "number"
+                              ? ` (≈ ¥${detail.token_usage.estimated_cost_cny.toFixed(2)})`
+                              : ""}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                          <div className="flex justify-between">
+                            <span>{t("studio.llmCalls")}</span>
+                            <span className="font-mono-code tabular-nums text-foreground">
+                              {t("studio.callsUnit", {
+                                n: detail.token_usage.total_calls || 0,
+                              })}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>{t("studio.inputVsCache")}</span>
+                            <span className="font-mono-code tabular-nums text-foreground">
+                              {formatCompactTokens(
+                                detail.token_usage.uncached_input_tokens || 0
+                              )}{" "}
+                              /{" "}
+                              {formatCompactTokens(
+                                detail.token_usage.cached_input_tokens || 0
+                              )}{" "}
+                              ({Math.round((detail.token_usage.cache_hit_rate || 0) * 100)}%)
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>{t("studio.outputWithReasoning")}</span>
+                            <span className="font-mono-code tabular-nums text-foreground">
+                              {formatCompactTokens(detail.token_usage.output_tokens || 0)} (
+                              {formatCompactTokens(
+                                detail.token_usage.reasoning_tokens || 0
+                              )}
+                              )
+                            </span>
+                          </div>
+                        </div>
+
+                        {detail.token_usage.by_model &&
+                          Object.keys(detail.token_usage.by_model).length > 0 && (
+                            <div className="space-y-1">
+                              {Object.entries(detail.token_usage.by_model).map(
+                                ([m, stat]) => (
+                                  <div
+                                    key={m}
+                                    className="flex items-center justify-between rounded-md bg-secondary/50 px-2.5 py-1 text-[11px]"
+                                  >
+                                    <span className="truncate font-mono-code text-foreground">
+                                      {m}
+                                    </span>
+                                    <span className="shrink-0 font-mono-code tabular-nums text-muted-foreground">
+                                      {stat.calls}x ·{" "}
+                                      {formatCompactTokens(stat.total_tokens)} · $
+                                      {stat.estimated_cost_usd.toFixed(3)}
+                                    </span>
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          )}
+                      </div>
+                    )}
+
+                    {/* Sandbox Workspace TTL & Controls */}
+                    {ws && canManageWorkspace && (
+                      <div className="space-y-2 border-t border-border/70 pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            <Box className="h-3.5 w-3.5 text-muted-foreground" />
+                            {t("studio.workspaceTitle")}
+                          </span>
+                          <QuietBadge tone={wsTone} dot>
+                            {ws.status}
+                          </QuietBadge>
+                        </div>
+                        <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                          <div className="flex justify-between">
+                            <span>{t("studio.autoCleanupTtl")}</span>
+                            <span className="font-mono-code text-foreground">
+                              {ws.status === "DESTROYED"
+                                ? t("studio.destroyed")
+                                : formatCountdown(ws.remaining_ttl_seconds, locale)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>{t("studio.reactivationCount")}</span>
+                            <span className="font-mono-code text-foreground">
+                              {ws.reactivation_count}
+                            </span>
+                          </div>
+                        </div>
+                        {ws.status !== "DESTROYED" && (
+                          <div className="flex items-center gap-2">
+                            {ws.status === "ACTIVE" && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="xs"
+                                className="flex-1"
+                                disabled={busyAction === "ws-suspend"}
+                                onClick={() => onWorkspaceAction(ws.id, "suspend")}
+                              >
+                                <PauseCircle className="h-3 w-3" /> {t("studio.suspend")}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="xs"
+                              className="flex-1"
+                              disabled={busyAction === "ws-destroy"}
+                              onClick={() => onWorkspaceAction(ws.id, "destroy")}
+                            >
+                              <Trash2 className="h-3 w-3" /> {t("studio.destroy")}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </PopoverContent>
+              </Popover>
 
               {/* Re-Review Button */}
               {pr.state === "open" && (
@@ -1489,6 +1609,90 @@ export function ReviewStudio({
               {/* Human PR Approve & Strictly Gated Merge Controls */}
               {renderApproveControl()}
               {renderMergeControl()}
+            </div>
+          </div>
+
+          {/* Row 2: 4 Focused Tabs + Compact Branch Meta + Shortcuts + AI Assistant */}
+          <div className="flex items-center justify-between gap-3">
+            <SpringTabs<StudioLens>
+              layoutId="studio-lens-underline"
+              variant="underline"
+              value={lens}
+              onChange={(next) => {
+                setLens(next);
+                if (next === "diff" && typeof window !== "undefined" && window.innerWidth < 1640) {
+                  onSetTraceDrawerOpen(false);
+                }
+              }}
+              options={[
+                {
+                  id: "walkthrough",
+                  label: t("studio.tabReport"),
+                  count:
+                    !isRunActive && detail.findings.length
+                      ? detail.findings.length
+                      : undefined,
+                  icon: <FileText className="h-4 w-4" />,
+                },
+                {
+                  id: "diff",
+                  label: t("studio.tabDiff"),
+                  count: diffSections.length || undefined,
+                  icon: <Code2 className="h-4 w-4" />,
+                },
+                {
+                  id: "timeline",
+                  label: t("studio.tabTimeline"),
+                  count: timelineCount || undefined,
+                  icon: <MessageSquare className="h-4 w-4" />,
+                },
+                {
+                  id: "patch-ci",
+                  label: t("studio.tabPatchCi"),
+                  count: patchAndCiCount || undefined,
+                  icon:
+                    failingCiCount > 0 ? (
+                      <XCircle className="h-4 w-4 text-[var(--tone-rose-fg)]" />
+                    ) : (
+                      <GitMerge className="h-4 w-4" />
+                    ),
+                },
+              ]}
+            />
+
+            <div className="flex shrink-0 items-center gap-2 pb-1.5">
+              <span className="hidden items-center gap-1.5 font-mono-code text-xs text-muted-foreground xl:inline-flex">
+                <span>@{pr.author_login}</span>
+                <span>·</span>
+                <span className="max-w-[190px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
+                <span>·</span>
+                <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
+                <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
+              </span>
+
+              {pr.html_url && (
+                <a
+                  href={pr.html_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hidden items-center gap-1 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
+                >
+                  <span>GitHub</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+
+              <Tooltip content={`${t("studio.shortcutsBtn")} (?)`}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setShortcutsOpen(true)}
+                  aria-label={t("studio.shortcutsBtn")}
+                >
+                  <Keyboard className="h-4 w-4" />
+                </Button>
+              </Tooltip>
 
               <Button
                 type="button"
@@ -1501,65 +1705,6 @@ export function ReviewStudio({
               </Button>
             </div>
           </div>
-
-          {/* Title & Branch Row */}
-          <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pb-3">
-            <h1 className="text-[19px] font-semibold leading-snug tracking-[-0.02em] text-foreground">
-              {pr.title}
-            </h1>
-            <span className="inline-flex items-center gap-2 font-mono-code text-xs text-muted-foreground">
-              <span>@{pr.author_login}</span>
-              <span>·</span>
-              <span>{`${pr.head_branch} → ${pr.base_branch} (${pr.head_sha.slice(0, 7)})`}</span>
-              <span>·</span>
-              <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
-              <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
-            </span>
-          </div>
-
-          {/* 4 Focused Tabs */}
-          <SpringTabs<StudioLens>
-            layoutId="studio-lens-underline"
-            variant="underline"
-            value={lens}
-            onChange={(next) => {
-              setLens(next);
-              if (next === "diff" && typeof window !== "undefined" && window.innerWidth < 1640) {
-                onSetTraceDrawerOpen(false);
-              }
-            }}
-            options={[
-              {
-                id: "walkthrough",
-                label: t("studio.tabReport"),
-                count: !isRunActive && detail.findings.length ? detail.findings.length : undefined,
-                icon: <FileText className="h-4 w-4" />,
-              },
-              {
-                id: "diff",
-                label: t("studio.tabDiff"),
-                count: diffSections.length || undefined,
-                icon: <Code2 className="h-4 w-4" />,
-              },
-              {
-                id: "timeline",
-                label: t("studio.tabTimeline"),
-                count: timelineCount || undefined,
-                icon: <MessageSquare className="h-4 w-4" />,
-              },
-              {
-                id: "patch-ci",
-                label: t("studio.tabPatchCi"),
-                count: patchAndCiCount || undefined,
-                icon:
-                  failingCiCount > 0 ? (
-                    <XCircle className="h-4 w-4 text-[var(--tone-rose-fg)]" />
-                  ) : (
-                    <GitMerge className="h-4 w-4" />
-                  ),
-              },
-            ]}
-          />
         </header>
 
         {/* Scrollable Content */}
@@ -1856,19 +2001,32 @@ export function ReviewStudio({
                       </div>
 
                       <div className="space-y-3.5">
-                        {detail.findings.map((f) => (
-                          <FindingCard
-                            key={f.id}
-                            finding={f}
-                            selected={selectedFindingIds.includes(f.id)}
-                            canMarkFalsePositive={canMarkFalsePositive}
-                            showFileLink
-                            onJumpToFile={openFileInDiff}
-                            onToggleSelect={() => onToggleSelectFinding(f.id)}
-                            onResolveFinding={onResolveFinding}
-                            onEditFinding={onEditFinding}
-                          />
-                        ))}
+                        {detail.findings.map((f) => {
+                          const isFocused = focusedFindingId === f.id;
+                          return (
+                            <div
+                              key={f.id}
+                              data-finding-id={f.id}
+                              onClick={() => setFocusedFindingId(f.id)}
+                              className={
+                                isFocused
+                                  ? "rounded-xl ring-2 ring-[var(--ai-accent)]/60 ring-offset-2 ring-offset-background transition-shadow"
+                                  : "rounded-xl transition-shadow"
+                              }
+                            >
+                              <FindingCard
+                                finding={f}
+                                selected={selectedFindingIds.includes(f.id)}
+                                canMarkFalsePositive={canMarkFalsePositive}
+                                showFileLink
+                                onJumpToFile={openFileInDiff}
+                                onToggleSelect={() => onToggleSelectFinding(f.id)}
+                                onResolveFinding={onResolveFinding}
+                                onEditFinding={onEditFinding}
+                              />
+                            </div>
+                          );
+                        })}
                       </div>
                     </section>
                   )}
@@ -2006,6 +2164,10 @@ export function ReviewStudio({
           </motion.div>
         )}
       </AnimatePresence>
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
     </div>
   );
 }

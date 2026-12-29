@@ -19,6 +19,21 @@ export interface SetupStatusData {
   version: string;
 }
 
+export interface HealthStatusData {
+  status: "ok" | "degraded" | string;
+  service: string;
+  version?: string;
+  db_ok: boolean;
+  db_latency_ms?: number | null;
+  db_error?: string | null;
+  sandbox_driver: string;
+  sandbox_network_mode?: string;
+  packs_loaded: string[];
+  langgraph_postgres: boolean;
+  dbos_launched: boolean;
+  zero_trust_no_merge: boolean;
+}
+
 export interface LLMProviderPresetItem {
   id: string;
   name: string;
