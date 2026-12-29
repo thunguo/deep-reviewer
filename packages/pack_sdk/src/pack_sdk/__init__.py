@@ -25,6 +25,10 @@ from pack_sdk.seata_norms import (
     validate_release_note_block,
     validate_wip_title,
 )
+from pack_sdk.secret_scanner import (
+    redact_secret,
+    scan_diff_added_lines_for_secrets,
+)
 
 __all__ = [
     "CompanionRepoSpec",
@@ -41,6 +45,8 @@ __all__ = [
     "load_pack_from_dir",
     "load_pack_from_profile_dict",
     "parse_skill_frontmatter",
+    "redact_secret",
+    "scan_diff_added_lines_for_secrets",
     "scan_go120_and_seata_invariants",
     "validate_asf_license_header",
     "validate_changes_freeze",

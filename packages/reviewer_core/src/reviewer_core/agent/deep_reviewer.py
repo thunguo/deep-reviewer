@@ -40,6 +40,7 @@ from pack_sdk import (
     LoadedSkillPack,
     PackRegistry,
     StaticFinding,
+    scan_diff_added_lines_for_secrets,
     scan_go120_and_seata_invariants,
     validate_asf_license_header,
     validate_changes_freeze,
@@ -844,8 +845,18 @@ def run_deterministic_pack_audit(
 
     has_go_guard = pack.manifest.has_norm_rule("go_version_guard")
     has_license_guard = pack.manifest.has_norm_rule("license_header")
+    secret_allowlist = list(pack.manifest.secret_allowlist_paths or [])
 
     for pf in parsed_files:
+        # Universal $0 deterministic secret/credential leak scan across ALL languages & packs
+        if pf.added_lines:
+            raw_findings.extend(
+                scan_diff_added_lines_for_secrets(
+                    pf.path,
+                    pf.added_lines,
+                    allowlist_paths=secret_allowlist,
+                )
+            )
         if has_go_guard:
             raw_findings.extend(scan_go120_and_seata_invariants(pf.path, pf.added_lines))
         if worktree_path and not pf.is_removed:
@@ -873,7 +884,11 @@ def run_deterministic_pack_audit(
             line_end=f.line,
             suggested_code=f.suggestion,
             evidence=f.evidence,
-            source_agent="norms-and-static-auditor" if f.category in {"asf_compliance", "go120_compatibility"} else "tx-invariant-reviewer",
+            source_agent=(
+                "norms-and-static-auditor"
+                if f.category in {"asf_compliance", "go120_compatibility", "security"}
+                else "tx-invariant-reviewer"
+            ),
         )
         for f in raw_findings
     ]

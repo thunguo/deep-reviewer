@@ -100,6 +100,7 @@ class SkillPackManifest(BaseModel):
     rubric_file: str = "rubric.md"
     norm_rules: list[NormRuleSpec] = Field(default_factory=list)
     protected_branches: list[str] = Field(default_factory=lambda: ["main", "master", "1.*", "2.*"])
+    secret_allowlist_paths: list[str] = Field(default_factory=list)
 
     def has_norm_rule(self, rule_type: str) -> bool:
         """Check whether this pack declares a specific governance/static norm rule type."""
