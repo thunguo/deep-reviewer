@@ -4,17 +4,23 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from reviewer_core.agent import (
     evaluate_instance_budget,
     get_provider_preset,
     resolve_tier_models,
 )
-from reviewer_core.persistence import TenantSetting, User
+from reviewer_core.persistence import (
+    TenantSetting,
+    User,
+    prune_expired_operational_data,
+    record_audit_event,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepreviewer_api.deps import AppContainer, get_container, get_db_session, require_admin
+from deepreviewer_api.rate_limit import extract_client_ip
 from deepreviewer_api.routes.setup import ensure_instance_config
 from deepreviewer_api.schemas.api import UpdateSettingsRequest
 
@@ -102,6 +108,11 @@ async def get_tenant_settings(
         "has_custom_sub2api_key": has_custom_key,
         "has_platform_sub2api_key": cfg.has_live_llm_key,
         "model_overrides": merged_models,
+        "fallback_llm_provider_preset": inst.fallback_llm_provider_preset or "",
+        "fallback_llm_base_url": inst.fallback_llm_base_url or "",
+        "has_fallback_llm_key": bool(inst.encrypted_fallback_llm_api_key),
+        "fallback_llm_tier": inst.fallback_llm_tier or "balanced",
+        "retention_days": int(inst.retention_days or 90),
         "daily_budget_usd": inst.daily_budget_usd,
         "monthly_budget_usd": inst.monthly_budget_usd,
         "budget_alert_ratio": inst.budget_alert_ratio,
@@ -121,6 +132,7 @@ async def get_tenant_settings(
 @router.put("/settings")
 async def update_tenant_settings(
     req: UpdateSettingsRequest,
+    request: Request,
     user: Annotated[User, Depends(require_admin)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -183,6 +195,36 @@ async def update_tenant_settings(
         inst.contributor_daily_review_limit = req.contributor_daily_review_limit
     if req.default_ui_language is not None:
         inst.default_ui_language = req.default_ui_language
+    if req.fallback_llm_provider_preset is not None:
+        cleaned_fb = req.fallback_llm_provider_preset.strip().lower()
+        inst.fallback_llm_provider_preset = cleaned_fb or None
+        if not cleaned_fb:
+            inst.encrypted_fallback_llm_api_key = None
+            inst.fallback_llm_base_url = None
+    if req.fallback_llm_base_url is not None:
+        inst.fallback_llm_base_url = req.fallback_llm_base_url.strip() or None
+    if req.fallback_llm_api_key is not None and req.fallback_llm_api_key.strip():
+        inst.encrypted_fallback_llm_api_key = container.cipher.encrypt(
+            req.fallback_llm_api_key.strip(),
+            associated_data="instance:default:fallback",
+        )
+    if req.fallback_llm_tier is not None:
+        inst.fallback_llm_tier = req.fallback_llm_tier
+    if req.retention_days is not None:
+        inst.retention_days = int(req.retention_days)
+
+    await record_audit_event(
+        session,
+        action="SETTINGS_UPDATED",
+        actor=user,
+        resource_type="instance_config",
+        resource_id="default",
+        summary=(
+            f"Updated platform settings (provider={inst.llm_provider_preset}, "
+            f"fallback={inst.fallback_llm_provider_preset or 'none'}, retention={inst.retention_days}d)"
+        ),
+        ip_address=extract_client_ip(request),
+    )
 
     if req.default_patrol_cron is not None:
         row.default_patrol_cron = req.default_patrol_cron
@@ -195,3 +237,28 @@ async def update_tenant_settings(
 
     await session.flush()
     return await get_tenant_settings(user=user, container=container, session=session)
+
+
+@router.post("/settings/retention/prune")
+async def trigger_manual_retention_prune(
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Manually execute data retention pruning using the configured `retention_days` policy."""
+    res = await prune_expired_operational_data(session)
+    await record_audit_event(
+        session,
+        action="RETENTION_PRUNED",
+        actor=user,
+        resource_type="database",
+        resource_id="operational_data",
+        summary=(
+            f"Pruned records older than {res.retention_days}d: "
+            f"{res.trace_events_deleted} traces, {res.notification_deliveries_deleted} deliveries, "
+            f"{res.patrol_reports_deleted} patrol reports, {res.review_diffs_cleared} diffs cleared"
+        ),
+        metadata=res.to_dict(),
+        ip_address=extract_client_ip(request),
+    )
+    return {"ok": True, "result": res.to_dict()}

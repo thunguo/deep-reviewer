@@ -1438,6 +1438,28 @@ class ReviewPipelineOrchestrator:
                 )
             )
             if should_call_llm:
+                fb_preset: str | None = None
+                fb_base: str | None = None
+                fb_key: str | None = None
+                fb_tier: str | None = None
+                try:
+                    from reviewer_core.persistence import InstanceConfig
+                    from reviewer_core.security import TokenCipher
+
+                    inst_cfg = await session.get(InstanceConfig, "default")
+                    if inst_cfg and inst_cfg.fallback_llm_provider_preset:
+                        fb_preset = inst_cfg.fallback_llm_provider_preset
+                        fb_base = inst_cfg.fallback_llm_base_url
+                        fb_tier = inst_cfg.fallback_llm_tier
+                        if inst_cfg.encrypted_fallback_llm_api_key:
+                            fb_key = TokenCipher(self.settings.token_encryption_key).decrypt(
+                                inst_cfg.encrypted_fallback_llm_api_key,
+                                associated_data="instance:default:fallback",
+                            )
+                except Exception as fb_exc:
+                    logger.debug("Fallback LLM config resolution skipped: %s", fb_exc)
+
+                fallback_events: list[dict[str, str]] = []
                 model_router = ModelRouterFactory.from_settings(
                     self.settings,
                     tenant_base_url=tenant_sub2api_url,
@@ -1445,6 +1467,13 @@ class ReviewPipelineOrchestrator:
                     role_overrides=model_overrides,
                     provider_preset=provider_preset,
                     llm_tier=llm_tier,
+                    fallback_provider_preset=fb_preset,
+                    fallback_base_url=fb_base,
+                    fallback_api_key=fb_key,
+                    fallback_tier=fb_tier,
+                    on_fallback=lambda prim, sec, err: fallback_events.append(
+                        {"primary": prim, "fallback": sec, "error": str(err)[:200]}
+                    ),
                 )
                 composite = build_composite_backend(
                     sandbox_backend=sandbox_backend,

@@ -1,11 +1,13 @@
 """Persistence exports for DeepReviewer."""
 
+from reviewer_core.persistence.audit import query_audit_logs, record_audit_event
 from reviewer_core.persistence.database import (
     DatabaseManager,
     LangGraphPersistence,
     normalize_async_sqlalchemy_url,
 )
 from reviewer_core.persistence.models import (
+    AuditLog,
     Base,
     ConflictResolution,
     FindingResolutionStatus,
@@ -29,8 +31,13 @@ from reviewer_core.persistence.models import (
     Workspace,
     WorkspaceStatus,
 )
+from reviewer_core.persistence.retention import (
+    RetentionPruneResult,
+    prune_expired_operational_data,
+)
 
 __all__ = [
+    "AuditLog",
     "Base",
     "ConflictResolution",
     "DatabaseManager",
@@ -46,6 +53,7 @@ __all__ = [
     "PullRequestRecord",
     "RepoSkillProfile",
     "Repository",
+    "RetentionPruneResult",
     "ReviewFinding",
     "ReviewRun",
     "ReviewStatus",
@@ -56,4 +64,7 @@ __all__ = [
     "Workspace",
     "WorkspaceStatus",
     "normalize_async_sqlalchemy_url",
+    "prune_expired_operational_data",
+    "query_audit_logs",
+    "record_audit_event",
 ]

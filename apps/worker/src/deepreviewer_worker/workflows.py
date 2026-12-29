@@ -42,6 +42,7 @@ from reviewer_core.persistence import (
     RepoSkillProfile,
     Workspace,
     WorkspaceStatus,
+    prune_expired_operational_data,
 )
 from reviewer_core.sandbox import WorkspaceLifecycleService
 from reviewer_core.security import TokenCipher
@@ -685,6 +686,18 @@ class DBOSRuntimeController:
             )
 
         @DBOS.workflow()
+        async def data_retention_pruner_cron(
+            scheduled_time: datetime, _context: Any
+        ) -> None:
+            async with db.session() as session:
+                res = await prune_expired_operational_data(session)
+            logger.info(
+                "DBOS data retention pruner ran at %s: %s",
+                scheduled_time,
+                res.to_dict(),
+            )
+
+        @DBOS.workflow()
         async def staggered_proactive_auto_review_cron(
             scheduled_time: datetime, _context: Any
         ) -> None:
@@ -737,6 +750,12 @@ class DBOSRuntimeController:
                 "schedule_name": "daily-pr-patrol",
                 "workflow_fn": daily_pr_patrol_cron,
                 "schedule": self.settings.default_patrol_cron,
+                "context": None,
+            },
+            {
+                "schedule_name": "data-retention-pruner",
+                "workflow_fn": data_retention_pruner_cron,
+                "schedule": "0 3 * * *",
                 "context": None,
             },
         ]

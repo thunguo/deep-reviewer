@@ -6,10 +6,17 @@ import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from reviewer_core.forge import normalize_github_api_base
 from reviewer_core.github_gateway import check_user_github_repo_permission
-from reviewer_core.persistence import GitHubCredential, Repository, User, UserRole
+from reviewer_core.persistence import (
+    GitHubCredential,
+    Repository,
+    User,
+    UserRole,
+    query_audit_logs,
+    record_audit_event,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +27,7 @@ from deepreviewer_api.deps import (
     get_user_own_decrypted_github_token,
     require_admin,
 )
+from deepreviewer_api.rate_limit import extract_client_ip
 from deepreviewer_api.schemas.api import UpdateUserRoleRequest
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -67,6 +75,7 @@ async def list_platform_users(
 async def update_platform_user_role(
     target_user_id: str,
     req: UpdateUserRoleRequest,
+    request: Request,
     admin: Annotated[User, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
@@ -93,6 +102,16 @@ async def update_platform_user_role(
         merged.update(req.github_repo_permissions)
         target.github_repo_permissions_json = merged
 
+    await record_audit_event(
+        session,
+        action="USER_ROLE_UPDATED",
+        actor=admin,
+        resource_type="user",
+        resource_id=target.id,
+        summary=f"Changed @{target.github_login} role to `{target.role}`",
+        metadata={"target_login": target.github_login, "role": target.role},
+        ip_address=extract_client_ip(request),
+    )
     await session.flush()
     has_cred = (
         await session.execute(
@@ -104,6 +123,19 @@ async def update_platform_user_role(
         "updated_by": admin.github_login,
         "user": _serialize_admin_user(target, has_cred),
     }
+
+
+@router.get("/audit-logs")
+async def list_audit_logs(
+    _admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    action: Annotated[str | None, Query()] = None,
+    actor: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> dict[str, Any]:
+    """Return newest-first append-only security & governance audit logs."""
+    logs = await query_audit_logs(session, action=action, actor_login=actor, limit=limit)
+    return {"logs": logs}
 
 
 @router.post("/users/{target_user_id}/sync-permissions")
