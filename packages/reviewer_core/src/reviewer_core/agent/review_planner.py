@@ -17,7 +17,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from reviewer_core.github_gateway.diff_parser import extract_go_symbols, parse_unified_diff
+from reviewer_core.github_gateway.ast_symbols import (
+    detect_ast_language,
+    extract_code_symbols,
+    fence_lang_for_ast,
+    is_caller_lookup_candidate,
+    rg_globs_for_language,
+)
+from reviewer_core.github_gateway.diff_parser import parse_unified_diff
 
 logger = logging.getLogger(__name__)
 
@@ -362,9 +369,10 @@ def build_pr_context_bundle(
     affected_symbols: dict[str, list[str]],
     max_chars: int = 11_000,
 ) -> str:
-    """Zero-cost deterministic context bundle: full enclosing Go functions + cross-file callers.
+    """Zero-cost deterministic 5-language context bundle: full enclosing AST functions + cross-file callers.
 
-    Eliminates 15-40 redundant `read_file`/`grep`/`git diff` turns across parent and subagents.
+    Supports Go, Python, TypeScript/JavaScript, Rust, and Java via official tree-sitter grammars,
+    eliminating 15-40 redundant `read_file`/`grep`/`git diff` turns across parent and subagents.
     """
     if worktree_path is None or not worktree_path.exists():
         return ""
@@ -385,20 +393,27 @@ def build_pr_context_bundle(
         if pf.added_lines:
             changed_lines_by_file[pf.path] = {ln for ln, _txt in pf.added_lines}
 
-    # 1. Extract complete enclosing Go function bodies for changed production Go files
-    exported_symbols_for_callers: list[tuple[str, str]] = []
-    prod_go_files = [
-        p for p in changed_paths if p.endswith(".go") and not is_generated_or_noisy_path(p)
+    # 1. Extract complete enclosing function/method bodies across Go, Python, TS/JS, Rust, and Java
+    caller_candidates: list[tuple[str, str, str]] = []  # (rel_path, sym_name, lang)
+    supported_files = [
+        p
+        for p in changed_paths
+        if detect_ast_language(p) is not None and not is_generated_or_noisy_path(p)
     ]
-    # Prioritize production files over _test.go
-    prod_go_files.sort(key=lambda p: (p.endswith("_test.go"), not _is_core_tx_path(p), p))
+    # Prioritize production & high-risk files over test files
+    supported_files.sort(
+        key=lambda p: (_is_non_production_path(p), not _is_core_tx_path(p), p)
+    )
 
     fn_budget = int(max_chars * 0.72)
     fn_blocks: list[str] = []
     fn_chars = 0
-    for rel_path in prod_go_files[:8]:
+    for rel_path in supported_files[:10]:
         full_path = worktree_path / rel_path
         if not full_path.exists() or not full_path.is_file():
+            continue
+        lang = detect_ast_language(rel_path)
+        if lang is None:
             continue
         try:
             src_text = full_path.read_text(encoding="utf-8", errors="ignore")
@@ -406,60 +421,56 @@ def build_pr_context_bundle(
         except Exception as exc:
             logger.debug("Context bundle skipped file %s: %s", rel_path, exc)
             continue
-        symbols = extract_go_symbols(src_text)
+        symbols = extract_code_symbols(src_text, rel_path)
         touched_lines = changed_lines_by_file.get(rel_path, set())
         if not symbols or not touched_lines:
             continue
+        fence = fence_lang_for_ast(lang)
         for sym in symbols:
             if sym.kind not in {"function", "method"}:
                 continue
             if not any(sym.start_line <= ln <= sym.end_line for ln in touched_lines):
                 continue
-            if sym.name and sym.name[0].isupper() and not rel_path.endswith("_test.go"):
-                exported_symbols_for_callers.append((rel_path, sym.name))
+            if is_caller_lookup_candidate(sym) and not _is_non_production_path(rel_path):
+                caller_candidates.append((rel_path, sym.name, lang))
             # Cap single huge function to 110 lines
             s_idx = max(0, sym.start_line - 1)
             e_idx = min(len(src_lines), sym.end_line)
             if e_idx - s_idx > 110:
-                # Center around the first touched line inside the function
-                first_touch = min(ln for ln in touched_lines if sym.start_line <= ln <= sym.end_line)
+                first_touch = min(
+                    ln for ln in touched_lines if sym.start_line <= ln <= sym.end_line
+                )
                 s_idx = max(sym.start_line - 1, first_touch - 40)
                 e_idx = min(e_idx, s_idx + 110)
             numbered = "\n".join(f"{i + 1:4d}: {src_lines[i]}" for i in range(s_idx, e_idx))
-            block = f"### `{rel_path}:{s_idx + 1}-{e_idx}` (`{sym.name}`)\n```go\n{numbered}\n```"
+            block = f"### `{rel_path}:{s_idx + 1}-{e_idx}` (`{sym.name}`)\n```{fence}\n{numbered}\n```"
             if fn_chars + len(block) > fn_budget:
                 break
             fn_blocks.append(block)
             fn_chars += len(block)
 
     if fn_blocks:
-        parts.append("\n## Enclosing Modified Go Functions ($0 AST pre-extracted)")
+        parts.append("\n## Enclosing Modified Functions ($0 Multi-Language AST pre-extracted)")
         parts.extend(fn_blocks)
         used_chars += fn_chars
 
-    # 2. Extract cross-file callers via fast local `rg` (or grep) for top modified exported Go symbols
+    # 2. Extract cross-file callers via fast local `rg` across the symbol's language ecosystem
     caller_budget = max_chars - used_chars - 200
-    if caller_budget > 400 and exported_symbols_for_callers:
+    if caller_budget > 400 and caller_candidates:
         caller_lines: list[str] = []
         seen_sym: set[str] = set()
-        for src_file, sym_name in exported_symbols_for_callers[:5]:
-            if sym_name in seen_sym or len(sym_name) < 4:
+        for src_file, sym_name, lang in caller_candidates[:6]:
+            if sym_name in seen_sym:
                 continue
             seen_sym.add(sym_name)
+            globs = rg_globs_for_language(lang)
+            cmd = ["rg", "-n", "--no-heading"]
+            for g in globs:
+                cmd.extend(["--glob", g])
+            cmd.extend(["-w", sym_name, str(worktree_path)])
             try:
                 proc = subprocess.run(
-                    [
-                        "rg",
-                        "-n",
-                        "--no-heading",
-                        "--glob",
-                        "*.go",
-                        "--glob",
-                        "!*_test.go",
-                        "-w",
-                        sym_name,
-                        str(worktree_path),
-                    ],
+                    cmd,
                     capture_output=True,
                     text=True,
                     timeout=5,
@@ -475,7 +486,9 @@ def build_pr_context_bundle(
                     if len(hits) >= 4:
                         break
                 if hits:
-                    caller_lines.append(f"- `{sym_name}` external callers:\n  " + "\n  ".join(hits))
+                    caller_lines.append(
+                        f"- `{sym_name}` external callers:\n  " + "\n  ".join(hits)
+                    )
             except Exception as exc:
                 logger.debug("Caller ripgrep lookup skipped for %s: %s", sym_name, exc)
                 continue

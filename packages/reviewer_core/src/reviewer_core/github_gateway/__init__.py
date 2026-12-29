@@ -1,5 +1,14 @@
 """GitHub Gateway public exports."""
 
+from reviewer_core.github_gateway.ast_symbols import (
+    CodeSymbol,
+    detect_ast_language,
+    extract_code_symbols,
+    fence_lang_for_ast,
+    find_enclosing_symbols,
+    is_caller_lookup_candidate,
+    rg_globs_for_language,
+)
 from reviewer_core.github_gateway.client import (
     GitHubGateway,
     PullRequestSnapshot,
@@ -36,6 +45,7 @@ from reviewer_core.github_gateway.no_merge_transport import (
 )
 
 __all__ = [
+    "CodeSymbol",
     "DEFAULT_PROTECTED_BRANCHES",
     "GitHubGateway",
     "GoSymbol",
@@ -49,19 +59,25 @@ __all__ = [
     "assert_git_push_allowed",
     "cap_unified_diff_cleanly",
     "check_user_github_repo_permission",
+    "detect_ast_language",
     "exchange_github_oauth_code",
     "execute_human_github_approve_pr",
     "execute_human_github_merge",
+    "extract_code_symbols",
     "extract_go_symbols",
+    "fence_lang_for_ast",
     "fetch_branch_protection_policy",
     "fetch_public_or_authed_open_pulls",
     "fetch_public_or_authed_pull_detail_and_ci",
     "fetch_pull_request_full_context",
     "fetch_single_pull_state_summary",
     "find_enclosing_go_symbols",
+    "find_enclosing_symbols",
     "format_conflict_comment_markdown",
+    "is_caller_lookup_candidate",
     "is_protected_branch",
     "parse_asf_yaml_branch_policy",
     "parse_unified_diff",
+    "rg_globs_for_language",
     "validate_outbound_github_request",
 ]
