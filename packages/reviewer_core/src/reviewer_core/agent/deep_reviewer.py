@@ -877,6 +877,8 @@ class ReviewPipelineOrchestrator:
         llm_tier: str | None = None,
         samples_local_dir: Path | None = None,
         run_live_llm: bool | None = None,
+        git_access_token: str | None = None,
+        digest_language: str = "zh-CN",
     ) -> ReviewRun:
         """Run end-to-end review for `review_run`, always suspending workspace when done."""
         profile_row = (
@@ -929,6 +931,10 @@ class ReviewPipelineOrchestrator:
             if resolved_samples and resolved_samples.exists():  # noqa: ASYNC240
                 companion_mounts[str(resolved_samples)] = "/samples"
 
+            effective_git_token = (
+                git_access_token
+                or (getattr(github_gateway, "_access_token", None) if github_gateway is not None else None)
+            )
             workspace, handle, merge_res = await self.lifecycle.activate_or_provision(
                 session,
                 tenant_id=review_run.tenant_id,
@@ -940,6 +946,8 @@ class ReviewPipelineOrchestrator:
                 pr_ref=pr_ref,
                 companion_mounts=companion_mounts,
                 extra_env=pack.manifest.sandbox.env_vars,
+                git_access_token=effective_git_token,
+                ca_bundle=self.settings.forge_ca_bundle or None,
             )
 
             # Re-resolve pack with checked-out worktree so `.deepreviewer/` and `AGENTS.md` take top priority

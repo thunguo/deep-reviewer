@@ -11,6 +11,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from reviewer_core.forge import (
+    derive_forge_oauth_urls,
+    normalize_github_api_base,
+)
 from reviewer_core.github_gateway import (
     GitHubGateway,
     NoMergeGuardTransport,
@@ -859,7 +863,8 @@ async def github_oauth_login(container: Annotated[AppContainer, Depends(get_cont
             "scope": "public_repo read:user user:email workflow",
         }
     )
-    return RedirectResponse(url=f"https://github.com/login/oauth/authorize?{params}")
+    authorize_url, _ = derive_forge_oauth_urls(cfg.forge_api_base_url)
+    return RedirectResponse(url=f"{authorize_url}?{params}")
 
 
 @router.get("/github/callback")
@@ -869,16 +874,21 @@ async def github_oauth_callback(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ):
     cfg = container.settings
+    _, token_url = derive_forge_oauth_urls(cfg.forge_api_base_url)
+    api_base = normalize_github_api_base(cfg.forge_api_base_url)
+    ca_bundle = cfg.forge_ca_bundle or None
     token_data = await exchange_github_oauth_code(
         client_id=cfg.github_oauth_client_id,
         client_secret=cfg.github_oauth_client_secret,
         code=code,
         redirect_uri=cfg.github_oauth_redirect_uri,
+        token_url=token_url,
+        ca_bundle=ca_bundle,
     )
     access_token = str(token_data["access_token"])
     scopes = str(token_data.get("scope") or "public_repo,read:user,workflow")
 
-    async with GitHubGateway(access_token) as gw:
+    async with GitHubGateway(access_token, api_base=api_base, ca_bundle=ca_bundle) as gw:
         gh_user = await gw.get_authenticated_user()
 
     github_id = int(gh_user["id"])

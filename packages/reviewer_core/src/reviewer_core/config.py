@@ -41,6 +41,7 @@ class Settings(BaseSettings):
 
     # GitHub OAuth App (Community/Team mode) & Enterprise Forge
     forge_api_base_url: str = ""
+    forge_ca_bundle: str = ""
     github_oauth_client_id: str = ""
     github_oauth_client_secret: str = ""
     github_oauth_redirect_uri: str = "http://localhost:8000/api/auth/github/callback"

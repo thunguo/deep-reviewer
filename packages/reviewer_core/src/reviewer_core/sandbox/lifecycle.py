@@ -67,6 +67,8 @@ class WorkspaceLifecycleService:
         companion_mounts: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
         sandbox_mode_override: str | None = None,
+        git_access_token: str | None = None,
+        ca_bundle: str | None = None,
     ) -> tuple[Workspace, SandboxHandle, MergePreparationResult]:
         """Activate a SUSPENDED workspace (warm resume) or provision/rehydrate a fresh one from latest base."""
         stmt = (
@@ -92,7 +94,13 @@ class WorkspaceLifecycleService:
 
                 handle = self._to_handle(existing)
                 await arun_runtime_call(self.runtime.resume, handle)
-                mirror_path = await arun_runtime_call(self.git_manager.ensure_mirror, repository.full_name, repo_url)
+                mirror_path = await arun_runtime_call(
+                    self.git_manager.ensure_mirror,
+                    repository.full_name,
+                    repo_url,
+                    access_token=git_access_token,
+                    ca_bundle=ca_bundle,
+                )
                 merge_res = await self.git_manager.async_existing_worktree(
                     mirror_path=mirror_path,
                     worktree_path=wt_path,
@@ -100,6 +108,8 @@ class WorkspaceLifecycleService:
                     base_branch=base_branch,
                     pr_number=pr_number,
                     pr_ref=pr_ref,
+                    access_token=git_access_token,
+                    ca_bundle=ca_bundle,
                 )
 
                 existing.status = WorkspaceStatus.ACTIVE.value
@@ -123,7 +133,13 @@ class WorkspaceLifecycleService:
             wt_path = Path(existing.worktree_path)
             if wt_path.exists():
                 handle = self._to_handle(existing)
-                mirror_path = await arun_runtime_call(self.git_manager.ensure_mirror, repository.full_name, repo_url)
+                mirror_path = await arun_runtime_call(
+                    self.git_manager.ensure_mirror,
+                    repository.full_name,
+                    repo_url,
+                    access_token=git_access_token,
+                    ca_bundle=ca_bundle,
+                )
                 merge_res = await self.git_manager.async_existing_worktree(
                     mirror_path=mirror_path,
                     worktree_path=wt_path,
@@ -131,6 +147,8 @@ class WorkspaceLifecycleService:
                     base_branch=base_branch,
                     pr_number=pr_number,
                     pr_ref=pr_ref,
+                    access_token=git_access_token,
+                    ca_bundle=ca_bundle,
                 )
                 existing.base_sha = merge_res.base_sha
                 existing.head_sha = merge_res.head_sha
@@ -163,6 +181,8 @@ class WorkspaceLifecycleService:
                 base_branch=base_branch,
                 pr_number=pr_number,
                 pr_ref=pr_ref,
+                access_token=git_access_token,
+                ca_bundle=ca_bundle,
             )
 
             # Resolve 3-tier adaptive sandbox plan once worktree is checked out

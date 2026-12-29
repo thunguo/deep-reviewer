@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import ssl
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -21,6 +23,24 @@ logger = logging.getLogger(__name__)
 
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_OAUTH_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token"
+
+
+def _resolve_ssl_verify(ca_bundle: str | None) -> ssl.SSLContext | bool:
+    raw = (ca_bundle or "").strip()
+    if not raw:
+        return True
+    p = Path(raw)
+    if not p.exists():
+        raise FileNotFoundError(f"FORGE_CA_BUNDLE file not found: {raw}")
+    return ssl.create_default_context(cafile=str(p))
+
+
+def _resolve_graphql_path_or_url(api_base: str) -> str:
+    """Return `/graphql` for GitHub.com (`https://api.github.com`) or full `https://<ghes>/api/graphql` for GHES `/api/v3`."""
+    norm = api_base.rstrip("/")
+    if norm.endswith("/api/v3"):
+        return f"{norm[:-3]}/graphql"
+    return "/graphql"
 
 
 @dataclass(slots=True)
@@ -606,9 +626,11 @@ class GitHubGateway:
         protected_branches: tuple[str, ...] = DEFAULT_PROTECTED_BRANCHES,
         transport: httpx.AsyncBaseTransport | None = None,
         api_base: str = GITHUB_API_BASE,
+        ca_bundle: str | None = None,
     ) -> None:
         self._access_token = access_token
         self._api_base = api_base.rstrip("/")
+        self._ca_bundle = (ca_bundle or "").strip() or None
         self._guard_transport = NoMergeGuardTransport(
             wrapped=transport,
             protected_branches=protected_branches,
@@ -616,6 +638,7 @@ class GitHubGateway:
         self._client = httpx.AsyncClient(
             base_url=self._api_base,
             transport=self._guard_transport,
+            verify=_resolve_ssl_verify(self._ca_bundle),
             timeout=30.0,
             headers={
                 "Authorization": f"Bearer {access_token}",
@@ -854,11 +877,15 @@ async def exchange_github_oauth_code(
     client_secret: str,
     code: str,
     redirect_uri: str,
+    token_url: str = GITHUB_OAUTH_ACCESS_TOKEN_URL,
+    ca_bundle: str | None = None,
 ) -> dict[str, Any]:
-    """Exchange GitHub OAuth App authorization code for user access token."""
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    """Exchange GitHub.com or GHES OAuth App authorization code for user access token."""
+    async with httpx.AsyncClient(
+        timeout=20.0, verify=_resolve_ssl_verify(ca_bundle)
+    ) as client:
         resp = await client.post(
-            GITHUB_OAUTH_ACCESS_TOKEN_URL,
+            token_url,
             headers={"Accept": "application/json"},
             data={
                 "client_id": client_id,
@@ -1131,8 +1158,10 @@ async def fetch_public_or_authed_open_pulls(
     per_page: int = 100,
     max_pages: int = 10,
     request_timeout: float = 12.0,
+    api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
 ) -> list[PullRequestSnapshot]:
-    """Fetch all open PRs from GitHub API (GraphQL when authed for instant +/- & CI stats, REST fallback)."""
+    """Fetch all open PRs from GitHub/GHES API (GraphQL when authed for instant +/- & CI stats, REST fallback)."""
     headers: dict[str, str] = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -1144,8 +1173,13 @@ async def fetch_public_or_authed_open_pulls(
 
     capped_per_page = max(1, min(100, per_page))
     guard = NoMergeGuardTransport()
+    resolved_base = (api_base or GITHUB_API_BASE).rstrip("/")
     async with httpx.AsyncClient(
-        base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=request_timeout
+        base_url=resolved_base,
+        transport=guard,
+        verify=_resolve_ssl_verify(ca_bundle),
+        headers=headers,
+        timeout=request_timeout,
     ) as client:
         if has_live_token:
             try:
@@ -1214,6 +1248,8 @@ async def fetch_single_pull_state_summary(
     *,
     access_token: str | None = None,
     request_timeout: float = 10.0,
+    api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
 ) -> PullRequestSnapshot | None:
     """Lightweight single-PR state fetch (`open`/`closed`/`merged`, `merged_by`, `merged_at`) with 401 public fallback."""
     headers: dict[str, str] = {
@@ -1226,8 +1262,13 @@ async def fetch_single_pull_state_summary(
         headers["Authorization"] = f"Bearer {access_token}"
 
     guard = NoMergeGuardTransport()
+    resolved_base = (api_base or GITHUB_API_BASE).rstrip("/")
     async with httpx.AsyncClient(
-        base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=request_timeout
+        base_url=resolved_base,
+        transport=guard,
+        verify=_resolve_ssl_verify(ca_bundle),
+        headers=headers,
+        timeout=request_timeout,
     ) as client:
         resp = await client.get(f"/repos/{owner}/{repo}/pulls/{pr_number}")
         if resp.status_code == 401 and has_live_token:
@@ -1253,8 +1294,10 @@ async def fetch_public_or_authed_pull_detail_and_ci(
     access_token: str | None = None,
     include_diff: bool = True,
     request_timeout: float = 10.0,
+    api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
 ) -> tuple[PullRequestSnapshot, str, str]:
-    """Fetch single PR full metadata, CI status (`passing`|`failing`|`pending`), and Unified Diff from GitHub."""
+    """Fetch single PR full metadata, CI status (`passing`|`failing`|`pending`), and Unified Diff from GitHub/GHES."""
     headers: dict[str, str] = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -1265,8 +1308,13 @@ async def fetch_public_or_authed_pull_detail_and_ci(
         headers["Authorization"] = f"Bearer {access_token}"
 
     guard = NoMergeGuardTransport()
+    resolved_base = (api_base or GITHUB_API_BASE).rstrip("/")
     async with httpx.AsyncClient(
-        base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=request_timeout
+        base_url=resolved_base,
+        transport=guard,
+        verify=_resolve_ssl_verify(ca_bundle),
+        headers=headers,
+        timeout=request_timeout,
     ) as client:
         pr_resp = await client.get(f"/repos/{owner}/{repo}/pulls/{pr_number}")
         if pr_resp.status_code == 401 and has_live_token:
@@ -1460,6 +1508,8 @@ async def fetch_pull_request_full_context(
     access_token: str | None = None,
     include_diff: bool = True,
     request_timeout: float = 12.0,
+    api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
 ) -> tuple[PullRequestSnapshot, dict[str, Any], dict[str, Any], str]:
     """Fetch complete PR context in 1 GraphQL call (+ optional diff): metadata, full CI CheckRuns, commits, reviews, comments, and review threads."""
     headers: dict[str, str] = {
@@ -1472,8 +1522,14 @@ async def fetch_pull_request_full_context(
         headers["Authorization"] = f"Bearer {access_token}"
 
     guard = NoMergeGuardTransport()
+    resolved_base = (api_base or GITHUB_API_BASE).rstrip("/")
+    gql_target = _resolve_graphql_path_or_url(resolved_base)
     async with httpx.AsyncClient(
-        base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=request_timeout
+        base_url=resolved_base,
+        transport=guard,
+        verify=_resolve_ssl_verify(ca_bundle),
+        headers=headers,
+        timeout=request_timeout,
     ) as client:
         raw_diff = ""
         if include_diff:
@@ -1491,7 +1547,7 @@ async def fetch_pull_request_full_context(
             gql_ok = False
             try:
                 resp = await client.post(
-                    "/graphql",
+                    gql_target,
                     json={
                         "query": _PR_FULL_CONTEXT_GRAPHQL_QUERY,
                         "variables": {"owner": owner, "name": repo, "number": pr_number},
@@ -1739,8 +1795,9 @@ async def check_user_github_repo_permission(
     *,
     access_token: str,
     api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
 ) -> str:
-    """Inspect the logged-in user's OWN GitHub repository permission (`admin` | `maintain` | `write` | `triage` | `read`)."""
+    """Inspect the logged-in user's OWN GitHub/GHES repository permission (`admin` | `maintain` | `write` | `triage` | `read`)."""
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Accept": "application/vnd.github+json",
@@ -1748,7 +1805,13 @@ async def check_user_github_repo_permission(
         "User-Agent": "DeepReviewer-Cloud/1.0",
     }
     guard = NoMergeGuardTransport()
-    async with httpx.AsyncClient(base_url=api_base.rstrip("/"), transport=guard, headers=headers, timeout=15.0) as client:
+    async with httpx.AsyncClient(
+        base_url=api_base.rstrip("/"),
+        transport=guard,
+        verify=_resolve_ssl_verify(ca_bundle),
+        headers=headers,
+        timeout=15.0,
+    ) as client:
         resp = await client.get(f"/repos/{owner}/{repo}")
         resp.raise_for_status()
         perms = resp.json().get("permissions") or {}

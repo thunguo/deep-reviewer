@@ -13,6 +13,7 @@ from sqlalchemy import select
 from pack_sdk import PackRegistry
 from reviewer_core.agent.model_router import ModelRouterFactory
 from reviewer_core.config import Settings
+from reviewer_core.forge import build_httpx_ssl_verify, normalize_github_api_base
 from reviewer_core.github_gateway import NoMergeGuardTransport, parse_unified_diff
 from reviewer_core.github_gateway.client import GITHUB_API_BASE
 from reviewer_core.persistence import (
@@ -118,8 +119,10 @@ async def fetch_failing_actions_log_excerpts(
     *,
     access_token: str | None,
     max_checks: int = 3,
+    api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
 ) -> dict[str, str]:
-    """Best-effort fetch of real GitHub Actions job logs for failing checks (requires OAuth token)."""
+    """Best-effort fetch of real GitHub/GHES Actions job logs for failing checks (requires OAuth/PAT token)."""
     if not access_token or access_token.startswith("gho_demo_") or not failing_checks:
         return {}
     headers = {
@@ -131,8 +134,9 @@ async def fetch_failing_actions_log_excerpts(
     excerpts: dict[str, str] = {}
     guard = NoMergeGuardTransport()
     async with httpx.AsyncClient(
-        base_url=GITHUB_API_BASE,
+        base_url=normalize_github_api_base(api_base),
         transport=guard,
+        verify=build_httpx_ssl_verify(ca_bundle),
         headers=headers,
         timeout=12.0,
         follow_redirects=True,
@@ -210,6 +214,9 @@ async def diagnose_pr_ci_and_persist(
         repo_full_name = repo.full_name
         repo_owner = repo.owner
         repo_name = repo.name
+        repo_api_base = normalize_github_api_base(
+            repo.forge_api_base_url or settings.forge_api_base_url
+        )
         repo_pack_id = repo.pack_id
         pr_number = pr.pr_number
         pr_title = pr.title
@@ -217,9 +224,14 @@ async def diagnose_pr_ci_and_persist(
         raw_diff = pr.raw_diff_cache or ""
         timeline_data = dict(pr.timeline_json or {})
 
-    # Outside DB transaction: fetch real GitHub Actions failure log excerpts + call economical LLM
+    # Outside DB transaction: fetch real GitHub/GHES Actions failure log excerpts + call economical LLM
     log_excerpts = await fetch_failing_actions_log_excerpts(
-        repo_owner, repo_name, failing, access_token=access_token
+        repo_owner,
+        repo_name,
+        failing,
+        access_token=access_token,
+        api_base=repo_api_base,
+        ca_bundle=settings.forge_ca_bundle or None,
     )
     enriched_failing = []
     for fc in failing:

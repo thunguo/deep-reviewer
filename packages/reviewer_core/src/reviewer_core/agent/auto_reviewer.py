@@ -14,6 +14,11 @@ from reviewer_core.agent.budget_guard import evaluate_instance_budget
 from reviewer_core.agent.ci_diagnoser import preserve_fresh_diagnosis
 from reviewer_core.agent.deep_reviewer import ReviewPipelineOrchestrator
 from reviewer_core.config import Settings
+from reviewer_core.forge import (
+    derive_forge_web_base,
+    is_live_forge_pr_url,
+    normalize_github_api_base,
+)
 from reviewer_core.github_gateway import (
     GitHubGateway,
     PullRequestSnapshot,
@@ -572,7 +577,12 @@ async def run_proactive_auto_review_batch(
                         continue
 
                     # Refresh full CI + timeline + diff right before reviewing
-                    if tok and pr_item.html_url.startswith("https://github.com/"):
+                    repo_api_base = normalize_github_api_base(
+                        repo_row.forge_api_base_url or settings.forge_api_base_url
+                    )
+                    if tok and is_live_forge_pr_url(
+                        pr_item.html_url, api_base_url=repo_api_base
+                    ):
                         try:
                             snap, ci_sum, tl_data, raw_diff = await fetch_pull_request_full_context(
                                 repo_row.owner,
@@ -581,6 +591,8 @@ async def run_proactive_auto_review_batch(
                                 access_token=tok,
                                 include_diff=True,
                                 request_timeout=15.0,
+                                api_base=repo_api_base,
+                                ca_bundle=settings.forge_ca_bundle or None,
                             )
                             merged_ci = preserve_fresh_diagnosis(
                                 ci_sum, pr_item.ci_summary_json, head_sha=snap.head_sha or pr_item.head_sha
@@ -666,14 +678,26 @@ async def run_proactive_auto_review_batch(
                         (t_setting.model_overrides_json if t_setting and t_setting.model_overrides_json else None)
                         or (inst_row.model_overrides_json if inst_row else None)
                     )
-                    gw = GitHubGateway(tok) if tok else None
+                    repo_api_base = normalize_github_api_base(
+                        repo_row.forge_api_base_url or settings.forge_api_base_url
+                    )
+                    repo_web_base = derive_forge_web_base(repo_api_base)
+                    gw = (
+                        GitHubGateway(
+                            tok,
+                            api_base=repo_api_base,
+                            ca_bundle=settings.forge_ca_bundle or None,
+                        )
+                        if tok
+                        else None
+                    )
                     try:
                         await orchestrator.execute_review_run(
                             exec_sess,
                             review_run=run_row,
                             repository=repo_row,
                             repo_url=repo_row.clone_url
-                            or f"https://github.com/{repo_row.full_name}.git",
+                            or f"{repo_web_base}/{repo_row.full_name}.git",
                             pr_ref=None,
                             pr_labels=pr_row.labels_json or [],
                             github_gateway=gw,
@@ -683,6 +707,7 @@ async def run_proactive_auto_review_batch(
                             model_overrides=resolved_overrides,
                             provider_preset=inst_row.llm_provider_preset if inst_row else None,
                             llm_tier=inst_row.llm_tier if inst_row else None,
+                            git_access_token=tok,
                         )
                     finally:
                         if gw is not None:

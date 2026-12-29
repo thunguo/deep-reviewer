@@ -22,6 +22,12 @@ from reviewer_core.agent import (
     reconcile_closed_or_merged_prs,
     run_proactive_auto_review_batch,
 )
+from reviewer_core.forge import (
+    build_httpx_ssl_verify,
+    derive_forge_web_base,
+    is_live_forge_pr_url,
+    normalize_github_api_base,
+)
 from reviewer_core.github_gateway import (
     GitHubGateway,
     approve_pr_workflow_runs,
@@ -1309,11 +1315,16 @@ async def get_pull_request_detail(
             or not pr.ci_summary_json
             or ci_cached_total == 0
         )
-        and pr.html_url.startswith("https://github.com/")
+        and is_live_forge_pr_url(
+            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
         and pr.state == "open"
         and not is_demo_token
     ):
         try:
+            repo_api_base = normalize_github_api_base(
+                repo.forge_api_base_url or container.settings.forge_api_base_url
+            )
             snap, ci_summary, timeline_data, fetched_diff = await fetch_pull_request_full_context(
                 repo.owner,
                 repo.name,
@@ -1321,6 +1332,8 @@ async def get_pull_request_detail(
                 access_token=user_token,
                 include_diff=not bool(pr.raw_diff_cache),
                 request_timeout=12.0,
+                api_base=repo_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
             )
             full_context_refreshed = True
             await apply_pr_terminal_state(
@@ -1356,7 +1369,9 @@ async def get_pull_request_detail(
     if (
         not full_context_refreshed
         and pr.state == "open"
-        and pr.html_url.startswith("https://github.com/")
+        and is_live_forge_pr_url(
+            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
         and not is_demo_token
     ):
         now_ts = datetime.now(UTC).timestamp()
@@ -1364,12 +1379,17 @@ async def get_pull_request_detail(
         if now_ts - last_chk >= 120.0:
             _PR_STATE_CHECK_TS[pr.id] = now_ts
             try:
+                repo_api_base = normalize_github_api_base(
+                    repo.forge_api_base_url or container.settings.forge_api_base_url
+                )
                 state_snap = await fetch_single_pull_state_summary(
                     repo.owner,
                     repo.name,
                     pr.pr_number,
                     access_token=user_token,
                     request_timeout=8.0,
+                    api_base=repo_api_base,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
                 )
                 if state_snap is not None:
                     changed = await apply_pr_terminal_state(
@@ -1671,7 +1691,11 @@ async def _execute_review_in_background(
                 return
 
             # Refresh full CI & PR timeline context before running DeepAgents
-            if pr.html_url.startswith("https://github.com/"):
+            repo_api_base = normalize_github_api_base(
+                repo.forge_api_base_url or container.settings.forge_api_base_url
+            )
+            repo_web_base = derive_forge_web_base(repo_api_base)
+            if is_live_forge_pr_url(pr.html_url, api_base_url=repo_api_base):
                 try:
                     snap, ci_summary, timeline_data, fetched_diff = (
                         await fetch_pull_request_full_context(
@@ -1681,6 +1705,8 @@ async def _execute_review_in_background(
                             access_token=user_github_token,
                             include_diff=(not bool(run.raw_diff) or len(run.raw_diff) == 150_000),
                             request_timeout=12.0,
+                            api_base=repo_api_base,
+                            ca_bundle=container.settings.forge_ca_bundle or None,
                         )
                     )
                     pr.ci_status = str(ci_summary.get("overall") or pr.ci_status)
@@ -1708,7 +1734,11 @@ async def _execute_review_in_background(
                 else None
             )
             gw = (
-                GitHubGateway(user_github_token)
+                GitHubGateway(
+                    user_github_token,
+                    api_base=repo_api_base,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
+                )
                 if (user_github_token and not user_github_token.startswith("gho_demo_"))
                 else None
             )
@@ -1717,7 +1747,7 @@ async def _execute_review_in_background(
                     bg_session,
                     review_run=run,
                     repository=repo,
-                    repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+                    repo_url=repo.clone_url or f"{repo_web_base}/{repo.full_name}.git",
                     pr_ref=None,
                     pr_labels=pr.labels_json or [],
                     github_gateway=gw,
@@ -1725,6 +1755,7 @@ async def _execute_review_in_background(
                     tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
                     tenant_sub2api_key=custom_key,
                     model_overrides=t_setting.model_overrides_json if t_setting else None,
+                    git_access_token=user_github_token,
                 )
             finally:
                 if gw is not None:
@@ -1856,11 +1887,17 @@ async def start_or_rereview_pull_request(
                     pr.raw_diff_cache = raw_diff
             except Exception as exc:
                 logger.debug("GitHub gateway diff fetch skipped for #%s: %s", pr.pr_number, exc)
-        if not raw_diff and pr.html_url.startswith("https://github.com/"):
+        if not raw_diff and is_live_forge_pr_url(
+            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+        ):
             import httpx
 
             try:
-                async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as hc:
+                async with httpx.AsyncClient(
+                    timeout=10.0,
+                    follow_redirects=True,
+                    verify=build_httpx_ssl_verify(container.settings.forge_ca_bundle or None),
+                ) as hc:
                     d_resp = await hc.get(f"{pr.html_url}.diff")
                     if d_resp.status_code == 200:
                         raw_diff = cap_unified_diff_cleanly(d_resp.text)
@@ -1937,13 +1974,26 @@ async def start_or_rereview_pull_request(
     )
 
     try:
-        gw = await get_optional_github_gateway(user, container, session)
+        own_tok_sync = await get_user_own_decrypted_github_token(user, container, session)
+        repo_api_base_sync = normalize_github_api_base(
+            repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
+        repo_web_base_sync = derive_forge_web_base(repo_api_base_sync)
+        gw = (
+            GitHubGateway(
+                own_tok_sync,
+                api_base=repo_api_base_sync,
+                ca_bundle=container.settings.forge_ca_bundle or None,
+            )
+            if (own_tok_sync and not own_tok_sync.startswith("gho_demo_"))
+            else await get_optional_github_gateway(user, container, session)
+        )
         try:
             await container.orchestrator.execute_review_run(
                 session,
                 review_run=run,
                 repository=repo,
-                repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+                repo_url=repo.clone_url or f"{repo_web_base_sync}/{repo.full_name}.git",
                 pr_ref=None,
                 pr_labels=pr.labels_json or [],
                 github_gateway=gw,
@@ -1951,6 +2001,8 @@ async def start_or_rereview_pull_request(
                 tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
                 tenant_sub2api_key=custom_key,
                 model_overrides=t_setting.model_overrides_json if t_setting else None,
+                git_access_token=own_tok_sync,
+                digest_language=user.ui_language or "zh-CN",
             )
         finally:
             if gw is not None:
@@ -2280,8 +2332,13 @@ async def human_merge_pull_request(
             detail=f"当前账号 @{user.github_login} 未绑定有效的本人 GitHub OAuth 凭据。",
         )
 
-    # Real-time live GitHub pre-merge verification (prevents merging with stale approval/CI/conflict state!)
-    if not own_token.startswith("gho_demo_") and pr.html_url.startswith("https://github.com/"):
+    # Real-time live GitHub/GHES pre-merge verification (prevents merging with stale approval/CI/conflict state!)
+    repo_api_base_merge = normalize_github_api_base(
+        repo.forge_api_base_url or container.settings.forge_api_base_url
+    )
+    if not own_token.startswith("gho_demo_") and is_live_forge_pr_url(
+        pr.html_url, api_base_url=repo_api_base_merge
+    ):
         try:
             snap, ci_summary, timeline_data, _ = await fetch_pull_request_full_context(
                 repo.owner,
@@ -2290,6 +2347,8 @@ async def human_merge_pull_request(
                 access_token=own_token,
                 include_diff=False,
                 request_timeout=12.0,
+                api_base=repo_api_base_merge,
+                ca_bundle=container.settings.forge_ca_bundle or None,
             )
             pr.state = "merged" if snap.merged else snap.state
             pr.draft = snap.draft

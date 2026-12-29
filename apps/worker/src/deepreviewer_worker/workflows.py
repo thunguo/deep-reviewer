@@ -20,6 +20,7 @@ from reviewer_core.agent import (
     run_proactive_auto_review_batch,
 )
 from reviewer_core.config import Settings
+from reviewer_core.forge import build_httpx_ssl_verify, normalize_github_api_base
 from reviewer_core.github_gateway import (
     GitHubGateway,
     NoMergeGuardTransport,
@@ -88,6 +89,7 @@ class PatrolService:
         elif github_gateway is not None:
             # Prefer GraphQL open-PR scan so real `mergeable=CONFLICTING` & CI rollup are populated in 1 call
             gh_token = github_gateway._client.headers.get("Authorization", "").replace("Bearer ", "").strip()
+            repo_api_base = normalize_github_api_base(repository.forge_api_base_url)
             try:
                 prs = await fetch_public_or_authed_open_pulls(
                     repository.owner,
@@ -96,6 +98,7 @@ class PatrolService:
                     per_page=100,
                     max_pages=5,
                     request_timeout=15.0,
+                    api_base=repo_api_base,
                 )
             except Exception as exc:
                 logger.debug("GraphQL patrol fetch fallback to REST: %s", exc)
@@ -256,10 +259,13 @@ class StaggeredPRMergePoller:
         pr_number: int,
         access_token: str | None = None,
         client: httpx.AsyncClient | None = None,
+        api_base: str | None = None,
+        ca_bundle: str | None = None,
     ) -> tuple[str, dict[str, Any] | None, int | None]:
         """Return `(status_kind, payload_or_none, remaining_quota)` where status_kind is `ok`|`not_modified`|`rate_limited`|`error`."""
+        resolved_base = normalize_github_api_base(api_base)
         path = f"/repos/{owner}/{repo}/pulls/{pr_number}"
-        cache_key = f"{owner}/{repo}#{pr_number}"
+        cache_key = f"{resolved_base}|{owner}/{repo}#{pr_number}"
         headers: dict[str, str] = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
@@ -272,8 +278,9 @@ class StaggeredPRMergePoller:
 
         owns_client = client is None
         http_client = client or httpx.AsyncClient(
-            base_url="https://api.github.com",
+            base_url=resolved_base,
             transport=NoMergeGuardTransport(),
+            verify=build_httpx_ssl_verify(ca_bundle),
             timeout=15.0,
         )
         try:
@@ -388,6 +395,7 @@ class StaggeredPRMergePoller:
                 pr_number=pr_number,
                 access_token=token_cache[repo.tenant_id],
                 client=http_client,
+                api_base=repo.forge_api_base_url,
             )
             checked_count += 1
 

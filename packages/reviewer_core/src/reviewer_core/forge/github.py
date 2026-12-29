@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ssl
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from reviewer_core.github_gateway import (
     GitHubGateway,
@@ -24,15 +27,72 @@ def normalize_github_api_base(api_base_url: str | None) -> str:
     return f"{raw}/api/v3"
 
 
+def derive_forge_web_base(api_base_url: str | None) -> str:
+    """Derive web/git host origin (e.g. https://github.com or https://github.corp.com) from an API base URL."""
+    norm = normalize_github_api_base(api_base_url)
+    if norm == GITHUB_API_BASE or "api.github.com" in norm:
+        return "https://github.com"
+    if norm.endswith("/api/v3"):
+        return norm[: -len("/api/v3")]
+    parsed = urlparse(norm)
+    return f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else "https://github.com"
+
+
+def derive_forge_graphql_url(api_base_url: str | None) -> str:
+    """Derive GraphQL endpoint (`https://api.github.com/graphql` or `https://ghes.corp.com/api/graphql`)."""
+    norm = normalize_github_api_base(api_base_url)
+    if norm.endswith("/api/v3"):
+        return f"{norm[:-3]}/graphql"
+    return f"{norm}/graphql"
+
+
+def derive_forge_oauth_urls(api_base_url: str | None) -> tuple[str, str]:
+    """Derive `(authorize_url, access_token_url)` for GitHub.com or GHES OAuth Apps."""
+    web = derive_forge_web_base(api_base_url).rstrip("/")
+    return (
+        f"{web}/login/oauth/authorize",
+        f"{web}/login/oauth/access_token",
+    )
+
+
+def build_httpx_ssl_verify(ca_bundle: str | None) -> ssl.SSLContext | bool:
+    """Return an SSLContext loaded with `ca_bundle` when configured, otherwise True."""
+    raw = (ca_bundle or "").strip()
+    if not raw:
+        return True
+    p = Path(raw)
+    if not p.exists():
+        raise FileNotFoundError(f"FORGE_CA_BUNDLE file not found: {raw}")
+    return ssl.create_default_context(cafile=str(p))
+
+
+def is_live_forge_pr_url(html_url: str | None, *, api_base_url: str | None = None) -> bool:
+    """Return True if `html_url` points to a real GitHub.com or GHES pull request (not demo/empty)."""
+    url = (html_url or "").strip()
+    if not url or not url.startswith(("https://", "http://")):
+        return False
+    web_base = derive_forge_web_base(api_base_url).rstrip("/")
+    return url.startswith("https://github.com/") or url.startswith(f"{web_base}/")
+
+
 class GitHubForgeProvider:
     """ForgeProvider adapter backed by NoMergeGuardTransport-enforced GitHubGateway."""
 
     forge_type: str = "github"
 
-    def __init__(self, access_token: str, *, api_base_url: str | None = None) -> None:
+    def __init__(
+        self,
+        access_token: str,
+        *,
+        api_base_url: str | None = None,
+        ca_bundle: str | None = None,
+    ) -> None:
         self.api_base_url = normalize_github_api_base(api_base_url)
+        self.ca_bundle = (ca_bundle or "").strip() or None
         self._access_token = access_token
-        self._gateway = GitHubGateway(access_token, api_base=self.api_base_url)
+        self._gateway = GitHubGateway(
+            access_token, api_base=self.api_base_url, ca_bundle=self.ca_bundle
+        )
 
     @property
     def gateway(self) -> GitHubGateway:
@@ -52,7 +112,11 @@ class GitHubForgeProvider:
 
     async def get_repo_permission(self, owner: str, repo: str) -> str:
         return await check_user_github_repo_permission(
-            owner, repo, access_token=self._access_token, api_base=self.api_base_url
+            owner,
+            repo,
+            access_token=self._access_token,
+            api_base=self.api_base_url,
+            ca_bundle=self.ca_bundle,
         )
 
     async def list_open_pulls(
@@ -100,8 +164,9 @@ def build_forge_provider(
     access_token: str,
     *,
     api_base_url: str | None = None,
+    ca_bundle: str | None = None,
 ) -> GitHubForgeProvider:
     kind = (forge_type or "github").strip().lower()
     if kind != "github":
-        raise ValueError(f"Unsupported forge_type `{kind}` in v1.0 (only `github` is implemented)")
-    return GitHubForgeProvider(access_token, api_base_url=api_base_url)
+        raise ValueError(f"Unsupported forge_type `{kind}` in v1.1 (only `github` is implemented)")
+    return GitHubForgeProvider(access_token, api_base_url=api_base_url, ca_bundle=ca_bundle)

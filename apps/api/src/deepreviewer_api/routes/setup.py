@@ -14,7 +14,11 @@ from reviewer_core.agent import (
     serialize_provider_presets,
 )
 from reviewer_core.config import Settings
-from reviewer_core.forge import GitHubForgeProvider
+from reviewer_core.forge import (
+    GitHubForgeProvider,
+    derive_forge_web_base,
+    normalize_github_api_base,
+)
 from reviewer_core.github_gateway import NoMergeGuardTransport, fetch_public_or_authed_open_pulls
 from reviewer_core.persistence import (
     GitHubCredential,
@@ -264,6 +268,10 @@ async def initialize_solo_instance(
         owner, name = [p.strip() for p in req.first_repo_full_name.split("/", 1)]
         full_name = f"{owner}/{name}"
         pack = container.pack_registry.resolve_for_repo(full_name)
+        repo_api_base = normalize_github_api_base(
+            req.forge_api_base_url or container.settings.forge_api_base_url
+        )
+        repo_web_base = derive_forge_web_base(repo_api_base)
         repo = Repository(
             tenant_id=user.id,
             owner=owner,
@@ -278,14 +286,21 @@ async def initialize_solo_instance(
             forge_api_base_url=req.forge_api_base_url,
             review_language="auto",
             sandbox_mode="auto",
-            clone_url=f"https://github.com/{full_name}.git",
+            clone_url=f"{repo_web_base}/{full_name}.git",
         )
         session.add(repo)
         await session.flush()
         first_repo_payload = {"id": repo.id, "full_name": repo.full_name, "pack_id": repo.pack_id}
         try:
             snaps = await fetch_public_or_authed_open_pulls(
-                owner, name, access_token=raw_pat, per_page=50, max_pages=2, request_timeout=10.0
+                owner,
+                name,
+                access_token=raw_pat,
+                per_page=50,
+                max_pages=2,
+                request_timeout=10.0,
+                api_base=repo_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
             )
             for snap in snaps:
                 session.add(
