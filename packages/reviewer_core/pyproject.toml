@@ -43,5 +43,8 @@ dependencies = [
 [tool.uv.sources]
 pack-sdk = { workspace = true }
 
+[project.scripts]
+deepreviewer = "reviewer_core.cli.main:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/reviewer_core"]
