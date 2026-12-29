@@ -1,6 +1,7 @@
 import type {
   AdminUserItem,
   AnalyticsSummaryData,
+  AuditLogItem,
   AuthConfigData,
   ConflictItem,
   FindingResolutionStatus,
@@ -202,6 +203,7 @@ export const api = {
     default_branch?: string;
     pack_id?: string;
     clone_url?: string;
+    forge_type?: "github" | "gitlab";
     forge_api_base_url?: string;
     review_language?: "auto" | "en" | "zh";
     sandbox_mode?: "auto" | "custom_image" | "readonly_no_sandbox";
@@ -607,5 +609,39 @@ export const api = {
     if (repositoryId) qs.set("repository_id", repositoryId);
     qs.set("days", String(days));
     return apiFetch<AnalyticsSummaryData>(`/api/analytics/summary?${qs.toString()}`);
+  },
+
+  bindGitLabPAT: (token: string, base_url?: string) =>
+    apiFetch<{
+      ok: boolean;
+      gitlab_username: string;
+      gitlab_base_url: string;
+      user: UserProfile;
+    }>("/api/auth/gitlab-pat", {
+      method: "POST",
+      body: JSON.stringify({ token, base_url }),
+    }),
+
+  deleteGitLabPAT: () =>
+    apiFetch<{ ok: boolean; user: UserProfile }>("/api/auth/gitlab-pat", {
+      method: "DELETE",
+    }),
+
+  pruneRetentionData: () =>
+    apiFetch<{
+      ok: boolean;
+      result: {
+        retention_days: number;
+        trace_events_deleted: number;
+        notification_deliveries_deleted: number;
+        patrol_reports_deleted: number;
+        review_diffs_cleared: number;
+      };
+    }>("/api/settings/retention/prune", { method: "POST" }),
+
+  listAuditLogs: (action?: string | null, limit = 80) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (action) qs.set("action", action);
+    return apiFetch<{ logs: AuditLogItem[] }>(`/api/admin/audit-logs?${qs.toString()}`);
   },
 };

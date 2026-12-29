@@ -617,6 +617,33 @@ export function WorkbenchApp() {
     }
   };
 
+  const handleBindGitLabPAT = async (rawToken: string, baseUrl?: string) => {
+    setBusyAction("bind-pat");
+    try {
+      const res = await api.bindGitLabPAT(rawToken, baseUrl);
+      await qc.invalidateQueries({ queryKey: ["me"] });
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      toast.success(
+        t("toast.gitlabPatBound", { user: res.gitlab_username || "gitlab" })
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteGitLabPAT = async () => {
+    setBusyAction("bind-pat");
+    try {
+      await api.deleteGitLabPAT();
+      await qc.invalidateQueries({ queryKey: ["me"] });
+      toast.success(t("toast.gitlabPatDeleted"));
+    } catch (e) {
+      toast.error(t("toast.opFail", { err: (e as Error).message }));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleApproveCI = async () => {
     if (!activePr) return;
     setBusyAction(`ci-approve-${activePr.id}`);
@@ -1022,6 +1049,7 @@ export function WorkbenchApp() {
     fullName: string,
     options?: {
       cloneUrl?: string;
+      forgeType?: "github" | "gitlab";
       forgeApiBaseUrl?: string;
       reviewLanguage?: "auto" | "en" | "zh";
       sandboxMode?: "auto" | "custom_image" | "readonly_no_sandbox";
@@ -1032,6 +1060,7 @@ export function WorkbenchApp() {
       const res = await api.createRepo({
         full_name: fullName,
         clone_url: options?.cloneUrl,
+        forge_type: options?.forgeType,
         forge_api_base_url: options?.forgeApiBaseUrl,
         review_language: options?.reviewLanguage,
         sandbox_mode: options?.sandboxMode,
@@ -1479,6 +1508,8 @@ export function WorkbenchApp() {
         isBusy={busyAction === "bind-pat"}
         onBindPAT={handleBindPAT}
         onDeletePAT={handleDeletePAT}
+        onBindGitLabPAT={handleBindGitLabPAT}
+        onDeleteGitLabPAT={handleDeleteGitLabPAT}
       />
 
       {/* Command Palette (Cmd/Ctrl + K) */}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Bell,
   BookOpen,
@@ -8,12 +8,14 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Database,
   DollarSign,
   FolderGit2,
   Layers,
   Plus,
   RefreshCw,
   Send,
+  ShieldCheck,
   Trash2,
   Webhook,
   Zap,
@@ -24,6 +26,7 @@ import { useI18n, type I18nKey } from "@/lib/i18n";
 import type { SettingsSectionId } from "@/lib/routes";
 import { RepoProfileEditor } from "@/components/RepoProfileEditor";
 import type {
+  AuditLogItem,
   LLMProviderPresetItem,
   NotificationChannelItem,
   RepositoryItem,
@@ -59,6 +62,7 @@ interface SettingsConsoleProps {
     fullName: string,
     options?: {
       cloneUrl?: string;
+      forgeType?: "github" | "gitlab";
       forgeApiBaseUrl?: string;
       reviewLanguage?: "auto" | "en" | "zh";
       sandboxMode?: "auto" | "custom_image" | "readonly_no_sandbox";
@@ -107,6 +111,7 @@ export function SettingsConsole({
   const [newChSecret, setNewChSecret] = useState("");
   const [channelBusy, setChannelBusy] = useState<string | null>(null);
   const [newRepoName, setNewRepoName] = useState("");
+  const [newRepoForgeType, setNewRepoForgeType] = useState<"github" | "gitlab">("github");
   const [newRepoForgeUrl, setNewRepoForgeUrl] = useState("");
   const [newRepoReviewLang, setNewRepoReviewLang] = useState<"auto" | "en" | "zh">("auto");
   const [newRepoSandboxMode, setNewRepoSandboxMode] = useState<
@@ -117,6 +122,15 @@ export function SettingsConsole({
   const [llmTier, setLlmTier] = useState<"economy" | "balanced" | "deep">("balanced");
   const [llmBaseUrl, setLlmBaseUrl] = useState("");
   const [llmApiKey, setLlmApiKey] = useState("");
+  const [fallbackPreset, setFallbackPreset] = useState("");
+  const [fallbackBaseUrl, setFallbackBaseUrl] = useState("");
+  const [fallbackApiKey, setFallbackApiKey] = useState("");
+  const [fallbackTier, setFallbackTier] = useState<"economy" | "balanced" | "deep">("balanced");
+  const [retentionDays, setRetentionDays] = useState("90");
+  const [pruningData, setPruningData] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [auditActionFilter, setAuditActionFilter] = useState("");
+  const [auditLoading, setAuditLoading] = useState(false);
   const [dailyBudget, setDailyBudget] = useState("");
   const [monthlyBudget, setMonthlyBudget] = useState("");
   const [contributorLimit, setContributorLimit] = useState("3");
@@ -136,6 +150,18 @@ export function SettingsConsole({
     fullName: string;
   } | null>(null);
 
+  const loadAuditLogs = useCallback(async (actionFilter = "") => {
+    setAuditLoading(true);
+    try {
+      const res = await api.listAuditLogs(actionFilter || null, 80);
+      setAuditLogs(res.logs || []);
+    } catch {
+      // Ignore quietly if non-admin
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     api
       .listLLMPresets()
@@ -146,6 +172,33 @@ export function SettingsConsole({
       .then((res) => setChannels(res.channels))
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (currentSection === "sandboxes") {
+      void loadAuditLogs(auditActionFilter);
+    }
+  }, [currentSection, auditActionFilter, loadAuditLogs]);
+
+  async function handlePruneRetention() {
+    setPruningData(true);
+    try {
+      const res = await api.pruneRetentionData();
+      const r = res.result;
+      toast.success(
+        t("settings.pruneDone", {
+          traces: r.trace_events_deleted,
+          deliveries: r.notification_deliveries_deleted,
+          patrols: r.patrol_reports_deleted,
+          diffs: r.review_diffs_cleared,
+        })
+      );
+      void loadAuditLogs(auditActionFilter);
+    } catch (err) {
+      toast.error(t("toast.opFail", { err: (err as Error).message }));
+    } finally {
+      setPruningData(false);
+    }
+  }
 
   async function handleCreateChannel() {
     if (!newChName.trim() || !newChUrl.trim()) return;
@@ -219,6 +272,12 @@ export function SettingsConsole({
         settings.contributor_daily_review_limit != null
           ? String(settings.contributor_daily_review_limit)
           : "3"
+      );
+      setFallbackPreset(settings.fallback_llm_provider_preset || "");
+      setFallbackBaseUrl(settings.fallback_llm_base_url || "");
+      setFallbackTier(settings.fallback_llm_tier || "balanced");
+      setRetentionDays(
+        settings.retention_days != null ? String(settings.retention_days) : "90"
       );
     }
   }, [settings]);
@@ -566,6 +625,109 @@ export function SettingsConsole({
                 </div>
               </div>
 
+              {/* Secondary Fallback LLM Channel (Failover) */}
+              <div className="space-y-3 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+                      <ShieldCheck className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
+                      <span>{t("settings.fallbackTitle")}</span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {t("settings.fallbackDesc")}
+                    </p>
+                  </div>
+                  {settings?.has_fallback_llm_key && (
+                    <QuietBadge tone="emerald">
+                      {t("settings.fallbackKeySet")}
+                    </QuietBadge>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  <label className="space-y-1">
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings.fallbackProvider")}
+                    </span>
+                    <select
+                      value={fallbackPreset}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFallbackPreset(val);
+                        const found = presets.find((p) => p.id === val);
+                        if (found?.default_base_url) {
+                          setFallbackBaseUrl(found.default_base_url);
+                        }
+                      }}
+                      className="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                    >
+                      <option value="">{t("settings.fallbackDisabled")}</option>
+                      {(presets.length > 0
+                        ? presets
+                        : [
+                            { id: "openai", name: "OpenAI" },
+                            { id: "anthropic", name: "Anthropic" },
+                            { id: "gemini", name: "Gemini" },
+                            { id: "deepseek", name: "DeepSeek" },
+                            { id: "openrouter", name: "OpenRouter" },
+                            { id: "ollama", name: "Ollama" },
+                            { id: "custom", name: "Custom" },
+                          ]
+                      ).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings.fallbackBaseUrl")}
+                    </span>
+                    <Input
+                      disabled={!fallbackPreset}
+                      value={fallbackBaseUrl}
+                      onChange={(e) => setFallbackBaseUrl(e.target.value)}
+                      placeholder="https://api.deepseek.com/v1"
+                      className="h-8.5 font-mono-code text-xs"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings.fallbackApiKey")}
+                    </span>
+                    <Input
+                      disabled={!fallbackPreset}
+                      type="password"
+                      value={fallbackApiKey}
+                      onChange={(e) => setFallbackApiKey(e.target.value)}
+                      placeholder={t("settings.fallbackKeyKeep")}
+                      className="h-8.5 font-mono-code text-xs"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings.fallbackTier")}
+                    </span>
+                    <select
+                      disabled={!fallbackPreset}
+                      value={fallbackTier}
+                      onChange={(e) =>
+                        setFallbackTier(e.target.value as "economy" | "balanced" | "deep")
+                      }
+                      className="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                    >
+                      <option value="economy">{t("onboarding.tierEconomy")}</option>
+                      <option value="balanced">{t("onboarding.tierBalanced")}</option>
+                      <option value="deep">{t("onboarding.tierDeep")}</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
               {/* Collapsible Advanced Per-Role Overrides */}
               <div>
                 <button
@@ -643,10 +805,16 @@ export function SettingsConsole({
                         ? Number(monthlyBudget)
                         : 0,
                       contributor_daily_review_limit: Number(contributorLimit || "3"),
+                      fallback_llm_provider_preset: fallbackPreset,
+                      fallback_llm_base_url: fallbackBaseUrl.trim() || undefined,
+                      fallback_llm_api_key: fallbackApiKey.trim() || undefined,
+                      fallback_llm_tier: fallbackTier,
+                      retention_days: Math.max(7, Math.min(3650, Number(retentionDays || "90"))),
                       langfuse_enabled: langfuseEnabled,
                       langsmith_enabled: langsmithEnabled,
                     });
                     setLlmApiKey("");
+                    setFallbackApiKey("");
                   }}
                 >
                   {busyAction === "save-settings"
@@ -669,64 +837,88 @@ export function SettingsConsole({
                 </p>
               </div>
 
-              {/* Add Repository Bar */}
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-                <Input
-                  value={newRepoName}
-                  onChange={(e) => setNewRepoName(e.target.value)}
-                  placeholder={t("settings.repoPlaceholder")}
-                  className="h-9 md:col-span-4"
-                />
-                <Input
-                  value={newRepoForgeUrl}
-                  onChange={(e) => setNewRepoForgeUrl(e.target.value)}
-                  placeholder={t("settings.ghesPlaceholder")}
-                  className="h-9 font-mono-code text-xs md:col-span-3"
-                />
-                <select
-                  value={newRepoReviewLang}
-                  onChange={(e) =>
-                    setNewRepoReviewLang(e.target.value as "auto" | "en" | "zh")
-                  }
-                  className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
-                >
-                  <option value="auto">{t("settings.reviewLangAutoLong")}</option>
-                  <option value="en">{t("settings.reviewLangEnLong")}</option>
-                  <option value="zh">{t("settings.reviewLangZhLong")}</option>
-                </select>
-                <select
-                  value={newRepoSandboxMode}
-                  onChange={(e) =>
-                    setNewRepoSandboxMode(
-                      e.target.value as "auto" | "custom_image" | "readonly_no_sandbox"
-                    )
-                  }
-                  className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
-                >
-                  <option value="auto">{t("settings.sandboxAutoLong")}</option>
-                  <option value="readonly_no_sandbox">
-                    {t("settings.sandboxReadonlyLong")}
-                  </option>
-                  <option value="custom_image">{t("settings.sandboxCustomLong")}</option>
-                </select>
-                <Button
-                  type="button"
-                  variant="default"
-                  className="h-9 md:col-span-1"
-                  disabled={busyAction === "add-repo" || !newRepoName.trim()}
-                  onClick={() => {
-                    onAddRepo(newRepoName.trim(), {
-                      forgeApiBaseUrl: newRepoForgeUrl.trim() || undefined,
-                      reviewLanguage: newRepoReviewLang,
-                      sandboxMode: newRepoSandboxMode,
-                    });
-                    setNewRepoName("");
-                    setNewRepoForgeUrl("");
-                  }}
-                >
-                  <Plus className="h-4 w-4" />
-                  <span className="md:hidden">{t("common.add")}</span>
-                </Button>
+              {/* Add Repository Bar (GitHub / GHES / GitLab CE/EE — clean 2-row grid, zero squeezed inputs) */}
+              <div className="space-y-2.5 rounded-xl border border-border/70 bg-card/35 p-3.5">
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
+                  <select
+                    aria-label="Forge Type"
+                    value={newRepoForgeType}
+                    onChange={(e) =>
+                      setNewRepoForgeType(e.target.value as "github" | "gitlab")
+                    }
+                    className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-3"
+                  >
+                    <option value="github">{t("settings.forgeTypeGithub")}</option>
+                    <option value="gitlab">{t("settings.forgeTypeGitlab")}</option>
+                  </select>
+                  <Input
+                    value={newRepoName}
+                    onChange={(e) => setNewRepoName(e.target.value)}
+                    placeholder={
+                      newRepoForgeType === "gitlab"
+                        ? t("settings.gitlabRepoPlaceholder")
+                        : t("settings.repoPlaceholder")
+                    }
+                    className="h-9 md:col-span-5"
+                  />
+                  <Input
+                    value={newRepoForgeUrl}
+                    onChange={(e) => setNewRepoForgeUrl(e.target.value)}
+                    placeholder={
+                      newRepoForgeType === "gitlab"
+                        ? t("settings.gitlabUrlPlaceholder")
+                        : t("settings.ghesPlaceholder")
+                    }
+                    className="h-9 font-mono-code text-xs md:col-span-4"
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
+                  <select
+                    value={newRepoReviewLang}
+                    onChange={(e) =>
+                      setNewRepoReviewLang(e.target.value as "auto" | "en" | "zh")
+                    }
+                    className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-4"
+                  >
+                    <option value="auto">{t("settings.reviewLangAutoLong")}</option>
+                    <option value="en">{t("settings.reviewLangEnLong")}</option>
+                    <option value="zh">{t("settings.reviewLangZhLong")}</option>
+                  </select>
+                  <select
+                    value={newRepoSandboxMode}
+                    onChange={(e) =>
+                      setNewRepoSandboxMode(
+                        e.target.value as "auto" | "custom_image" | "readonly_no_sandbox"
+                      )
+                    }
+                    className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-5"
+                  >
+                    <option value="auto">{t("settings.sandboxAutoLong")}</option>
+                    <option value="readonly_no_sandbox">
+                      {t("settings.sandboxReadonlyLong")}
+                    </option>
+                    <option value="custom_image">{t("settings.sandboxCustomLong")}</option>
+                  </select>
+                  <Button
+                    type="button"
+                    variant="default"
+                    className="h-9 md:col-span-3"
+                    disabled={busyAction === "add-repo" || !newRepoName.trim()}
+                    onClick={() => {
+                      onAddRepo(newRepoName.trim(), {
+                        forgeType: newRepoForgeType,
+                        forgeApiBaseUrl: newRepoForgeUrl.trim() || undefined,
+                        reviewLanguage: newRepoReviewLang,
+                        sandboxMode: newRepoSandboxMode,
+                      });
+                      setNewRepoName("");
+                      setNewRepoForgeUrl("");
+                    }}
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>{t("common.add")}</span>
+                  </Button>
+                </div>
               </div>
 
               {/* Structured Repository Rows */}
@@ -740,6 +932,12 @@ export function SettingsConsole({
                         <span className="font-mono-code text-sm font-semibold text-foreground">
                           {r.full_name}
                         </span>
+                        <QuietBadge
+                          tone={r.forge_type === "gitlab" ? "amber" : "neutral"}
+                          className="font-mono-code uppercase"
+                        >
+                          {r.forge_type === "gitlab" ? "GitLab" : "GitHub"}
+                        </QuietBadge>
                         <QuietBadge
                           tone={r.pack_id !== "generic" ? "cobalt" : "neutral"}
                           className="font-mono-code"
@@ -994,77 +1192,233 @@ export function SettingsConsole({
             </section>
           )}
 
-          {/* SECTION 4: Sandboxes & Security */}
+          {/* SECTION 4: Sandboxes, Data Retention & Security Audit Log */}
           {currentSection === "sandboxes" && (
-            <section className="surface-card space-y-5 rounded-xl p-6">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
-                <div>
-                  <h2 className="text-base font-semibold text-foreground">
-                    {t("settings.workspacesSection", {
-                      count: activeWorkspaces.length,
-                    })}
-                  </h2>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {t("settings.sectionSandboxDesc")}
-                  </p>
+            <div className="space-y-6">
+              <section className="surface-card space-y-5 rounded-xl p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-foreground">
+                      {t("settings.workspacesSection", {
+                        count: activeWorkspaces.length,
+                      })}
+                    </h2>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {t("settings.sectionSandboxDesc")}
+                    </p>
+                  </div>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onReapExpiredWorkspaces}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>{t("settings.reapExpired")}</span>
+                  </Button>
                 </div>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={onReapExpiredWorkspaces}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>{t("settings.reapExpired")}</span>
-                </Button>
-              </div>
-
-              {activeWorkspaces.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
-                  {t("settings.noWorkspaces")}
-                </div>
-              ) : (
-                <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-                  {activeWorkspaces.map((ws) => (
-                    <div
-                      key={ws.id}
-                      className="flex items-center justify-between gap-3 px-4 py-3.5 text-sm"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono-code font-medium text-foreground">
-                            PR #{ws.pr_number}
-                          </span>
-                          <QuietBadge tone={workspaceTone(ws.status)} dot>
-                            {ws.status}
-                          </QuietBadge>
-                          <span className="font-mono-code text-xs text-muted-foreground">
-                            {ws.driver}
-                          </span>
-                        </div>
-                        <div className="mt-1 font-mono-code text-xs text-muted-foreground">
-                          {t("settings.remainingTtl", {
-                            ttl: formatCountdown(ws.remaining_ttl_seconds, locale),
-                          })}
-                        </div>
-                      </div>
-
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        disabled={busyAction === "ws-destroy"}
-                        onClick={() => onDestroyWorkspace(ws.id)}
+                {activeWorkspaces.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border py-10 text-center text-sm text-muted-foreground">
+                    {t("settings.noWorkspaces")}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                    {activeWorkspaces.map((ws) => (
+                      <div
+                        key={ws.id}
+                        className="flex items-center justify-between gap-3 px-4 py-3.5 text-sm"
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
-                        <span>{t("studio.destroy")}</span>
-                      </Button>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono-code font-medium text-foreground">
+                              PR #{ws.pr_number}
+                            </span>
+                            <QuietBadge tone={workspaceTone(ws.status)} dot>
+                              {ws.status}
+                            </QuietBadge>
+                            <span className="font-mono-code text-xs text-muted-foreground">
+                              {ws.driver}
+                            </span>
+                          </div>
+                          <div className="mt-1 font-mono-code text-xs text-muted-foreground">
+                            {t("settings.remainingTtl", {
+                              ttl: formatCountdown(ws.remaining_ttl_seconds, locale),
+                            })}
+                          </div>
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={busyAction === "ws-destroy"}
+                          onClick={() => onDestroyWorkspace(ws.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                          <span>{t("studio.destroy")}</span>
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Data Retention & Pruning */}
+              <section className="surface-card space-y-4 rounded-xl p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Database className="h-4 w-4 text-[var(--ai-accent)]" />
+                      <h2 className="text-base font-semibold text-foreground">
+                        {t("settings.retentionTitle")}
+                      </h2>
                     </div>
-                  ))}
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {t("settings.retentionDesc")}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={pruningData}
+                    onClick={handlePruneRetention}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>
+                      {pruningData ? t("settings.pruning") : t("settings.pruneNowBtn")}
+                    </span>
+                  </Button>
                 </div>
-              )}
-            </section>
+
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="w-60 space-y-1">
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings.retentionDaysLabel")}
+                    </span>
+                    <Input
+                      type="number"
+                      min={7}
+                      max={3650}
+                      value={retentionDays}
+                      onChange={(e) => setRetentionDays(e.target.value)}
+                      className="h-8.5 font-mono-code text-xs"
+                    />
+                  </label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busyAction === "save-settings"}
+                    onClick={() =>
+                      onSaveSettings({
+                        retention_days: Math.max(
+                          7,
+                          Math.min(3650, Number(retentionDays || "90"))
+                        ),
+                      })
+                    }
+                  >
+                    {busyAction === "save-settings"
+                      ? t("common.saving")
+                      : t("settings.saveSettings")}
+                  </Button>
+                </div>
+              </section>
+
+              {/* Security & Governance Audit Log */}
+              <section className="surface-card space-y-4 rounded-xl p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
+                      <h2 className="text-base font-semibold text-foreground">
+                        {t("settings.auditTitle")}
+                      </h2>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {t("settings.auditDesc")}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label={t("settings.auditColAction")}
+                      value={auditActionFilter}
+                      onChange={(e) => setAuditActionFilter(e.target.value)}
+                      className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                    >
+                      <option value="">{t("settings.auditAllActions")}</option>
+                      <option value="SETTINGS_UPDATED">SETTINGS_UPDATED</option>
+                      <option value="REPO_ADDED">REPO_ADDED</option>
+                      <option value="USER_ROLE_UPDATED">USER_ROLE_UPDATED</option>
+                      <option value="RETENTION_PRUNED">RETENTION_PRUNED</option>
+                      <option value="PR_APPROVED">PR_APPROVED</option>
+                      <option value="PR_MERGED">PR_MERGED</option>
+                    </select>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={auditLoading}
+                      onClick={() => void loadAuditLogs(auditActionFilter)}
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${auditLoading ? "animate-spin" : ""}`}
+                      />
+                    </Button>
+                  </div>
+                </div>
+
+                {auditLogs.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
+                    {t("settings.auditEmpty")}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-border">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border bg-rail/60 text-muted-foreground">
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.auditColTime")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.auditColActor")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.auditColAction")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.auditColSummary")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {auditLogs.map((row) => (
+                          <tr key={row.id} className="hover:bg-accent/30">
+                            <td className="whitespace-nowrap px-3.5 py-2.5 font-mono-code tabular-nums text-muted-foreground">
+                              {new Date(row.created_at).toLocaleString()}
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5 font-mono-code text-foreground">
+                              @{row.actor_login}
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5">
+                              <QuietBadge tone="cobalt" className="font-mono-code">
+                                {row.action}
+                              </QuietBadge>
+                            </td>
+                            <td className="px-3.5 py-2.5 text-muted-foreground">
+                              {row.summary}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           {/* SECTION 5: Built-In Skill Packs */}

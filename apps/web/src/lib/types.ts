@@ -97,6 +97,9 @@ export interface UserProfile {
   github_scopes?: string;
   has_personal_pat?: boolean;
   personal_pat_scopes?: string;
+  has_gitlab_pat?: boolean;
+  gitlab_base_url?: string | null;
+  gitlab_username?: string | null;
   rate_limit_remaining?: number;
   github_repo_permissions: Record<string, string>;
   can_manage_platform: boolean;
@@ -593,6 +596,11 @@ export interface TenantSettingsData {
   has_custom_sub2api_key: boolean;
   has_platform_sub2api_key: boolean;
   model_overrides: Record<string, string>;
+  fallback_llm_provider_preset?: string;
+  fallback_llm_base_url?: string;
+  has_fallback_llm_key?: boolean;
+  fallback_llm_tier?: "economy" | "balanced" | "deep";
+  retention_days?: number;
   daily_budget_usd?: number | null;
   monthly_budget_usd?: number | null;
   budget_alert_ratio?: number;
@@ -702,4 +710,17 @@ export interface AnalyticsSummaryData {
   daily_series: AnalyticsDailyPoint[];
   rule_leaderboard: AnalyticsRuleRow[];
   by_repository: AnalyticsRepoRow[];
+}
+
+export interface AuditLogItem {
+  id: string;
+  actor_user_id?: string | null;
+  actor_login: string;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  summary: string;
+  metadata?: Record<string, unknown>;
+  ip_address?: string | null;
+  created_at: string;
 }
