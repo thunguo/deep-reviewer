@@ -161,7 +161,7 @@ export function AppSidebar({
             </div>
             {!collapsed && (
               <span className="truncate text-sm font-semibold tracking-[-0.02em] text-foreground">
-                Seata-Go Review
+                DeepReviewer
               </span>
             )}
           </div>

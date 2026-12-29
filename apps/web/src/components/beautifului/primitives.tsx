@@ -264,7 +264,7 @@ export function AgentThinkingTrace({
             <div key={key} className="surface-card rounded-xl p-3.5">
               <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 <MessageSquare className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>Seata-Go 专家回复</span>
+                <span>AI 专家回复</span>
               </div>
               <RichMarkdown content={answerMarkdown} />
             </div>

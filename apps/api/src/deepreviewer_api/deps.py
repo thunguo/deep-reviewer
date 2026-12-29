@@ -13,13 +13,19 @@ from deepreviewer_worker.workflows import (
 )
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from reviewer_core.agent import MemoryFeedbackService, ReviewPipelineOrchestrator
+from reviewer_core.agent import (
+    MemoryFeedbackService,
+    ReviewPipelineOrchestrator,
+    resolve_effective_repo_role,
+)
 from reviewer_core.config import Settings, get_settings
+from reviewer_core.forge import GitHubForgeProvider, normalize_github_api_base
 from reviewer_core.github_gateway import GitHubGateway, check_user_github_repo_permission
 from reviewer_core.observability import TraceEventBus
 from reviewer_core.persistence import (
     DatabaseManager,
     GitHubCredential,
+    InstanceConfig,
     LangGraphPersistence,
     Repository,
     User,
@@ -186,12 +192,13 @@ def can_view_repository(user: User, repo: Repository) -> bool:
 
 
 def can_access_pr_for_user(user: User, repo: Repository, pr_author: str) -> bool:
-    """Enforce multi-tenant & community contributor PR visibility rules."""
+    """Enforce multi-tenant & community contributor PR visibility rules (with GitHub permission auto-mapping)."""
     if repo.tenant_id == user.id and is_admin_user(user):
         return True
     if not repo.is_community_shared:
         return repo.tenant_id == user.id
-    if is_maintainer_or_admin_user(user):
+    effective_role = resolve_effective_repo_role(user, repo)
+    if effective_role in {UserRole.ADMIN.value, UserRole.MAINTAINER.value}:
         return True
     return pr_author.strip().lower() == user.github_login.strip().lower()
 
@@ -223,6 +230,7 @@ async def get_optional_github_gateway(
     session: AsyncSession,
     *,
     prefer_pat: bool = False,
+    api_base_url: str | None = None,
 ) -> GitHubGateway | None:
     """Return a NoMergeGuardTransport-protected GitHubGateway bound strictly to `user`'s own GitHub token."""
     token = await get_user_own_decrypted_github_token(
@@ -230,7 +238,34 @@ async def get_optional_github_gateway(
     )
     if not token or token.startswith("gho_demo_"):
         return None
-    return GitHubGateway(token)
+    resolved_base = normalize_github_api_base(
+        api_base_url or container.settings.forge_api_base_url or None
+    )
+    return GitHubGateway(token, api_base=resolved_base)
+
+
+async def get_optional_forge_provider(
+    user: User,
+    repo: Repository,
+    container: AppContainer,
+    session: AsyncSession,
+    *,
+    prefer_pat: bool = False,
+) -> GitHubForgeProvider | None:
+    """Return a ForgeProvider bound strictly to `user`'s own token and `repo`'s forge base URL."""
+    token = await get_user_own_decrypted_github_token(
+        user, container, session, prefer_pat=prefer_pat
+    )
+    if not token or token.startswith("gho_demo_"):
+        return None
+    return GitHubForgeProvider(
+        token,
+        api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url or None,
+    )
+
+
+async def get_instance_config(session: AsyncSession) -> InstanceConfig | None:
+    return await session.get(InstanceConfig, "default")
 
 
 async def resolve_user_own_github_repo_permission(

@@ -22,6 +22,7 @@ from deepreviewer_api.routes import (
     prs,
     repositories,
     reviews,
+    setup,
     webhooks,
     workspaces,
 )
@@ -45,6 +46,31 @@ def create_app(
     async def lifespan(app: FastAPI):
         await container.db.create_tables()
         await container.persistence.setup()
+        # Ensure InstanceConfig singleton exists & log one-time Setup Token for fresh Solo installs
+        try:
+            async with container.db.session() as init_sess:
+                inst, generated_token = await setup.ensure_instance_config(
+                    init_sess, container.settings
+                )
+                if generated_token:
+                    logger.warning(
+                        "\n"
+                        "==================================================================\n"
+                        " DeepReviewer Solo Quickstart — One-Time Setup Token:\n"
+                        "   %s\n"
+                        " Open %s in your browser to finish 60-second setup.\n"
+                        "==================================================================",
+                        generated_token,
+                        container.settings.web_base_url,
+                    )
+                else:
+                    logger.info(
+                        "InstanceConfig ready (mode=%s, onboarding_completed=%s)",
+                        inst.deployment_mode,
+                        inst.onboarding_completed,
+                    )
+        except Exception as exc:
+            logger.warning("InstanceConfig initialization skipped: %s", exc)
         # Recover any orphaned QUEUED/RUNNING review runs left behind by an abrupt server restart
         try:
             async with container.db.session() as recovery_sess:
@@ -87,9 +113,9 @@ def create_app(
         await container.db.close()
 
     app = FastAPI(
-        title="DeepReviewer Cloud API",
-        version="0.2.0",
-        description="Community RBAC & Per-User OAuth DeepAgents Code Review Control Plane",
+        title="DeepReviewer API",
+        version="1.0.0",
+        description="Self-Hosted Zero-Webhook OSS AI Code Review Workbench",
         lifespan=lifespan,
     )
     app.add_middleware(
@@ -112,6 +138,7 @@ def create_app(
             "zero_trust_no_merge": True,
         }
 
+    app.include_router(setup.router)
     app.include_router(auth.router)
     app.include_router(admin.router)
     app.include_router(prs.router)

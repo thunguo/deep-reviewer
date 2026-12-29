@@ -1,8 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Box, Layers, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
+import {
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  DollarSign,
+  Layers,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Zap,
+} from "lucide-react";
+import { api } from "@/lib/api";
 import type {
+  LLMProviderPresetItem,
   RepositoryItem,
   SkillPackItem,
   TenantSettingsData,
@@ -16,9 +29,9 @@ import { Checkbox } from "@/components/ui/primitives";
 
 const AGENT_ROLE_LABELS: { key: string; label: string }[] = [
   { key: "chief_reviewer", label: "主控审查 (Chief Reviewer)" },
-  { key: "invariant_reviewer", label: "分布式事务不变量专家" },
-  { key: "static_auditor", label: "Go 规范与静态审计" },
-  { key: "e2e_engineer", label: "隔离沙箱测试与混沌验证" },
+  { key: "invariant_reviewer", label: "领域不变量深度专家" },
+  { key: "static_auditor", label: "规范与静态审计" },
+  { key: "e2e_engineer", label: "沙箱测试与验证" },
   { key: "conflict_specialist", label: "冲突消解与 CI 诊断" },
   { key: "rubric_grader", label: "Rubric 独立质检" },
 ];
@@ -29,7 +42,16 @@ interface SettingsConsoleProps {
   workspaces: WorkspaceItem[];
   settings?: TenantSettingsData;
   busyAction: string | null;
-  onAddRepo: (fullName: string, cloneUrl?: string) => void;
+  onAddRepo: (
+    fullName: string,
+    options?: {
+      cloneUrl?: string;
+      forgeApiBaseUrl?: string;
+      reviewLanguage?: "auto" | "en" | "zh";
+      sandboxMode?: "auto" | "custom_image" | "readonly_no_sandbox";
+    }
+  ) => void;
+  onUpdateRepo?: (repoId: string, payload: Record<string, unknown>) => void;
   onDeleteRepo: (repoId: string) => void;
   onSaveSettings: (payload: Record<string, unknown>) => void;
   onDestroyWorkspace: (wsId: string) => void;
@@ -43,72 +65,186 @@ export function SettingsConsole({
   settings,
   busyAction,
   onAddRepo,
+  onUpdateRepo,
   onDeleteRepo,
   onSaveSettings,
   onDestroyWorkspace,
   onReapExpiredWorkspaces,
 }: SettingsConsoleProps) {
+  const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
   const [newRepoName, setNewRepoName] = useState("");
-  const [newRepoCloneUrl, setNewRepoCloneUrl] = useState("");
+  const [newRepoForgeUrl, setNewRepoForgeUrl] = useState("");
+  const [newRepoReviewLang, setNewRepoReviewLang] = useState<"auto" | "en" | "zh">("auto");
+  const [newRepoSandboxMode, setNewRepoSandboxMode] = useState<
+    "auto" | "custom_image" | "readonly_no_sandbox"
+  >("auto");
 
-  const [sub2apiUrl, setSub2apiUrl] = useState("");
-  const [sub2apiKey, setSub2apiKey] = useState("");
+  const [providerPreset, setProviderPreset] = useState("custom");
+  const [llmTier, setLlmTier] = useState<"economy" | "balanced" | "deep">("balanced");
+  const [llmBaseUrl, setLlmBaseUrl] = useState("");
+  const [llmApiKey, setLlmApiKey] = useState("");
+  const [dailyBudget, setDailyBudget] = useState("");
+  const [monthlyBudget, setMonthlyBudget] = useState("");
+  const [contributorLimit, setContributorLimit] = useState("3");
   const [patrolCron, setPatrolCron] = useState("0 9 * * *");
   const [langfuseEnabled, setLangfuseEnabled] = useState(false);
   const [langsmithEnabled, setLangsmithEnabled] = useState(false);
   const [modelOverrides, setModelOverrides] = useState<Record<string, string>>({});
+  const [showAdvancedRoles, setShowAdvancedRoles] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [llmTestFeedback, setLlmTestFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [expandedPackId, setExpandedPackId] = useState<string | null>(null);
 
   useEffect(() => {
+    api
+      .listLLMPresets()
+      .then((res) => setPresets(res.presets))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (settings) {
-      setSub2apiUrl(settings.sub2api_base_url);
+      setProviderPreset(settings.llm_provider_preset || "custom");
+      setLlmTier(settings.llm_tier || "balanced");
+      setLlmBaseUrl(settings.llm_base_url || settings.sub2api_base_url || "");
       setPatrolCron(settings.default_patrol_cron);
       setLangfuseEnabled(settings.langfuse_enabled);
       setLangsmithEnabled(settings.langsmith_enabled);
       setModelOverrides(settings.model_overrides || {});
+      setDailyBudget(
+        settings.daily_budget_usd != null ? String(settings.daily_budget_usd) : ""
+      );
+      setMonthlyBudget(
+        settings.monthly_budget_usd != null ? String(settings.monthly_budget_usd) : ""
+      );
+      setContributorLimit(
+        settings.contributor_daily_review_limit != null
+          ? String(settings.contributor_daily_review_limit)
+          : "3"
+      );
     }
   }, [settings]);
 
   const activeWorkspaces = workspaces.filter((w) => w.status !== "DESTROYED");
 
+  function handleSelectPreset(id: string) {
+    setProviderPreset(id);
+    setLlmTestFeedback(null);
+    const found = presets.find((p) => p.id === id);
+    if (found) {
+      if (found.default_base_url) setLlmBaseUrl(found.default_base_url);
+      if (found.tiers?.[llmTier]) setModelOverrides(found.tiers[llmTier]);
+    }
+  }
+
+  function handleSelectTier(tier: "economy" | "balanced" | "deep") {
+    setLlmTier(tier);
+    const found = presets.find((p) => p.id === providerPreset);
+    if (found?.tiers?.[tier]) {
+      setModelOverrides(found.tiers[tier]);
+    }
+  }
+
+  async function handleTestConnectivity() {
+    setTestingLlm(true);
+    setLlmTestFeedback(null);
+    try {
+      const res = await api.testLLMConnectivity({
+        provider_preset: providerPreset,
+        base_url: llmBaseUrl.trim() || undefined,
+        api_key: llmApiKey.trim(),
+      });
+      setLlmTestFeedback({
+        ok: res.ok,
+        text: res.ok ? `连接正常 (${res.latency_ms}ms)` : res.detail,
+      });
+    } catch (e) {
+      setLlmTestFeedback({ ok: false, text: (e as Error).message });
+    } finally {
+      setTestingLlm(false);
+    }
+  }
+
+  const budget = settings?.budget_snapshot;
+
   return (
     <div className="mx-auto max-w-[1160px] space-y-7 px-7 py-7">
-      <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-        系统设置
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
+          系统设置
+        </h1>
+        {settings?.deployment_mode && (
+          <QuietBadge tone="cobalt">
+            {settings.deployment_mode === "solo" ? "单人极简模式 (Solo)" : "社区/团队模式 (Community)"}
+          </QuietBadge>
+        )}
+      </div>
 
-      {/* 1. Model Gateway & Per-Role Routing */}
+      {/* 1. Multi-Provider LLM Routing & Cost Guardrails */}
       <section className="surface-card space-y-5 rounded-xl p-6">
         <div className="flex items-center justify-between border-b border-border pb-4">
           <div className="flex items-center gap-2.5">
-            <Server className="h-4 w-4 text-[var(--ai-accent)]" />
+            <Cpu className="h-4 w-4 text-[var(--ai-accent)]" />
             <h2 className="text-base font-semibold text-foreground">
-              模型网关与巡检配置 (sub2api)
+              LLM 厂商预设、档位路由与巡检
             </h2>
           </div>
           <QuietBadge
             tone={
-              settings?.has_custom_sub2api_key || settings?.has_platform_sub2api_key
+              settings?.has_custom_llm_key || settings?.has_platform_sub2api_key
                 ? "emerald"
                 : "neutral"
             }
           >
-            {settings?.has_custom_sub2api_key
-              ? "已配置自定义密钥"
+            {settings?.has_custom_llm_key
+              ? "已加密存储自定义 Key"
               : settings?.has_platform_sub2api_key
-                ? "使用环境变量密钥"
-                : "本地确定性引擎"}
+                ? "使用环境变量 Key"
+                : "仅确定性引擎"}
           </QuietBadge>
+        </div>
+
+        {/* Provider Preset Pills */}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+          {(presets.length > 0
+            ? presets
+            : [
+                { id: "openai", name: "OpenAI" },
+                { id: "anthropic", name: "Anthropic" },
+                { id: "gemini", name: "Gemini" },
+                { id: "deepseek", name: "DeepSeek" },
+                { id: "openrouter", name: "OpenRouter" },
+                { id: "ollama", name: "Ollama" },
+                { id: "custom", name: "Custom" },
+              ]
+          ).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => handleSelectPreset(p.id)}
+              className={`rounded-lg border px-2.5 py-2 text-center text-xs font-medium transition-colors cursor-pointer ${
+                providerPreset === p.id
+                  ? "border-[var(--ai-accent)] bg-accent text-foreground"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {p.name.split(" ")[0]}
+            </button>
+          ))}
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div>
             <label className="mb-1.5 block text-[13px] font-medium text-foreground">
-              sub2api 地址
+              LLM Base URL
             </label>
             <Input
-              value={sub2apiUrl}
-              onChange={(e) => setSub2apiUrl(e.target.value)}
+              value={llmBaseUrl}
+              onChange={(e) => setLlmBaseUrl(e.target.value)}
+              placeholder="https://api.openai.com/v1"
               className="h-9 font-mono-code text-[13px]"
             />
           </div>
@@ -117,13 +253,25 @@ export function SettingsConsole({
             <label className="mb-1.5 block text-[13px] font-medium text-foreground">
               API Key
             </label>
-            <Input
-              type="password"
-              value={sub2apiKey}
-              onChange={(e) => setSub2apiKey(e.target.value)}
-              placeholder="留空保持不变"
-              className="h-9 font-mono-code text-[13px]"
-            />
+            <div className="flex gap-2">
+              <Input
+                type="password"
+                value={llmApiKey}
+                onChange={(e) => setLlmApiKey(e.target.value)}
+                placeholder="留空保持不变"
+                className="h-9 flex-1 font-mono-code text-[13px]"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={testingLlm}
+                onClick={handleTestConnectivity}
+              >
+                <Zap className="h-3.5 w-3.5" />
+                <span>{testingLlm ? "测速" : "测试"}</span>
+              </Button>
+            </div>
           </div>
 
           <div>
@@ -138,30 +286,129 @@ export function SettingsConsole({
           </div>
         </div>
 
-        {/* Real Per-Agent Model Routing */}
+        {llmTestFeedback && (
+          <div
+            className={`rounded-lg border px-3 py-2 text-xs ${
+              llmTestFeedback.ok
+                ? "border-[var(--tone-emerald)]/40 text-[var(--tone-emerald-fg)]"
+                : "border-[var(--tone-rose)]/40 text-[var(--tone-rose-fg)]"
+            }`}
+          >
+            {llmTestFeedback.text}
+          </div>
+        )}
+
+        {/* 3-Tier Quick Routing Selector */}
+        <div className="grid grid-cols-3 gap-2.5">
+          {(
+            [
+              { id: "economy", label: "省钱档 (Economy)", hint: "轻快模型为主" },
+              { id: "balanced", label: "均衡档 (Balanced)", hint: "效果与成本平衡" },
+              { id: "deep", label: "极致深度 (Deep)", hint: "旗舰推理拉满" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => handleSelectTier(t.id)}
+              className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                llmTier === t.id
+                  ? "border-[var(--ai-accent)] bg-accent"
+                  : "border-border bg-card hover:bg-accent/50"
+              }`}
+            >
+              <div className="text-xs font-semibold text-foreground">{t.label}</div>
+              <div className="mt-0.5 text-[11px] text-muted-foreground">{t.hint}</div>
+            </button>
+          ))}
+        </div>
+
+        {/* Budget & Contributor Quota Guardrails */}
+        <div className="rounded-xl border border-border bg-card/40 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+              <DollarSign className="h-4 w-4 text-[var(--ai-accent)]" />
+              <span>成本预算熔断与社区配额</span>
+            </div>
+            {budget && (
+              <span className="font-mono-code text-xs text-muted-foreground">
+                今日已耗 ${budget.daily_spent_usd.toFixed(4)} · 本月已耗 $
+                {budget.monthly_spent_usd.toFixed(4)}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs text-muted-foreground">
+                每日预算上限 (USD，留空不限)
+              </label>
+              <Input
+                value={dailyBudget}
+                onChange={(e) => setDailyBudget(e.target.value)}
+                placeholder="例如 5.0"
+                className="h-8.5 font-mono-code text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-muted-foreground">
+                每月预算上限 (USD，留空不限)
+              </label>
+              <Input
+                value={monthlyBudget}
+                onChange={(e) => setMonthlyBudget(e.target.value)}
+                placeholder="例如 50.0"
+                className="h-8.5 font-mono-code text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-muted-foreground">
+                贡献者每日手动审查上限 (0=不限)
+              </label>
+              <Input
+                value={contributorLimit}
+                onChange={(e) => setContributorLimit(e.target.value)}
+                className="h-8.5 font-mono-code text-xs"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible Advanced Per-Role Overrides */}
         <div>
-          <div className="mb-2.5 text-[13px] font-medium text-foreground">
-            智能体角色模型分配
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {AGENT_ROLE_LABELS.map((role) => (
-              <div key={role.key} className="space-y-1">
-                <label className="block text-xs text-muted-foreground">
-                  {role.label}
-                </label>
-                <Input
-                  value={modelOverrides[role.key] || ""}
-                  onChange={(e) =>
-                    setModelOverrides((prev) => ({
-                      ...prev,
-                      [role.key]: e.target.value,
-                    }))
-                  }
-                  className="h-8.5 font-mono-code text-xs"
-                />
-              </div>
-            ))}
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowAdvancedRoles((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            {showAdvancedRoles ? (
+              <ChevronDown className="h-4 w-4" />
+            ) : (
+              <ChevronRight className="h-4 w-4" />
+            )}
+            <span>高级设置：6 智能体角色精细模型覆盖</span>
+          </button>
+
+          {showAdvancedRoles && (
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {AGENT_ROLE_LABELS.map((role) => (
+                <div key={role.key} className="space-y-1">
+                  <label className="block text-xs text-muted-foreground">
+                    {role.label}
+                  </label>
+                  <Input
+                    value={modelOverrides[role.key] || ""}
+                    onChange={(e) =>
+                      setModelOverrides((prev) => ({
+                        ...prev,
+                        [role.key]: e.target.value,
+                      }))
+                    }
+                    className="h-8.5 font-mono-code text-xs"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
@@ -188,14 +435,19 @@ export function SettingsConsole({
             disabled={busyAction === "save-settings"}
             onClick={() => {
               onSaveSettings({
-                sub2api_base_url: sub2apiUrl,
-                sub2api_api_key: sub2apiKey.trim() || undefined,
+                llm_provider_preset: providerPreset,
+                llm_tier: llmTier,
+                llm_base_url: llmBaseUrl,
+                llm_api_key: llmApiKey.trim() || undefined,
                 default_patrol_cron: patrolCron,
                 model_overrides: modelOverrides,
+                daily_budget_usd: dailyBudget.trim() ? Number(dailyBudget) : 0,
+                monthly_budget_usd: monthlyBudget.trim() ? Number(monthlyBudget) : 0,
+                contributor_daily_review_limit: Number(contributorLimit || "3"),
                 langfuse_enabled: langfuseEnabled,
                 langsmith_enabled: langsmithEnabled,
               });
-              setSub2apiKey("");
+              setLlmApiKey("");
             }}
           >
             {busyAction === "save-settings" ? "保存中..." : "保存设置"}
@@ -209,31 +461,60 @@ export function SettingsConsole({
           接入仓库 ({repositories.length})
         </h2>
 
-        <div className="flex flex-col gap-2.5 sm:flex-row">
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
           <Input
             value={newRepoName}
             onChange={(e) => setNewRepoName(e.target.value)}
-            placeholder="owner/repo (例如 apache/incubator-seata-go-samples)"
-            className="h-9 sm:flex-1"
+            placeholder="owner/repo（例如 org/my-oss-project）"
+            className="h-9 md:col-span-4"
           />
           <Input
-            value={newRepoCloneUrl}
-            onChange={(e) => setNewRepoCloneUrl(e.target.value)}
-            placeholder="可选自定义 Clone 地址"
-            className="h-9 sm:w-72"
+            value={newRepoForgeUrl}
+            onChange={(e) => setNewRepoForgeUrl(e.target.value)}
+            placeholder="可选 GHES API 地址（默认 github.com）"
+            className="h-9 md:col-span-3 font-mono-code text-xs"
           />
+          <select
+            value={newRepoReviewLang}
+            onChange={(e) =>
+              setNewRepoReviewLang(e.target.value as "auto" | "en" | "zh")
+            }
+            className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
+          >
+            <option value="auto">发评语言: 自动</option>
+            <option value="en">发评语言: English</option>
+            <option value="zh">发评语言: 中文</option>
+          </select>
+          <select
+            value={newRepoSandboxMode}
+            onChange={(e) =>
+              setNewRepoSandboxMode(
+                e.target.value as "auto" | "custom_image" | "readonly_no_sandbox"
+              )
+            }
+            className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
+          >
+            <option value="auto">沙箱: 自动探测</option>
+            <option value="readonly_no_sandbox">沙箱: 免容器只读</option>
+            <option value="custom_image">沙箱: 自定义镜像</option>
+          </select>
           <Button
             type="button"
             variant="secondary"
+            className="md:col-span-1"
             disabled={busyAction === "add-repo" || !newRepoName.trim()}
             onClick={() => {
-              onAddRepo(newRepoName.trim(), newRepoCloneUrl.trim() || undefined);
+              onAddRepo(newRepoName.trim(), {
+                forgeApiBaseUrl: newRepoForgeUrl.trim() || undefined,
+                reviewLanguage: newRepoReviewLang,
+                sandboxMode: newRepoSandboxMode,
+              });
               setNewRepoName("");
-              setNewRepoCloneUrl("");
+              setNewRepoForgeUrl("");
             }}
           >
             <Plus className="h-4 w-4" />
-            <span>添加仓库</span>
+            <span>添加</span>
           </Button>
         </div>
 
@@ -241,14 +522,14 @@ export function SettingsConsole({
           {repositories.map((r) => (
             <div
               key={r.id}
-              className="flex items-center justify-between gap-4 px-4 py-3 text-sm"
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
             >
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <span className="font-mono-code font-medium text-foreground">
                   {r.full_name}
                 </span>
                 <QuietBadge
-                  tone={r.pack_id === "seata-go" ? "cobalt" : "neutral"}
+                  tone={r.pack_id !== "generic" ? "cobalt" : "neutral"}
                   className="font-mono-code"
                 >
                   {r.pack_id}
@@ -256,6 +537,32 @@ export function SettingsConsole({
                 <span className="text-xs text-muted-foreground">
                   主干 {r.default_branch}
                 </span>
+                {onUpdateRepo && (
+                  <>
+                    <select
+                      value={r.review_language || "auto"}
+                      onChange={(e) =>
+                        onUpdateRepo(r.id, { review_language: e.target.value })
+                      }
+                      className="h-7 rounded border border-border bg-background px-2 text-[11px]"
+                    >
+                      <option value="auto">发评: 自动</option>
+                      <option value="en">发评: EN</option>
+                      <option value="zh">发评: 中文</option>
+                    </select>
+                    <select
+                      value={r.sandbox_mode || "auto"}
+                      onChange={(e) =>
+                        onUpdateRepo(r.id, { sandbox_mode: e.target.value })
+                      }
+                      className="h-7 rounded border border-border bg-background px-2 text-[11px]"
+                    >
+                      <option value="auto">沙箱: 自动</option>
+                      <option value="readonly_no_sandbox">沙箱: 只读</option>
+                      <option value="custom_image">沙箱: 自定义</option>
+                    </select>
+                  </>
+                )}
               </div>
 
               {repositories.length > 1 && (

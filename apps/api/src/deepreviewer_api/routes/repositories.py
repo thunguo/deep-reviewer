@@ -1,10 +1,11 @@
-"""Repository directory (shared community + tenant repos) with Admin-only onboarding/mutation."""
+"""Repository directory (shared community + tenant repos) with Admin-only onboarding/mutation and GHES/language/sandbox settings."""
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from reviewer_core.forge import normalize_github_api_base
 from reviewer_core.persistence import Repository, User
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +36,15 @@ def _serialize_repo(repo: Repository) -> dict[str, Any]:
         "patrol_cron": repo.patrol_cron,
         "auto_publish_reviews": repo.auto_publish_reviews,
         "is_community_shared": repo.is_community_shared,
+        "forge_type": repo.forge_type or "github",
+        "forge_api_base_url": repo.forge_api_base_url,
+        "review_language": repo.review_language or "auto",
+        "sandbox_mode": repo.sandbox_mode or "auto",
+        "sandbox_image_override": repo.sandbox_image_override,
+        "auto_review_enabled": bool(repo.auto_review_enabled),
+        "webhook_enabled": bool(repo.webhook_enabled),
+        "has_webhook_secret": bool(repo.encrypted_webhook_secret),
+        "contributor_daily_limit": repo.contributor_daily_limit,
         "clone_url": repo.clone_url,
         "created_at": repo.created_at.isoformat(),
     }
@@ -78,6 +88,18 @@ async def create_repository(
         return {"repository": _serialize_repo(existing)}
 
     pack = container.pack_registry.resolve_for_repo(full_name, preferred_pack_id=req.pack_id)
+    forge_base = req.forge_api_base_url.strip() if req.forge_api_base_url else None
+    clone_host = "https://github.com"
+    if forge_base:
+        norm = normalize_github_api_base(forge_base)
+        if norm.endswith("/api/v3"):
+            clone_host = norm[: -len("/api/v3")]
+    enc_wh_secret = (
+        container.cipher.encrypt(req.webhook_secret.strip(), associated_data=f"repo:{full_name}")
+        if req.webhook_secret and req.webhook_secret.strip()
+        else None
+    )
+
     repo = Repository(
         tenant_id=user.id,
         owner=owner,
@@ -89,7 +111,16 @@ async def create_repository(
         patrol_cron=req.patrol_cron,
         auto_publish_reviews=req.auto_publish_reviews,
         is_community_shared=req.is_community_shared,
-        clone_url=req.clone_url or f"https://github.com/{full_name}.git",
+        forge_type=req.forge_type,
+        forge_api_base_url=forge_base,
+        review_language=req.review_language,
+        sandbox_mode=req.sandbox_mode,
+        sandbox_image_override=(req.sandbox_image_override or "").strip() or None,
+        auto_review_enabled=req.auto_review_enabled,
+        webhook_enabled=req.webhook_enabled,
+        encrypted_webhook_secret=enc_wh_secret,
+        contributor_daily_limit=req.contributor_daily_limit,
+        clone_url=req.clone_url or f"{clone_host}/{full_name}.git",
     )
     session.add(repo)
     await session.flush()
@@ -101,6 +132,7 @@ async def update_repository(
     repo_id: str,
     req: UpdateRepoRequest,
     user: Annotated[User, Depends(require_admin)],
+    container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
     repo = await session.get(Repository, repo_id)
@@ -116,6 +148,26 @@ async def update_repository(
         repo.patrol_cron = req.patrol_cron
     if req.auto_publish_reviews is not None:
         repo.auto_publish_reviews = req.auto_publish_reviews
+    if req.is_community_shared is not None:
+        repo.is_community_shared = req.is_community_shared
+    if req.forge_api_base_url is not None:
+        repo.forge_api_base_url = req.forge_api_base_url.strip() or None
+    if req.review_language is not None:
+        repo.review_language = req.review_language
+    if req.sandbox_mode is not None:
+        repo.sandbox_mode = req.sandbox_mode
+    if req.sandbox_image_override is not None:
+        repo.sandbox_image_override = req.sandbox_image_override.strip() or None
+    if req.auto_review_enabled is not None:
+        repo.auto_review_enabled = req.auto_review_enabled
+    if req.webhook_enabled is not None:
+        repo.webhook_enabled = req.webhook_enabled
+    if req.webhook_secret is not None and req.webhook_secret.strip():
+        repo.encrypted_webhook_secret = container.cipher.encrypt(
+            req.webhook_secret.strip(), associated_data=f"repo:{repo.full_name}"
+        )
+    if req.contributor_daily_limit is not None:
+        repo.contributor_daily_limit = req.contributor_daily_limit
     await session.flush()
     return {"repository": _serialize_repo(repo)}
 
@@ -144,7 +196,9 @@ async def list_repo_pulls(
     repo = await session.get(Repository, repo_id)
     if repo is None or not can_view_repository(user, repo):
         raise HTTPException(status_code=404, detail="Repository not found")
-    gw = await get_optional_github_gateway(user, container, session)
+    gw = await get_optional_github_gateway(
+        user, container, session, api_base_url=repo.forge_api_base_url
+    )
     if gw is None:
         return {"pulls": [], "source": "no_live_github_token"}
     async with gw:
@@ -158,9 +212,10 @@ async def list_repo_pulls(
                 "author": p.author,
                 "html_url": p.html_url,
                 "base_branch": p.base_branch,
+                "head_branch": p.head_branch,
                 "head_sha": p.head_sha,
                 "draft": p.draft,
-                "mergeable": p.mergeable,
+                "labels": p.labels,
                 "updated_at": p.updated_at,
             }
             for p in pulls

@@ -7,6 +7,12 @@ from reviewer_core.agent.auto_reviewer import (
     run_proactive_auto_review_batch,
     sync_open_prs_for_repository,
 )
+from reviewer_core.agent.budget_guard import (
+    BudgetSnapshot,
+    check_contributor_daily_quota,
+    evaluate_instance_budget,
+    resolve_effective_repo_role,
+)
 from reviewer_core.agent.ci_diagnoser import (
     compute_ci_failure_fingerprint,
     diagnose_pr_ci_and_persist,
@@ -47,6 +53,14 @@ from reviewer_core.agent.pr_digest import (
     is_pr_digest_fresh,
     normalize_pr_digest,
 )
+from reviewer_core.agent.provider_presets import (
+    PROVIDER_PRESETS,
+    LLMTier,
+    ProviderPreset,
+    get_provider_preset,
+    resolve_tier_models,
+    serialize_provider_presets,
+)
 from reviewer_core.agent.review_planner import (
     IncrementalReviewScope,
     PRReviewPlan,
@@ -65,14 +79,18 @@ from reviewer_core.agent.schemas import (
 )
 
 __all__ = [
+    "PROVIDER_PRESETS",
     "AgentRole",
+    "BudgetSnapshot",
     "ChunkedObservationMaskingMiddleware",
     "FindingItem",
     "IncrementalReviewScope",
+    "LLMTier",
     "MemoryFeedbackService",
     "ModelRouterConfig",
     "ModelRouterFactory",
     "PRReviewPlan",
+    "ProviderPreset",
     "ReviewPipelineOrchestrator",
     "ReviewReportOutput",
     "ReviewTier",
@@ -87,15 +105,18 @@ __all__ = [
     "build_deterministic_pr_digest",
     "build_pr_context_bundle",
     "build_pr_review_plan",
+    "check_contributor_daily_quota",
     "compute_ci_failure_fingerprint",
     "compute_incremental_review_scope",
     "compute_verdict_and_scorecard",
     "diagnose_pr_ci_and_persist",
+    "evaluate_instance_budget",
     "extract_pr_digest_from_llm_markdown",
     "format_preflight_facts_block",
     "generate_pr_digest_and_persist",
     "generate_pr_semantic_digest",
     "generate_semantic_conflict_draft",
+    "get_provider_preset",
     "is_ci_diagnosis_fresh",
     "is_hard_deterministic_finding",
     "is_pr_digest_fresh",
@@ -106,8 +127,11 @@ __all__ = [
     "push_conflict_draft_to_pr_branch",
     "reconcile_closed_or_merged_prs",
     "resolve_best_repo_github_token",
+    "resolve_effective_repo_role",
+    "resolve_tier_models",
     "run_deterministic_pack_audit",
     "run_proactive_auto_review_batch",
+    "serialize_provider_presets",
     "strip_generated_diff_noise",
     "sync_open_prs_for_repository",
 ]

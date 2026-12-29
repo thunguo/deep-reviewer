@@ -7,6 +7,44 @@ export interface DevAccountItem {
   github_repo_permissions: Record<string, string>;
 }
 
+export interface SetupStatusData {
+  deployment_mode: "solo" | "community";
+  onboarding_completed: boolean;
+  requires_setup_token: boolean;
+  github_oauth_configured: boolean;
+  enable_dev_auth: boolean;
+  has_llm_key: boolean;
+  has_repo: boolean;
+  default_ui_language: "auto" | "zh-CN" | "en-US";
+  version: string;
+}
+
+export interface LLMProviderPresetItem {
+  id: string;
+  name: string;
+  description: string;
+  protocol: "openai" | "anthropic" | "google_genai" | "multi";
+  default_base_url: string;
+  requires_api_key: boolean;
+  supports_prompt_cache_key: boolean;
+  supports_reasoning_effort: boolean;
+  tiers: Record<"economy" | "balanced" | "deep", Record<string, string>>;
+}
+
+export interface BudgetSnapshotData {
+  daily_spent_usd: number;
+  monthly_spent_usd: number;
+  daily_budget_usd?: number | null;
+  monthly_budget_usd?: number | null;
+  alert_ratio: number;
+  daily_alert: boolean;
+  monthly_alert: boolean;
+  daily_exceeded: boolean;
+  monthly_exceeded: boolean;
+  alert_triggered: boolean;
+  exceeded: boolean;
+}
+
 export interface AuthConfigData {
   github_oauth_enabled: boolean;
   enable_dev_auth: boolean;
@@ -37,6 +75,9 @@ export interface UserProfile {
   email?: string | null;
   avatar_url?: string | null;
   role: UserRole;
+  role_override?: UserRole | null;
+  ui_language?: "auto" | "zh-CN" | "en-US";
+  is_local_solo_owner?: boolean;
   github_connected?: boolean;
   github_scopes?: string;
   has_personal_pat?: boolean;
@@ -56,8 +97,10 @@ export interface AdminUserItem {
   email?: string | null;
   avatar_url?: string | null;
   role: UserRole;
+  role_override?: UserRole | null;
   github_connected: boolean;
   github_repo_permissions: Record<string, string>;
+  github_permissions_synced_at?: string | null;
   created_at: string;
 }
 
@@ -72,6 +115,15 @@ export interface RepositoryItem {
   patrol_cron: string;
   auto_publish_reviews: boolean;
   is_community_shared?: boolean;
+  forge_type?: string;
+  forge_api_base_url?: string | null;
+  review_language?: "auto" | "en" | "zh";
+  sandbox_mode?: "auto" | "custom_image" | "readonly_no_sandbox";
+  sandbox_image_override?: string | null;
+  auto_review_enabled?: boolean;
+  webhook_enabled?: boolean;
+  has_webhook_secret?: boolean;
+  contributor_daily_limit?: number | null;
   clone_url?: string | null;
   created_at: string;
 }
@@ -509,10 +561,22 @@ export interface PatrolReportItem {
 }
 
 export interface TenantSettingsData {
+  deployment_mode?: "solo" | "community";
+  onboarding_completed?: boolean;
+  llm_provider_preset?: string;
+  llm_tier?: "economy" | "balanced" | "deep";
+  llm_base_url?: string;
   sub2api_base_url: string;
+  has_custom_llm_key?: boolean;
   has_custom_sub2api_key: boolean;
   has_platform_sub2api_key: boolean;
   model_overrides: Record<string, string>;
+  daily_budget_usd?: number | null;
+  monthly_budget_usd?: number | null;
+  budget_alert_ratio?: number;
+  budget_snapshot?: BudgetSnapshotData;
+  contributor_daily_review_limit?: number;
+  default_ui_language?: "auto" | "zh-CN" | "en-US";
   default_patrol_cron: string;
   auto_publish_patrol_comments: boolean;
   langfuse_enabled: boolean;

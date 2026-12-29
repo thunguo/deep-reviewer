@@ -12,6 +12,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -91,7 +92,13 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     role: Mapped[str] = mapped_column(String(32), default=UserRole.CONTRIBUTOR.value)
+    role_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ui_language: Mapped[str] = mapped_column(String(16), default="auto")
+    is_local_solo_owner: Mapped[bool] = mapped_column(Boolean, default=False)
     github_repo_permissions_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    github_permissions_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
@@ -156,6 +163,15 @@ class Repository(Base):
     patrol_cron: Mapped[str] = mapped_column(String(64), default="0 9 * * *")
     auto_publish_reviews: Mapped[bool] = mapped_column(Boolean, default=False)
     is_community_shared: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    forge_type: Mapped[str] = mapped_column(String(24), default="github")
+    forge_api_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    review_language: Mapped[str] = mapped_column(String(16), default="auto")
+    sandbox_mode: Mapped[str] = mapped_column(String(32), default="auto")
+    sandbox_image_override: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    auto_review_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    webhook_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    encrypted_webhook_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    contributor_daily_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     clone_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
@@ -270,6 +286,9 @@ class ReviewRun(Base):
     rubric_evaluations_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     trace_url: Mapped[str | None] = mapped_column(String(600), nullable=True)
     token_usage_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    review_language_used: Mapped[str] = mapped_column(String(16), default="en")
+    sandbox_mode_used: Mapped[str] = mapped_column(String(32), default="docker_isolated_pod")
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     published_review_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     published_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -375,3 +394,98 @@ class TraceEvent(Base):
     title: Mapped[str] = mapped_column(String(300), default="")
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class InstanceConfig(Base):
+    """Singleton instance-level configuration for Solo / Community dual-mode deployment."""
+
+    __tablename__ = "instance_configs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default="default")
+    deployment_mode: Mapped[str] = mapped_column(String(24), default="solo")
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    solo_password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    setup_token_hash: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    llm_provider_preset: Mapped[str] = mapped_column(String(48), default="custom")
+    llm_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    encrypted_llm_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    llm_tier: Mapped[str] = mapped_column(String(24), default="balanced")
+    model_overrides_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    daily_budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    monthly_budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    budget_alert_ratio: Mapped[float] = mapped_column(Float, default=0.8)
+    contributor_daily_review_limit: Mapped[int] = mapped_column(Integer, default=3)
+    default_ui_language: Mapped[str] = mapped_column(String(16), default="auto")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class RepoSkillProfile(Base):
+    """Per-repository domain skill profile loaded from `.deepreviewer/` or AI Auto-Bootstrap."""
+
+    __tablename__ = "repo_skill_profiles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    source: Mapped[str] = mapped_column(String(32), default="builtin_pack")
+    repo_config_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pack_yaml: Mapped[str] = mapped_column(Text, default="")
+    rubric_markdown: Mapped[str] = mapped_column(Text, default="")
+    skills_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    detected_languages_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    bootstrap_status: Mapped[str] = mapped_column(String(24), default="IDLE")
+    bootstrap_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bootstrap_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    bootstrapped_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class NotificationChannel(Base):
+    """Outbound high-signal notification webhook channel (Slack, Discord, Feishu, Telegram, Generic)."""
+
+    __tablename__ = "notification_channels"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    repository_id: Mapped[str | None] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    channel_type: Mapped[str] = mapped_column(String(32))
+    encrypted_target_url: Mapped[str] = mapped_column(Text)
+    encrypted_signing_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    events_json: Mapped[list[str]] = mapped_column(
+        JSON, default=lambda: ["review_draft_ready", "patrol_summary", "budget_alert"]
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class NotificationDelivery(Base):
+    """Idempotent outbound notification delivery audit log."""
+
+    __tablename__ = "notification_deliveries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    channel_id: Mapped[str] = mapped_column(
+        ForeignKey("notification_channels.id", ondelete="CASCADE"), index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(160), unique=True)
+    event_type: Mapped[str] = mapped_column(String(48))
+    status: Mapped[str] = mapped_column(String(24), default="PENDING")
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload_preview_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

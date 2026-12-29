@@ -27,6 +27,7 @@ import { CommandPalette } from "@/components/CommandPalette";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { GitHubPATDialog } from "@/components/GitHubPATDialog";
 import { LoginScreen } from "@/components/LoginScreen";
+import { OnboardingWizard } from "@/components/OnboardingWizard";
 import { PatrolDashboard } from "@/components/PatrolDashboard";
 import { PullRequestDirectory } from "@/components/PullRequestDirectory";
 import { ReviewStudio } from "@/components/ReviewStudio";
@@ -137,6 +138,11 @@ export function WorkbenchApp() {
   const authConfigQuery = useQuery({
     queryKey: ["auth-config"],
     queryFn: () => api.getAuthConfig(),
+  });
+
+  const setupStatusQuery = useQuery({
+    queryKey: ["setup-status"],
+    queryFn: () => api.getSetupStatus(),
   });
 
   const meQuery = useQuery({
@@ -263,6 +269,32 @@ export function WorkbenchApp() {
     }
   };
 
+  const handleSoloLogin = async (password: string) => {
+    setBusyAction("login");
+    try {
+      const res = await api.soloLogin(password);
+      qc.clear();
+      setStoredToken(res.access_token);
+      setToken(res.access_token);
+      setSelectedPrId(null);
+      setSelectedRunHistoryId(null);
+      setActiveView("prs");
+      toast.success(`已登录 @${res.github_login}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOnboardingComplete = (accessToken: string) => {
+    qc.clear();
+    setStoredToken(accessToken);
+    setToken(accessToken);
+    setSelectedPrId(null);
+    setSelectedRunHistoryId(null);
+    setActiveView("prs");
+    toast.success("DeepReviewer 实例初始化完成");
+  };
+
   const handleSyncPullRequests = async () => {
     setBusyAction("sync-prs");
     try {
@@ -373,7 +405,7 @@ export function WorkbenchApp() {
     if (!activePr) return;
     setBusyAction(`ci-diag-${activePr.id}`);
     try {
-      const prompt = `请针对本 PR 的 CI 失败项「${checkName}」分析失败根因，并结合本次 PR 的代码变更和 Seata-Go 仓库规范给出具体的代码或配置修复建议。${
+      const prompt = `请针对本 PR 的 CI 失败项「${checkName}」分析失败根因，并结合本次 PR 的代码变更和当前仓库规范给出具体的代码或配置修复建议。${
         detailText ? `\n\n失败详情：\n${detailText}` : ""
       }`;
       const res = await api.askPullRequestQuestion(
@@ -708,17 +740,44 @@ export function WorkbenchApp() {
     }
   };
 
-  const handleAddRepo = async (fullName: string, cloneUrl?: string) => {
+  const handleAddRepo = async (
+    fullName: string,
+    options?: {
+      cloneUrl?: string;
+      forgeApiBaseUrl?: string;
+      reviewLanguage?: "auto" | "en" | "zh";
+      sandboxMode?: "auto" | "custom_image" | "readonly_no_sandbox";
+    }
+  ) => {
     setBusyAction("add-repo");
     try {
       const res = await api.createRepo({
         full_name: fullName,
-        clone_url: cloneUrl,
+        clone_url: options?.cloneUrl,
+        forge_api_base_url: options?.forgeApiBaseUrl,
+        review_language: options?.reviewLanguage,
+        sandbox_mode: options?.sandboxMode,
       });
       await qc.invalidateQueries({ queryKey: ["repos"] });
       toast.success(`已添加仓库 ${res.repository.full_name}`);
     } catch (e) {
       toast.error(`添加失败: ${(e as Error).message}`);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleUpdateRepo = async (
+    repoId: string,
+    payload: Record<string, unknown>
+  ) => {
+    setBusyAction(`update-repo-${repoId}`);
+    try {
+      const res = await api.updateRepo(repoId, payload);
+      await qc.invalidateQueries({ queryKey: ["repos"] });
+      toast.success(`已更新仓库 ${res.repository.full_name} 配置`);
+    } catch (e) {
+      toast.error(`更新失败: ${(e as Error).message}`);
     } finally {
       setBusyAction(null);
     }
@@ -758,12 +817,30 @@ export function WorkbenchApp() {
   }
 
   if (!token || !user) {
+    const setupStatus = setupStatusQuery.data;
+    if (
+      setupStatus &&
+      !setupStatus.onboarding_completed &&
+      setupStatus.deployment_mode === "solo" &&
+      !authConfigQuery.data?.enable_dev_auth
+    ) {
+      return (
+        <OnboardingWizard
+          darkTheme={darkTheme}
+          onToggleTheme={toggleTheme}
+          onCompleted={handleOnboardingComplete}
+        />
+      );
+    }
+
     return (
       <LoginScreen
         darkTheme={darkTheme}
         authConfig={authConfigQuery.data}
+        setupStatus={setupStatus}
         onToggleTheme={toggleTheme}
         onPersonaLogin={handlePersonaLogin}
+        onSoloLogin={handleSoloLogin}
         isBusy={busyAction === "login"}
       />
     );
@@ -821,7 +898,7 @@ export function WorkbenchApp() {
 
       {/* Mobile Compact Header (< lg) */}
       <header className="flex items-center justify-between gap-2 border-b border-border bg-background px-4 py-3 lg:hidden">
-        <span className="text-sm font-semibold">Seata-Go Review</span>
+        <span className="text-sm font-semibold">DeepReviewer</span>
 
         <div className="flex items-center gap-1.5">
           <Button
@@ -1011,6 +1088,7 @@ export function WorkbenchApp() {
               settings={settingsQuery.data}
               busyAction={busyAction}
               onAddRepo={handleAddRepo}
+              onUpdateRepo={handleUpdateRepo}
               onDeleteRepo={handleDeleteRepo}
               onSaveSettings={handleSaveSettings}
               onDestroyWorkspace={(wsId) => handleWorkspaceAction(wsId, "destroy")}

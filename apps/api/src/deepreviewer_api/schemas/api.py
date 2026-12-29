@@ -8,19 +8,58 @@ from pydantic import BaseModel, Field
 
 
 class DevLoginRequest(BaseModel):
-    github_login: str = "seata-admin"
-    name: str = "Seata-Go Platform Owner"
+    github_login: str = "admin"
+    name: str = "Platform Owner"
     role: str | None = None
     github_repo_permission: str | None = None
     seed_demo_data: bool = True
 
 
+class SoloSetupInitRequest(BaseModel):
+    setup_token: str = Field(..., min_length=6, max_length=256)
+    admin_password: str = Field(..., min_length=8, max_length=128)
+    github_pat: str = Field(..., min_length=12, max_length=400)
+    forge_api_base_url: str | None = None
+    llm_provider_preset: str = "openai"
+    llm_base_url: str | None = None
+    llm_api_key: str = ""
+    llm_tier: str = Field(default="balanced", pattern="^(economy|balanced|deep)$")
+    first_repo_full_name: str | None = None
+    default_ui_language: str = Field(default="auto", pattern="^(auto|zh-CN|en-US)$")
+
+
+class SoloLoginRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class UpgradeDeploymentModeRequest(BaseModel):
+    deployment_mode: str = Field(..., pattern="^(solo|community)$")
+    new_admin_password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class LLMTestRequest(BaseModel):
+    provider_preset: str = "openai"
+    base_url: str | None = None
+    api_key: str = ""
+    model_spec: str | None = None
+
+
+class UpdateUserPreferencesRequest(BaseModel):
+    ui_language: str = Field(..., pattern="^(auto|zh-CN|en-US)$")
+
+
 class UpdateUserRoleRequest(BaseModel):
     role: str = Field(..., pattern="^(admin|maintainer|contributor)$")
+    role_override: str | None = Field(default=None, pattern="^(admin|maintainer|contributor)?$")
     github_repo_permissions: dict[str, str] | None = None
 
 
 class UpdateSettingsRequest(BaseModel):
+    # Canonical v1.0 LLM & instance settings (legacy sub2api_* fields remain fully supported)
+    llm_provider_preset: str | None = None
+    llm_tier: str | None = Field(default=None, pattern="^(economy|balanced|deep)$")
+    llm_base_url: str | None = None
+    llm_api_key: str | None = None
     sub2api_base_url: str | None = None
     sub2api_api_key: str | None = None
     model_overrides: dict[str, str] | None = None
@@ -28,10 +67,15 @@ class UpdateSettingsRequest(BaseModel):
     auto_publish_patrol_comments: bool | None = None
     langfuse_enabled: bool | None = None
     langsmith_enabled: bool | None = None
+    daily_budget_usd: float | None = Field(default=None, ge=0.0)
+    monthly_budget_usd: float | None = Field(default=None, ge=0.0)
+    budget_alert_ratio: float | None = Field(default=None, ge=0.1, le=1.0)
+    contributor_daily_review_limit: int | None = Field(default=None, ge=0, le=500)
+    default_ui_language: str | None = Field(default=None, pattern="^(auto|zh-CN|en-US)$")
 
 
 class CreateRepoRequest(BaseModel):
-    full_name: str = Field(..., examples=["apache/incubator-seata-go"])
+    full_name: str = Field(..., examples=["owner/repo"])
     default_branch: str | None = None
     pack_id: str | None = None
     patrol_enabled: bool = True
@@ -39,6 +83,15 @@ class CreateRepoRequest(BaseModel):
     auto_publish_reviews: bool = False
     is_community_shared: bool = False
     clone_url: str | None = None
+    forge_type: str = Field(default="github", pattern="^(github)$")
+    forge_api_base_url: str | None = None
+    review_language: str = Field(default="auto", pattern="^(auto|en|zh)$")
+    sandbox_mode: str = Field(default="auto", pattern="^(auto|custom_image|readonly_no_sandbox)$")
+    sandbox_image_override: str | None = None
+    auto_review_enabled: bool = True
+    webhook_enabled: bool = False
+    webhook_secret: str | None = None
+    contributor_daily_limit: int | None = Field(default=None, ge=0, le=500)
 
 
 class UpdateRepoRequest(BaseModel):
@@ -47,6 +100,15 @@ class UpdateRepoRequest(BaseModel):
     patrol_enabled: bool | None = None
     patrol_cron: str | None = None
     auto_publish_reviews: bool | None = None
+    is_community_shared: bool | None = None
+    forge_api_base_url: str | None = None
+    review_language: str | None = Field(default=None, pattern="^(auto|en|zh)$")
+    sandbox_mode: str | None = Field(default=None, pattern="^(auto|custom_image|readonly_no_sandbox)$")
+    sandbox_image_override: str | None = None
+    auto_review_enabled: bool | None = None
+    webhook_enabled: bool | None = None
+    webhook_secret: str | None = None
+    contributor_daily_limit: int | None = Field(default=None, ge=0, le=500)
 
 
 class TriggerReviewRequest(BaseModel):
@@ -101,6 +163,32 @@ class AskPullRequestQuestionPayload(BaseModel):
 
 class ConflictPublishRequest(BaseModel):
     dry_run: bool = False
+
+
+class UpdateRepoProfileRequest(BaseModel):
+    pack_yaml: str | None = None
+    rubric_markdown: str | None = None
+    skills_json: list[dict[str, Any]] | None = None
+
+
+class CreateNotificationChannelRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    channel_type: str = Field(..., pattern="^(slack|discord|feishu|telegram|webhook)$")
+    target_url: str = Field(..., min_length=4, max_length=2000)
+    signing_secret: str | None = None
+    repository_id: str | None = None
+    events: list[str] = Field(
+        default_factory=lambda: ["review_draft_ready", "patrol_summary", "budget_alert"]
+    )
+    enabled: bool = True
+
+
+class UpdateNotificationChannelRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    target_url: str | None = Field(default=None, min_length=4, max_length=2000)
+    signing_secret: str | None = None
+    events: list[str] | None = None
+    enabled: bool | None = None
 
 
 class GenericActionResponse(BaseModel):

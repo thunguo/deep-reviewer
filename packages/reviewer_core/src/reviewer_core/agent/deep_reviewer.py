@@ -852,6 +852,8 @@ class ReviewPipelineOrchestrator:
         tenant_sub2api_url: str | None = None,
         tenant_sub2api_key: str | None = None,
         model_overrides: dict[str, str] | None = None,
+        provider_preset: str | None = None,
+        llm_tier: str | None = None,
         samples_local_dir: Path | None = None,
         run_live_llm: bool | None = None,
     ) -> ReviewRun:
@@ -1168,7 +1170,10 @@ class ReviewPipelineOrchestrator:
             should_call_llm = (
                 run_live_llm
                 if run_live_llm is not None
-                else bool((tenant_sub2api_key or self.settings.sub2api_api_key).strip())
+                else (
+                    bool((tenant_sub2api_key or self.settings.sub2api_api_key).strip())
+                    or (provider_preset or self.settings.llm_provider_preset) == "ollama"
+                )
             )
             if should_call_llm:
                 model_router = ModelRouterFactory.from_settings(
@@ -1176,6 +1181,8 @@ class ReviewPipelineOrchestrator:
                     tenant_base_url=tenant_sub2api_url,
                     tenant_api_key=tenant_sub2api_key,
                     role_overrides=model_overrides,
+                    provider_preset=provider_preset,
+                    llm_tier=llm_tier,
                 )
                 composite = build_composite_backend(
                     sandbox_backend=sandbox_backend,
@@ -1585,7 +1592,9 @@ class ReviewPipelineOrchestrator:
             review_run.scorecard_json = scorecard.model_dump()
             review_run.e2e_summary_json = e2e_summary
             review_run.rubric_evaluations_json = rubric_evals
-            review_run.token_usage_json = usage_tracker.to_dict()
+            usage_dict = usage_tracker.to_dict()
+            review_run.token_usage_json = usage_dict
+            review_run.estimated_cost_usd = float(usage_dict.get("estimated_cost_usd") or 0.0)
             review_run.summary_markdown = cleaned_llm_summary or self._render_deterministic_summary(
                 pack=pack,
                 review_run=review_run,
@@ -1619,6 +1628,9 @@ class ReviewPipelineOrchestrator:
             usage_snapshot = usage_tracker.to_dict()
             if usage_snapshot:
                 review_run.token_usage_json = usage_snapshot
+                review_run.estimated_cost_usd = float(
+                    usage_snapshot.get("estimated_cost_usd") or 0.0
+                )
             review_run.completed_at = datetime.now(UTC)
             await session.flush()
             await self.event_bus.emit(

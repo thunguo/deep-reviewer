@@ -24,7 +24,7 @@ interface GitHubPATDialogProps {
 }
 
 const CLASSIC_PAT_URL =
-  "https://github.com/settings/tokens/new?scopes=public_repo,workflow&description=Seata-Go-Review-Workbench";
+  "https://github.com/settings/tokens/new?scopes=public_repo,workflow&description=DeepReviewer-Workbench";
 
 export function GitHubPATDialog({
   open,

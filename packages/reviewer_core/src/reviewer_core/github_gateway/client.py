@@ -1738,6 +1738,7 @@ async def check_user_github_repo_permission(
     repo: str,
     *,
     access_token: str,
+    api_base: str = GITHUB_API_BASE,
 ) -> str:
     """Inspect the logged-in user's OWN GitHub repository permission (`admin` | `maintain` | `write` | `triage` | `read`)."""
     headers = {
@@ -1747,7 +1748,7 @@ async def check_user_github_repo_permission(
         "User-Agent": "DeepReviewer-Cloud/1.0",
     }
     guard = NoMergeGuardTransport()
-    async with httpx.AsyncClient(base_url=GITHUB_API_BASE, transport=guard, headers=headers, timeout=15.0) as client:
+    async with httpx.AsyncClient(base_url=api_base.rstrip("/"), transport=guard, headers=headers, timeout=15.0) as client:
         resp = await client.get(f"/repos/{owner}/{repo}")
         resp.raise_for_status()
         perms = resp.json().get("permissions") or {}

@@ -50,7 +50,9 @@ def validate_outbound_github_request(
 ) -> None:
     """Inspect every outbound HTTP request to GitHub and raise MergeOperationForbiddenError on policy violations."""
     method = request.method.upper()
-    path = request.url.path
+    raw_path = request.url.path
+    # Normalize GitHub Enterprise Server `/api/v3` prefix so Zero-Trust guards cover GHES identically
+    path = raw_path[len("/api/v3") :] if raw_path.lower().startswith("/api/v3/") else raw_path
 
     # 1. Block REST PR merge endpoints (PUT/POST/PATCH /repos/{o}/{r}/pulls/{n}/merge)
     if _REST_PR_MERGE_PATH_RE.match(path):

@@ -17,9 +17,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "DeepReviewer — Apache Seata-Go & Multi-Repo Code Review Cloud",
+  title: "DeepReviewer — Zero-Webhook Self-Hosted AI Code Review Workbench",
   description:
-    "Multi-tenant AI Code Review Workbench built on LangChain DeepAgents with 4-layer Zero-Trust No-Merge enforcement and Apache Seata-Go distributed transaction verification.",
+    "Self-hosted AI Code Review Workbench built on LangChain DeepAgents with Zero-Trust No-Merge enforcement, adaptive sandboxes, and authentic per-user GitHub identity.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

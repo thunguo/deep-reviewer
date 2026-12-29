@@ -16,7 +16,6 @@ from reviewer_core.github_gateway import (
     NoMergeGuardTransport,
     check_user_github_repo_permission,
     exchange_github_oauth_code,
-    fetch_public_or_authed_open_pulls,
 )
 from reviewer_core.github_gateway.client import GITHUB_API_BASE
 from reviewer_core.persistence import (
@@ -43,7 +42,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepreviewer_api.deps import AppContainer, get_container, get_current_user, get_db_session
-from deepreviewer_api.schemas.api import DevLoginRequest
+from deepreviewer_api.schemas.api import DevLoginRequest, UpdateUserPreferencesRequest
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 logger = logging.getLogger(__name__)
@@ -795,6 +794,9 @@ def _serialize_user_profile(user: User, cred: GitHubCredential | None) -> dict[s
         "email": user.email,
         "avatar_url": user.avatar_url,
         "role": user.role,
+        "role_override": user.role_override,
+        "ui_language": user.ui_language or "auto",
+        "is_local_solo_owner": bool(user.is_local_solo_owner),
         "github_connected": cred is not None,
         "github_scopes": cred.scopes if cred else "",
         "has_personal_pat": bool(cred and cred.encrypted_pat_token),
@@ -933,93 +935,38 @@ async def github_oauth_callback(
         session.add(TenantSetting(user_id=user.id, default_patrol_cron=cfg.default_patrol_cron))
     await session.flush()
 
-    # Bootstrap shared `apache/incubator-seata-go` repository on first OAuth admin login and sync real open PRs
-    shared_seata = (
-        await session.execute(
-            select(Repository)
-            .where(
-                Repository.full_name == "apache/incubator-seata-go",
-                Repository.is_community_shared.is_(True),
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if shared_seata is None and user.role == UserRole.ADMIN.value:
-        pack = container.pack_registry.resolve_for_repo("apache/incubator-seata-go")
-        shared_seata = Repository(
-            tenant_id=user.id,
-            owner="apache",
-            name="incubator-seata-go",
-            full_name="apache/incubator-seata-go",
-            default_branch="master",
-            pack_id=pack.pack_id,
-            patrol_enabled=True,
-            patrol_cron=cfg.default_patrol_cron,
-            is_community_shared=True,
-            clone_url="https://github.com/apache/incubator-seata-go.git",
-        )
-        session.add(shared_seata)
-        await session.flush()
-
-    if shared_seata is not None:
-        try:
-            real_perm = await check_user_github_repo_permission(
-                shared_seata.owner, shared_seata.name, access_token=access_token
-            )
-            perms = dict(user.github_repo_permissions_json or {})
-            perms[shared_seata.full_name] = real_perm
-            user.github_repo_permissions_json = perms
-        except Exception as exc:
-            logger.debug("Initial GitHub repo permission check skipped: %s", exc)
-
-        existing_pr_count = (
+    # Auto-sync user's real GitHub repository permissions across all configured community-shared repositories
+    shared_repos = list(
+        (
             await session.execute(
-                select(func.count())
-                .select_from(PullRequestRecord)
-                .where(PullRequestRecord.repository_id == shared_seata.id)
+                select(Repository).where(Repository.is_community_shared.is_(True))
             )
-        ).scalar_one()
-        if existing_pr_count == 0:
+        )
+        .scalars()
+        .all()
+    )
+    if shared_repos:
+        perms = dict(user.github_repo_permissions_json or {})
+        has_any_write = False
+        for repo in shared_repos:
             try:
-                live_snaps = await fetch_public_or_authed_open_pulls(
-                    shared_seata.owner,
-                    shared_seata.name,
-                    access_token=access_token,
-                    per_page=100,
-                    max_pages=10,
-                    request_timeout=12.0,
+                real_perm = await check_user_github_repo_permission(
+                    repo.owner, repo.name, access_token=access_token
                 )
-                for snap in live_snaps:
-                    session.add(
-                        PullRequestRecord(
-                            repository_id=shared_seata.id,
-                            pr_number=snap.number,
-                            title=snap.title,
-                            body=snap.body,
-                            author_login=snap.author,
-                            author_avatar_url=snap.author_avatar_url
-                            or f"https://avatars.githubusercontent.com/{snap.author}",
-                            state="merged" if snap.merged else snap.state,
-                            draft=snap.draft,
-                            html_url=snap.html_url,
-                            base_branch=snap.base_branch,
-                            base_sha=snap.base_sha,
-                            head_branch=snap.head_branch,
-                            head_sha=snap.head_sha,
-                            additions=snap.additions,
-                            deletions=snap.deletions,
-                            changed_files=snap.changed_files,
-                            has_conflict=(
-                                snap.mergeable is False or snap.mergeable_state == "dirty"
-                            ),
-                            ci_status=snap.ci_status_hint or "pending",
-                            ci_summary_json=snap.ci_summary_hint or {},
-                            labels_json=snap.labels,
-                            github_updated_at=snap.updated_at,
-                        )
-                    )
+                perms[repo.full_name] = real_perm
+                if real_perm in {"admin", "maintain", "write"}:
+                    has_any_write = True
             except Exception as exc:
-                logger.debug("Initial GitHub open PR sync skipped: %s", exc)
+                logger.debug("GitHub repo permission check skipped for %s: %s", repo.full_name, exc)
+        user.github_repo_permissions_json = perms
+        user.github_permissions_synced_at = datetime.now(UTC)
+        # Auto-promote to maintainer if user has real GitHub write/maintain/admin rights and no manual override
+        if (
+            user.role != UserRole.ADMIN.value
+            and not user.role_override
+            and has_any_write
+        ):
+            user.role = UserRole.MAINTAINER.value
         await session.flush()
 
     jwt_token = create_session_token(
@@ -1093,6 +1040,20 @@ async def get_me(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    return _serialize_user_profile(user, cred)
+
+
+@router.patch("/me/preferences")
+async def update_my_preferences(
+    req: UpdateUserPreferencesRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    user.ui_language = req.ui_language
+    await session.flush()
     cred = (
         await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
     ).scalar_one_or_none()

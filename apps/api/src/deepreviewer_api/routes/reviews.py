@@ -8,11 +8,13 @@ from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from reviewer_core.agent import check_contributor_daily_quota
 from reviewer_core.github_gateway import parse_unified_diff
 from reviewer_core.persistence import (
     ConflictResolution,
     FindingResolutionStatus,
     FindingStatus,
+    InstanceConfig,
     Repository,
     ReviewFinding,
     ReviewRun,
@@ -231,6 +233,19 @@ async def trigger_review(
             detail="社区贡献者 (contributor) 仅可对本人提交的 PR 发起审查。",
         )
 
+    inst = await session.get(InstanceConfig, "default")
+    allowed, used_today, daily_limit = await check_contributor_daily_quota(
+        session, user=user, repo=repo, instance_cfg=inst
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"今日社区贡献者审查配额已用完（{used_today}/{daily_limit}），"
+                "请明日再试或联系仓库 Maintainer。"
+            ),
+        )
+
     run = ReviewRun(
         tenant_id=repo.tenant_id,
         repository_id=repo.id,
@@ -260,7 +275,21 @@ async def trigger_review(
                 t_setting.encrypted_sub2api_key, associated_data=repo.tenant_id
             )
             if t_setting and t_setting.encrypted_sub2api_key
-            else None
+            else (
+                container.cipher.decrypt(
+                    inst.encrypted_llm_api_key, associated_data="instance:default"
+                )
+                if inst and inst.encrypted_llm_api_key
+                else None
+            )
+        )
+        resolved_base_url = (
+            (t_setting.sub2api_base_url if t_setting and t_setting.sub2api_base_url else None)
+            or (inst.llm_base_url if inst else None)
+        )
+        resolved_overrides = (
+            (t_setting.model_overrides_json if t_setting and t_setting.model_overrides_json else None)
+            or (inst.model_overrides_json if inst else None)
         )
         await container.orchestrator.execute_review_run(
             session,
@@ -269,9 +298,11 @@ async def trigger_review(
             repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
             pr_ref=req.pr_ref,
             pr_labels=pr_labels,
-            tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
+            tenant_sub2api_url=resolved_base_url,
             tenant_sub2api_key=custom_key,
-            model_overrides=t_setting.model_overrides_json if t_setting else None,
+            model_overrides=resolved_overrides,
+            provider_preset=inst.llm_provider_preset if inst else None,
+            llm_tier=inst.llm_tier if inst else None,
         )
 
     ws = await session.get(Workspace, run.workspace_id) if run.workspace_id else None

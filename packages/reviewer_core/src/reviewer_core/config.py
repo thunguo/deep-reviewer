@@ -1,4 +1,4 @@
-"""Centralized Pydantic v2 settings for DeepReviewer."""
+"""Centralized Pydantic v2 settings for DeepReviewer v1.0 (backward compatible with legacy SUB2API_* env vars)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -19,9 +19,10 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
-    # Core app
+    # Core app & deployment mode
     app_env: str = "development"
     app_secret_key: str = "dev-secret-key-change-in-production-32bytes"
     token_encryption_key: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
@@ -29,33 +30,50 @@ class Settings(BaseSettings):
     api_port: int = 8000
     web_base_url: str = "http://localhost:3000"
     api_base_url: str = "http://localhost:8000"
-    enable_dev_auth: bool = True
+    enable_dev_auth: bool = False
+    initial_setup_token: str = ""
+    default_ui_language: Literal["auto", "zh-CN", "en-US"] = "auto"
 
     # PostgreSQL (Unified: App + LangGraph Checkpointer/Store + DBOS)
     database_url: str = "postgresql+psycopg://deepreviewer:deepreviewer@localhost:5432/deepreviewer"
     langgraph_pg_uri: str = "postgresql://deepreviewer:deepreviewer@localhost:5432/deepreviewer"
     dbos_database_url: str = "postgresql://deepreviewer:deepreviewer@localhost:5432/deepreviewer"
 
-    # GitHub OAuth App & Platform Admin Bootstrap
+    # GitHub OAuth App (Community/Team mode) & Enterprise Forge
+    forge_api_base_url: str = ""
     github_oauth_client_id: str = ""
     github_oauth_client_secret: str = ""
     github_oauth_redirect_uri: str = "http://localhost:8000/api/auth/github/callback"
     github_webhook_secret: str = "dev-webhook-secret"
-    admin_github_logins: str = "seata-admin"
+    admin_github_logins: str = ""
+    contributor_daily_review_limit: int = 3
 
     @property
     def admin_login_set(self) -> set[str]:
         return {x.strip().lower() for x in self.admin_github_logins.split(",") if x.strip()}
 
-    # sub2api LLM Model Gateway
-    sub2api_base_url: str = "http://localhost:8080"
-    sub2api_api_key: str = ""
+    # Multi-provider LLM Gateway (supports canonical LLM_* and legacy SUB2API_* aliases)
+    llm_provider_preset: str = "custom"
+    llm_tier: Literal["economy", "balanced", "deep"] = "balanced"
+    sub2api_base_url: str = Field(
+        default="http://localhost:8080",
+        validation_alias=AliasChoices("LLM_BASE_URL", "SUB2API_BASE_URL"),
+    )
+    sub2api_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("LLM_API_KEY", "SUB2API_API_KEY"),
+    )
     model_chief_reviewer: str = "anthropic:claude-sonnet-4-6"
     model_invariant_reviewer: str = "anthropic:claude-sonnet-4-6"
     model_static_auditor: str = "openai:gpt-4.1-mini"
     model_e2e_engineer: str = "anthropic:claude-sonnet-4-6"
     model_conflict_specialist: str = "anthropic:claude-sonnet-4-6"
     model_rubric_grader: str = "anthropic:claude-sonnet-4-6"
+
+    # Cost budget guardrails
+    daily_budget_usd: float | None = None
+    monthly_budget_usd: float | None = None
+    budget_alert_ratio: float = 0.8
 
     # Sandbox & Workspace Runtime
     sandbox_driver: Literal["docker_isolated_pod", "opensandbox", "local_worktree"] = "docker_isolated_pod"
@@ -95,8 +113,16 @@ class Settings(BaseSettings):
     usd_to_cny_rate: float = 7.2
 
     @property
+    def llm_base_url(self) -> str:
+        return self.sub2api_base_url
+
+    @property
+    def llm_api_key(self) -> str:
+        return self.sub2api_api_key
+
+    @property
     def has_live_llm_key(self) -> bool:
-        return bool(self.sub2api_api_key.strip())
+        return bool(self.sub2api_api_key.strip()) or self.llm_provider_preset == "ollama"
 
 
 @lru_cache(maxsize=1)

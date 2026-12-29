@@ -1,30 +1,52 @@
 "use client";
 
-import { ArrowRight, GitBranch, Moon, Sun } from "lucide-react";
+import { useState } from "react";
+import { ArrowRight, GitBranch, Lock, Moon, Sun } from "lucide-react";
 import { API_BASE } from "@/lib/api";
-import type { AuthConfigData } from "@/lib/types";
+import type { AuthConfigData, SetupStatusData } from "@/lib/types";
 import { getRoleMeta } from "@/lib/format";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 interface LoginScreenProps {
   darkTheme: boolean;
   authConfig?: AuthConfigData;
+  setupStatus?: SetupStatusData;
   onToggleTheme: () => void;
   onPersonaLogin: (login: string, name: string) => void;
+  onSoloLogin: (password: string) => Promise<void>;
   isBusy: boolean;
 }
 
 export function LoginScreen({
   darkTheme,
   authConfig,
+  setupStatus,
   onToggleTheme,
   onPersonaLogin,
+  onSoloLogin,
   isBusy,
 }: LoginScreenProps) {
+  const [soloPassword, setSoloPassword] = useState("");
+  const [soloError, setSoloError] = useState<string | null>(null);
+
   const devAccounts = authConfig?.enable_dev_auth
     ? authConfig.dev_accounts
     : [];
+  const showSoloForm = setupStatus?.deployment_mode === "solo" && setupStatus?.onboarding_completed;
+  const showGithubOAuth = Boolean(authConfig?.github_oauth_enabled || !showSoloForm);
+
+  async function handleSoloSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSoloError(null);
+    if (!soloPassword) return;
+    try {
+      await onSoloLogin(soloPassword);
+    } catch (err) {
+      setSoloError(err instanceof Error ? err.message : "密码错误");
+    }
+  }
 
   return (
     <div className="relative flex min-h-screen flex-col items-center justify-center bg-shell px-4 text-foreground">
@@ -63,23 +85,50 @@ export function LoginScreen({
             </div>
 
             <h1 className="mt-4 text-lg font-semibold tracking-[-0.02em] text-foreground">
-              Seata-Go Review
+              DeepReviewer
             </h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              Apache Seata-Go 社区代码审查工作台
+              零 Webhook · 自带身份的开源 AI PR 审查工作台
             </p>
           </div>
 
+          {/* Solo Mode Password Sign-In */}
+          {showSoloForm && (
+            <form onSubmit={handleSoloSubmit} className="mt-6 space-y-3">
+              <div>
+                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>单人实例管理员密码</span>
+                </label>
+                <Input
+                  type="password"
+                  value={soloPassword}
+                  onChange={(e) => setSoloPassword(e.target.value)}
+                  placeholder="输入初始化时设置的密码"
+                  className="h-10"
+                />
+              </div>
+              {soloError && (
+                <div className="text-xs text-[var(--tone-rose-fg)]">{soloError}</div>
+              )}
+              <Button type="submit" disabled={isBusy || !soloPassword} className="h-10 w-full">
+                <span>{isBusy ? "登录中..." : "登录工作台"}</span>
+              </Button>
+            </form>
+          )}
+
           {/* Primary GitHub OAuth Sign-In */}
-          <div className="mt-6">
-            <a
-              href={`${API_BASE}/api/auth/github/login`}
-              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-            >
-              <GitBranch className="h-4 w-4" />
-              <span>使用 GitHub 账号登录</span>
-            </a>
-          </div>
+          {showGithubOAuth && authConfig?.github_oauth_enabled && (
+            <div className={showSoloForm ? "mt-4 border-t border-border pt-4" : "mt-6"}>
+              <a
+                href={`${API_BASE}/api/auth/github/login`}
+                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              >
+                <GitBranch className="h-4 w-4" />
+                <span>使用 GitHub 账号登录</span>
+              </a>
+            </div>
+          )}
 
           {/* Dev Quick Sign-In (Only rendered when backend ENABLE_DEV_AUTH=true) */}
           {devAccounts.length > 0 && (

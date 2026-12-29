@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from reviewer_core.agent.budget_guard import evaluate_instance_budget
 from reviewer_core.agent.ci_diagnoser import preserve_fresh_diagnosis
 from reviewer_core.agent.deep_reviewer import ReviewPipelineOrchestrator
 from reviewer_core.config import Settings
@@ -23,6 +24,7 @@ from reviewer_core.github_gateway import (
 from reviewer_core.persistence import (
     DatabaseManager,
     GitHubCredential,
+    InstanceConfig,
     PullRequestRecord,
     Repository,
     ReviewRun,
@@ -410,8 +412,31 @@ async def run_proactive_auto_review_batch(
     )
 
     async with db.session() as session:
+        inst = await session.get(InstanceConfig, "default")
+        budget = await evaluate_instance_budget(session, inst)
+        if budget.exceeded:
+            logger.warning(
+                "Auto-review paused: instance LLM budget exceeded (daily=$%.4f/%s, monthly=$%.4f/%s)",
+                budget.daily_spent_usd,
+                budget.daily_budget_usd,
+                budget.monthly_spent_usd,
+                budget.monthly_budget_usd,
+            )
+            return {
+                "enabled": True,
+                "budget_paused": True,
+                "budget": budget.to_dict(),
+                "reviewed_count": 0,
+                "reviewed_prs": [],
+                "skipped": 0,
+            }
+
         # Cache-affinity ordering: group by pack_id & repository so consecutive reviews hit the same 24h KV-cache
-        repo_stmt = select(Repository).order_by(Repository.pack_id.asc(), Repository.full_name.asc())
+        repo_stmt = (
+            select(Repository)
+            .where(Repository.auto_review_enabled.is_(True))
+            .order_by(Repository.pack_id.asc(), Repository.full_name.asc())
+        )
         if repository_id:
             repo_stmt = repo_stmt.where(Repository.id == repository_id)
         repos = list((await session.execute(repo_stmt)).scalars().all())
@@ -590,6 +615,7 @@ async def run_proactive_auto_review_batch(
                     repo_row = await exec_sess.get(Repository, repo.id)
                     if run_row is None or pr_row is None or repo_row is None:
                         continue
+                    inst_row = await exec_sess.get(InstanceConfig, "default")
                     t_setting = (
                         await exec_sess.execute(
                             select(TenantSetting).where(TenantSetting.user_id == repo_row.tenant_id)
@@ -600,7 +626,21 @@ async def run_proactive_auto_review_batch(
                             t_setting.encrypted_sub2api_key, associated_data=repo_row.tenant_id
                         )
                         if t_setting and t_setting.encrypted_sub2api_key
-                        else None
+                        else (
+                            cipher.decrypt(
+                                inst_row.encrypted_llm_api_key, associated_data="instance:default"
+                            )
+                            if inst_row and inst_row.encrypted_llm_api_key
+                            else None
+                        )
+                    )
+                    resolved_url = (
+                        (t_setting.sub2api_base_url if t_setting and t_setting.sub2api_base_url else None)
+                        or (inst_row.llm_base_url if inst_row else None)
+                    )
+                    resolved_overrides = (
+                        (t_setting.model_overrides_json if t_setting and t_setting.model_overrides_json else None)
+                        or (inst_row.model_overrides_json if inst_row else None)
                     )
                     gw = GitHubGateway(tok) if tok else None
                     try:
@@ -614,9 +654,11 @@ async def run_proactive_auto_review_batch(
                             pr_labels=pr_row.labels_json or [],
                             github_gateway=gw,
                             pr_timeline=pr_row.timeline_json or {},
-                            tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
+                            tenant_sub2api_url=resolved_url,
                             tenant_sub2api_key=custom_key,
-                            model_overrides=t_setting.model_overrides_json if t_setting else None,
+                            model_overrides=resolved_overrides,
+                            provider_preset=inst_row.llm_provider_preset if inst_row else None,
+                            llm_tier=inst_row.llm_tier if inst_row else None,
                         )
                     finally:
                         if gw is not None:

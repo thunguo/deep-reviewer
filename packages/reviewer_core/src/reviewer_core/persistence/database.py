@@ -97,6 +97,22 @@ class DatabaseManager:
                     ("pull_requests", "pr_digest_json", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS pr_digest_json JSON DEFAULT '{}'::json NOT NULL"),
                     ("pull_requests", "auto_review_eligible_reason", "ALTER TABLE pull_requests ADD COLUMN IF NOT EXISTS auto_review_eligible_reason VARCHAR(32)"),
                     ("review_runs", "pr_digest_json", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS pr_digest_json JSON DEFAULT '{}'::json NOT NULL"),
+                    ("users", "ui_language", "ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_language VARCHAR(16) DEFAULT 'auto' NOT NULL"),
+                    ("users", "is_local_solo_owner", "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_local_solo_owner BOOLEAN DEFAULT FALSE NOT NULL"),
+                    ("users", "role_override", "ALTER TABLE users ADD COLUMN IF NOT EXISTS role_override VARCHAR(32)"),
+                    ("users", "github_permissions_synced_at", "ALTER TABLE users ADD COLUMN IF NOT EXISTS github_permissions_synced_at TIMESTAMPTZ"),
+                    ("repositories", "forge_type", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS forge_type VARCHAR(24) DEFAULT 'github' NOT NULL"),
+                    ("repositories", "forge_api_base_url", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS forge_api_base_url VARCHAR(500)"),
+                    ("repositories", "review_language", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS review_language VARCHAR(16) DEFAULT 'auto' NOT NULL"),
+                    ("repositories", "sandbox_mode", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS sandbox_mode VARCHAR(32) DEFAULT 'auto' NOT NULL"),
+                    ("repositories", "sandbox_image_override", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS sandbox_image_override VARCHAR(255)"),
+                    ("repositories", "auto_review_enabled", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS auto_review_enabled BOOLEAN DEFAULT TRUE NOT NULL"),
+                    ("repositories", "webhook_enabled", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS webhook_enabled BOOLEAN DEFAULT FALSE NOT NULL"),
+                    ("repositories", "encrypted_webhook_secret", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS encrypted_webhook_secret TEXT"),
+                    ("repositories", "contributor_daily_limit", "ALTER TABLE repositories ADD COLUMN IF NOT EXISTS contributor_daily_limit INTEGER"),
+                    ("review_runs", "review_language_used", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS review_language_used VARCHAR(16) DEFAULT 'en' NOT NULL"),
+                    ("review_runs", "sandbox_mode_used", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS sandbox_mode_used VARCHAR(32) DEFAULT 'docker_isolated_pod' NOT NULL"),
+                    ("review_runs", "estimated_cost_usd", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS estimated_cost_usd DOUBLE PRECISION DEFAULT 0.0 NOT NULL"),
                 ]
                 for tbl, col, stmt in column_migrations:
                     if (tbl, col) not in existing_cols:

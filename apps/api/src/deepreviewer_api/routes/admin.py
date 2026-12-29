@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from reviewer_core.forge import normalize_github_api_base
 from reviewer_core.github_gateway import check_user_github_repo_permission
 from reviewer_core.persistence import GitHubCredential, Repository, User, UserRole
 from sqlalchemy import func, select
@@ -33,8 +35,14 @@ def _serialize_admin_user(user: User, has_cred: bool) -> dict[str, Any]:
         "email": user.email,
         "avatar_url": user.avatar_url,
         "role": user.role,
+        "role_override": user.role_override,
         "github_connected": has_cred,
         "github_repo_permissions": user.github_repo_permissions_json or {},
+        "github_permissions_synced_at": (
+            user.github_permissions_synced_at.isoformat()
+            if user.github_permissions_synced_at
+            else None
+        ),
         "created_at": user.created_at.isoformat(),
     }
 
@@ -79,6 +87,7 @@ async def update_platform_user_role(
             )
 
     target.role = req.role
+    target.role_override = (req.role_override or "").strip() or req.role
     if req.github_repo_permissions is not None:
         merged = dict(target.github_repo_permissions_json or {})
         merged.update(req.github_repo_permissions)
@@ -114,15 +123,25 @@ async def sync_user_github_repo_permissions(
     perms = dict(target.github_repo_permissions_json or {})
     source = "cached"
     if token and not token.startswith("gho_demo_"):
+        has_any_write = False
         for r in repos:
             try:
-                perms[r.full_name] = await check_user_github_repo_permission(
-                    r.owner, r.name, access_token=token
+                api_base = normalize_github_api_base(
+                    r.forge_api_base_url or container.settings.forge_api_base_url or None
                 )
+                perm = await check_user_github_repo_permission(
+                    r.owner, r.name, access_token=token, api_base=api_base
+                )
+                perms[r.full_name] = perm
+                if perm in {"admin", "maintain", "write"}:
+                    has_any_write = True
                 source = "github_live"
             except Exception as exc:
                 logger.debug("Permission check skipped for %s on %s: %s", target.github_login, r.full_name, exc)
         target.github_repo_permissions_json = perms
+        target.github_permissions_synced_at = datetime.now(UTC)
+        if target.role != UserRole.ADMIN.value and not target.role_override:
+            target.role = UserRole.MAINTAINER.value if has_any_write else UserRole.CONTRIBUTOR.value
         await session.flush()
 
     return {

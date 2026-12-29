@@ -44,7 +44,7 @@ export function AdminUsersView({
   onSyncPermissions,
 }: AdminUsersViewProps) {
   const primaryRepoName =
-    repositories[0]?.full_name || "apache/incubator-seata-go";
+    repositories[0]?.full_name || "owner/repo";
 
   return (
     <div className="mx-auto max-w-[1160px] space-y-6 px-7 py-7">

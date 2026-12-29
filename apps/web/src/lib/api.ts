@@ -3,6 +3,7 @@ import type {
   AuthConfigData,
   ConflictItem,
   FindingResolutionStatus,
+  LLMProviderPresetItem,
   PatrolReportItem,
   PullRequestDetailResponse,
   PullRequestItem,
@@ -10,6 +11,7 @@ import type {
   ReviewFindingItem,
   ReviewRunDetail,
   ReviewRunSummary,
+  SetupStatusData,
   SkillPackItem,
   TenantSettingsData,
   UserProfile,
@@ -68,9 +70,70 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  getSetupStatus: () => apiFetch<SetupStatusData>("/api/setup/status"),
+
+  initSoloInstance: (payload: {
+    setup_token: string;
+    admin_password: string;
+    github_pat: string;
+    forge_api_base_url?: string;
+    llm_provider_preset: string;
+    llm_base_url?: string;
+    llm_api_key: string;
+    llm_tier: "economy" | "balanced" | "deep";
+    first_repo_full_name?: string;
+    default_ui_language?: "auto" | "zh-CN" | "en-US";
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      access_token: string;
+      deployment_mode: string;
+      github_login: string;
+      first_repo?: { id: string; full_name: string; pack_id: string } | null;
+    }>("/api/setup/solo/init", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  soloLogin: (password: string) =>
+    apiFetch<{
+      ok: boolean;
+      access_token: string;
+      github_login: string;
+      deployment_mode: string;
+    }>("/api/auth/solo/login", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+
+  listLLMPresets: () =>
+    apiFetch<{ presets: LLMProviderPresetItem[] }>("/api/llm/presets"),
+
+  testLLMConnectivity: (payload: {
+    provider_preset: string;
+    base_url?: string;
+    api_key: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      status_code?: number;
+      latency_ms: number;
+      provider?: string;
+      detail: string;
+    }>("/api/llm/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateMyPreferences: (ui_language: "auto" | "zh-CN" | "en-US") =>
+    apiFetch<UserProfile>("/api/auth/me/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ ui_language }),
+    }),
+
   getAuthConfig: () => apiFetch<AuthConfigData>("/api/auth/config"),
 
-  devLogin: (github_login = "seata-admin", name = "Seata-Go Platform Owner") =>
+  devLogin: (github_login = "admin", name = "Platform Owner") =>
     apiFetch<{ access_token: string; user: UserProfile }>("/api/auth/dev-login", {
       method: "POST",
       body: JSON.stringify({ github_login, name, seed_demo_data: true }),
@@ -126,9 +189,22 @@ export const api = {
     default_branch?: string;
     pack_id?: string;
     clone_url?: string;
+    forge_api_base_url?: string;
+    review_language?: "auto" | "en" | "zh";
+    sandbox_mode?: "auto" | "custom_image" | "readonly_no_sandbox";
+    sandbox_image_override?: string;
+    auto_review_enabled?: boolean;
+    webhook_enabled?: boolean;
+    webhook_secret?: string;
+    is_community_shared?: boolean;
   }) =>
     apiFetch<{ repository: RepositoryItem }>("/api/repos", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateRepo: (repoId: string, payload: Record<string, unknown>) =>
+    apiFetch<{ repository: RepositoryItem }>(`/api/repos/${repoId}`, {
+      method: "PATCH",
       body: JSON.stringify(payload),
     }),
   deleteRepo: (repoId: string) =>
