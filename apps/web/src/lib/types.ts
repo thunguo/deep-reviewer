@@ -388,6 +388,10 @@ export interface ReviewRunSummary {
   trigger_source: string;
   status: string;
   merge_verdict: string;
+  sandbox_mode_used?: string | null;
+  review_language_used?: string | null;
+  repo_review_language?: string | null;
+  estimated_cost_usd?: number | null;
   scorecard: Record<string, number>;
   token_usage?: TokenUsageSummary;
   ci_summary: CISummary;
@@ -584,4 +588,31 @@ export interface TenantSettingsData {
   sandbox_driver: string;
   workspace_suspend_ttl_hours: number;
   zero_trust_no_merge: boolean;
+}
+
+export interface RepoSkillEntry {
+  name: string;
+  description: string;
+  path_triggers: string[];
+  content: string;
+}
+
+export interface RepoSkillProfileData {
+  repository_id: string;
+  full_name: string;
+  has_custom_profile: boolean;
+  source: string;
+  effective_pack_source: string;
+  effective_pack_id: string;
+  effective_pack_name: string;
+  pack_yaml: string;
+  rubric_md: string;
+  skills_json: RepoSkillEntry[];
+  detected_languages: string[];
+  detected_toolchain: string;
+  sandbox_mode: string;
+  default_sandbox_image?: string | null;
+  bootstrapped_at?: string | null;
+  updated_at?: string | null;
+  max_bootstrap_budget_usd: number;
 }

@@ -1,4 +1,4 @@
-"""Sandbox runtime and workspace lifecycle exports."""
+"""Sandbox runtime, adaptive toolchain detector, and workspace lifecycle exports."""
 
 from reviewer_core.sandbox.git_worktree import (
     ConflictPatchVerification,
@@ -12,13 +12,25 @@ from reviewer_core.sandbox.runtime import (
     LocalWorktreeRuntime,
     LocalWorktreeSandbox,
     OpenSandboxRuntime,
+    ReadonlyNoSandboxBackend,
+    ReadonlyNoSandboxRuntime,
     SandboxHandle,
     WorkspaceRuntime,
     build_workspace_runtime,
+    is_docker_available,
     sanitize_sandbox_env,
+)
+from reviewer_core.sandbox.toolchain import (
+    LANGUAGE_SANDBOX_IMAGES,
+    SandboxEffectiveMode,
+    SandboxPlan,
+    ToolchainFingerprint,
+    detect_repo_toolchain,
+    detect_sandbox_plan,
 )
 
 __all__ = [
+    "LANGUAGE_SANDBOX_IMAGES",
     "ConflictPatchVerification",
     "DockerIsolatedPodRuntime",
     "DockerPodSandbox",
@@ -27,9 +39,17 @@ __all__ = [
     "LocalWorktreeSandbox",
     "MergePreparationResult",
     "OpenSandboxRuntime",
+    "ReadonlyNoSandboxBackend",
+    "ReadonlyNoSandboxRuntime",
+    "SandboxEffectiveMode",
     "SandboxHandle",
+    "SandboxPlan",
+    "ToolchainFingerprint",
     "WorkspaceLifecycleService",
     "WorkspaceRuntime",
     "build_workspace_runtime",
+    "detect_repo_toolchain",
+    "detect_sandbox_plan",
+    "is_docker_available",
     "sanitize_sandbox_env",
 ]

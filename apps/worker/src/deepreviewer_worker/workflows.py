@@ -32,6 +32,7 @@ from reviewer_core.persistence import (
     PatrolReport,
     PullRequestRecord,
     Repository,
+    RepoSkillProfile,
     Workspace,
     WorkspaceStatus,
 )
@@ -60,7 +61,25 @@ class PatrolService:
         github_gateway: GitHubGateway | None = None,
         mock_prs: list[PullRequestSnapshot] | None = None,
     ) -> PatrolReport:
-        pack = self.pack_registry.resolve_for_repo(repository.full_name, preferred_pack_id=repository.pack_id)
+        profile_row = (
+            await session.execute(
+                select(RepoSkillProfile).where(RepoSkillProfile.repository_id == repository.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        bootstrapped_dict = (
+            {
+                "pack_yaml": profile_row.pack_yaml,
+                "rubric_md": profile_row.rubric_markdown,
+                "skills_json": profile_row.skills_json,
+            }
+            if profile_row is not None
+            else None
+        )
+        pack = self.pack_registry.resolve_effective_pack(
+            repository.full_name,
+            preferred_pack_id=repository.pack_id,
+            bootstrapped_profile=bootstrapped_dict,
+        )
 
         prs: list[PullRequestSnapshot] = []
         if mock_prs is not None:
@@ -110,8 +129,16 @@ class PatrolService:
             if ci_overall == "failing":
                 ci_failing_count += 1
 
-            rn_issues = validate_release_note_block(pr.body) if pack.pack_id == "seata-go" else []
-            wip_issues = validate_wip_title(pr.title, pr.labels) if pack.pack_id == "seata-go" else []
+            rn_issues = (
+                validate_release_note_block(pr.body)
+                if pack.manifest.has_norm_rule("release_note_block")
+                else []
+            )
+            wip_issues = (
+                validate_wip_title(pr.title, pr.labels)
+                if pack.manifest.has_norm_rule("wip_title_block")
+                else []
+            )
             if rn_issues:
                 missing_rn_count += 1
 

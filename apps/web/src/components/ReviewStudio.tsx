@@ -1112,6 +1112,12 @@ export function ReviewStudio({
 
               {renderApprovalBadge()}
 
+              {detail.sandbox_mode_used === "readonly_no_sandbox" && (
+                <span title="当前审查以无容器只读静态分析模式执行（未运行编译与测试沙箱）">
+                  <QuietBadge tone="amber">静态只读模式</QuietBadge>
+                </span>
+              )}
+
               {runHistory.length > 1 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>

@@ -100,6 +100,14 @@ class SkillPackManifest(BaseModel):
     norm_rules: list[NormRuleSpec] = Field(default_factory=list)
     protected_branches: list[str] = Field(default_factory=lambda: ["main", "master", "1.*", "2.*"])
 
+    def has_norm_rule(self, rule_type: str) -> bool:
+        """Check whether this pack declares a specific governance/static norm rule type."""
+        return any(r.rule_type == rule_type for r in self.norm_rules)
+
+    def get_norm_rules(self, rule_type: str) -> list[NormRuleSpec]:
+        """Return all declared norm rules of a given type."""
+        return [r for r in self.norm_rules if r.rule_type == rule_type]
+
 
 class LoadedSkillPack(BaseModel):
     """Fully materialized Domain Skill Pack ready to wire into DeepAgents."""
@@ -109,6 +117,8 @@ class LoadedSkillPack(BaseModel):
     skills: list[SkillEntry] = Field(default_factory=list)
     rubric_text: str = ""
     sidecar_profiles: dict[str, SidecarProfileSpec] = Field(default_factory=dict)
+    source: Literal["repo_config", "bootstrapped", "builtin_pack", "generic"] = "builtin_pack"
+    extra_instructions: str = ""
 
     @property
     def pack_id(self) -> str:

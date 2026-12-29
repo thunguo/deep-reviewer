@@ -1,6 +1,12 @@
 """DeepReviewer Pack SDK public exports."""
 
-from pack_sdk.loader import PackRegistry, parse_skill_frontmatter
+from pack_sdk.loader import (
+    PackRegistry,
+    discover_repo_instructions,
+    load_pack_from_dir,
+    load_pack_from_profile_dict,
+    parse_skill_frontmatter,
+)
 from pack_sdk.models import (
     CompanionRepoSpec,
     LoadedSkillPack,
@@ -31,6 +37,9 @@ __all__ = [
     "SkillEntry",
     "SkillPackManifest",
     "StaticFinding",
+    "discover_repo_instructions",
+    "load_pack_from_dir",
+    "load_pack_from_profile_dict",
     "parse_skill_frontmatter",
     "scan_go120_and_seata_invariants",
     "validate_asf_license_header",

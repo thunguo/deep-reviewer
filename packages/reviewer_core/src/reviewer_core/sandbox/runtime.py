@@ -262,6 +262,9 @@ class WorkspaceRuntime(abc.ABC):
         image: str,
         companion_mounts: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
+        mem_limit: str | None = None,
+        nano_cpus: int | None = None,
+        pids_limit: int | None = None,
     ) -> SandboxHandle: ...
 
     @abc.abstractmethod
@@ -340,6 +343,9 @@ class DockerIsolatedPodRuntime(WorkspaceRuntime):
         image: str,
         companion_mounts: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
+        mem_limit: str | None = None,
+        nano_cpus: int | None = None,
+        pids_limit: int | None = None,
     ) -> SandboxHandle:
         client = self._get_client()
         pause_img = self._ensure_image(self._pause_image)
@@ -399,8 +405,9 @@ class DockerIsolatedPodRuntime(WorkspaceRuntime):
             "working_dir": "/workspace/repo",
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
-            "mem_limit": "2g",
-            "pids_limit": 512,
+            "mem_limit": mem_limit or "1536m",
+            "nano_cpus": nano_cpus or 1_500_000_000,
+            "pids_limit": pids_limit or 256,
             "labels": {"deepreviewer.workspace_id": workspace_id, "deepreviewer.role": "workspace"},
         }
         if self._oci_runtime:
@@ -529,6 +536,9 @@ class OpenSandboxRuntime(WorkspaceRuntime):
         image: str,
         companion_mounts: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
+        mem_limit: str | None = None,
+        nano_cpus: int | None = None,
+        pids_limit: int | None = None,
     ) -> SandboxHandle:
         raise NotImplementedError(
             f"OpenSandbox cluster runtime configured for {self.server_url}; install `opensandbox` SDK and connect "
@@ -557,6 +567,136 @@ class OpenSandboxRuntime(WorkspaceRuntime):
         return None
 
 
+class ReadonlyNoSandboxBackend(LocalWorktreeSandbox):
+    """Tier-3 static-only read-only backend when Docker is unavailable or `readonly_no_sandbox` is selected.
+
+    Allows safe read-only file inspection and read-only git/search commands, while strictly refusing
+    all file mutations and arbitrary build/test/network execution.
+    """
+
+    _ALLOWED_READONLY_PREFIXES = (
+        "ls",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "find",
+        "grep",
+        "rg",
+        "pwd",
+        "stat",
+        "file",
+        "git status",
+        "git diff",
+        "git log",
+        "git show",
+        "git branch",
+        "git rev-parse",
+        "git ls-files",
+    )
+    _FORBIDDEN_SHELL_TOKENS = (">", ">>", "$(", "`", "&&", "||", ";", "\n")
+
+    @property
+    def id(self) -> str:
+        return f"readonly-no-sandbox:{self._workspace_id}"
+
+    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        stripped = command.strip()
+        if not stripped:
+            return ExecuteResponse(output="", exit_code=0, truncated=False)
+        if any(tok in stripped for tok in self._FORBIDDEN_SHELL_TOKENS):
+            return ExecuteResponse(
+                output=(
+                    "Read-only static mode (`readonly_no_sandbox`): shell chaining/redirection is disabled. "
+                    "Use `read_file`, `grep`, or single read-only commands."
+                ),
+                exit_code=126,
+                truncated=False,
+            )
+        segments = [seg.strip() for seg in stripped.split("|")]
+        for seg in segments:
+            if not any(seg == p or seg.startswith(p + " ") for p in self._ALLOWED_READONLY_PREFIXES):
+                return ExecuteResponse(
+                    output=(
+                        f"Read-only static mode (`readonly_no_sandbox`): command `{seg.split()[0]}` is disabled "
+                        "because container sandbox execution is not active. Continue review using static code inspection."
+                    ),
+                    exit_code=126,
+                    truncated=False,
+                )
+        return super().execute(stripped, timeout=min(timeout or 30, 30))
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
+        return [FileUploadResponse(path=path, error="permission_denied") for path, _ in files]
+
+
+class ReadonlyNoSandboxRuntime(WorkspaceRuntime):
+    """Tier-3 zero-Docker runtime backed by `ReadonlyNoSandboxBackend`."""
+
+    driver_name = "readonly_no_sandbox"
+
+    def provision(
+        self,
+        *,
+        workspace_id: str,
+        worktree_path: Path,
+        image: str,
+        companion_mounts: dict[str, str] | None = None,
+        extra_env: dict[str, str] | None = None,
+        mem_limit: str | None = None,
+        nano_cpus: int | None = None,
+        pids_limit: int | None = None,
+    ) -> SandboxHandle:
+        return SandboxHandle(
+            workspace_id=workspace_id,
+            driver=self.driver_name,
+            worktree_path=worktree_path,
+            container_id=f"readonly-{workspace_id[:12]}",
+        )
+
+    def get_sandbox_backend(self, handle: SandboxHandle) -> BaseSandbox:
+        return ReadonlyNoSandboxBackend(
+            workspace_id=handle.workspace_id,
+            worktree_path=handle.worktree_path,
+        )
+
+    def start_sidecar_profile(self, handle: SandboxHandle, profile: SidecarProfileSpec) -> list[dict[str, Any]]:
+        return [{"name": s.name, "status": "disabled_in_readonly_no_sandbox"} for s in profile.services]
+
+    def run_chaos_action(self, handle: SandboxHandle, service_name: str, action: str) -> str:
+        return "Chaos actions are unavailable in readonly_no_sandbox static mode."
+
+    def stop_sidecars(self, handle: SandboxHandle) -> None:
+        handle.active_sidecars = []
+
+    def suspend(self, handle: SandboxHandle) -> None:
+        self.stop_sidecars(handle)
+
+    def resume(self, handle: SandboxHandle) -> None:
+        return None
+
+    def destroy(self, handle: SandboxHandle) -> None:
+        self.stop_sidecars(handle)
+
+
+def is_docker_available(docker_host: str = "") -> bool:
+    """Quickly probe whether a Docker daemon is reachable for Tier 1/2 sandbox containers."""
+    try:
+        if docker_host:
+            client = docker.DockerClient(base_url=docker_host, timeout=3)
+        else:
+            orb_sock = Path.home() / ".orbstack/run/docker.sock"
+            if not os.environ.get("DOCKER_HOST") and orb_sock.exists():
+                client = docker.DockerClient(base_url=f"unix://{orb_sock}", timeout=3)
+            else:
+                client = docker.from_env(timeout=3)
+        client.ping()
+        client.close()
+        return True
+    except Exception:
+        return False
+
+
 class LocalWorktreeRuntime(WorkspaceRuntime):
     """Lightweight host-worktree runtime for fast tests/CI without requiring Docker images."""
 
@@ -570,6 +710,9 @@ class LocalWorktreeRuntime(WorkspaceRuntime):
         image: str,
         companion_mounts: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
+        mem_limit: str | None = None,
+        nano_cpus: int | None = None,
+        pids_limit: int | None = None,
     ) -> SandboxHandle:
         return SandboxHandle(
             workspace_id=workspace_id,
@@ -615,6 +758,8 @@ def build_workspace_runtime(
         return DockerIsolatedPodRuntime(docker_host=docker_host, oci_runtime=oci_runtime)
     if driver == "opensandbox":
         return OpenSandboxRuntime(server_url=opensandbox_url, api_key=opensandbox_api_key)
+    if driver == "readonly_no_sandbox":
+        return ReadonlyNoSandboxRuntime()
     return LocalWorktreeRuntime()
 
 

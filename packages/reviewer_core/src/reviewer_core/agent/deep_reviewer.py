@@ -90,12 +90,14 @@ from reviewer_core.persistence import (
     MergeVerdict,
     PullRequestRecord,
     Repository,
+    RepoSkillProfile,
     ReviewFinding,
     ReviewRun,
     ReviewStatus,
 )
 from reviewer_core.sandbox import (
     GitMirrorWorktreeManager,
+    ReadonlyNoSandboxBackend,
     SandboxHandle,
     WorkspaceLifecycleService,
     WorkspaceRuntime,
@@ -389,9 +391,14 @@ def build_deep_reviewer_agent(
         "followed by at most 3 bullet lines of what was verified. No greetings, no diff restatement, no essays."
     )
 
+    static_domain_parts: list[str] = []
+    if pack.pack_id == "seata-go":
+        static_domain_parts.append(_SEATA_GO_STATIC_INVARIANTS_CHEATSHEET)
+    if pack.extra_instructions:
+        static_domain_parts.append(pack.extra_instructions)
     static_domain_block = (
-        f"\n\n{_SEATA_GO_STATIC_INVARIANTS_CHEATSHEET}\n"
-        if pack.pack_id == "seata-go"
+        "\n\n" + "\n\n".join(static_domain_parts) + "\n"
+        if static_domain_parts
         else ""
     )
 
@@ -739,23 +746,31 @@ def run_deterministic_pack_audit(
     raw_findings: list[StaticFinding] = []
     affected_symbols: dict[str, list[str]] = {}
 
-    if pack.pack_id == "seata-go":
+    if pack.manifest.has_norm_rule("forbidden_paths"):
         raw_findings.extend(validate_changes_freeze(changed_paths))
+    if pack.manifest.has_norm_rule("release_note_block"):
         raw_findings.extend(validate_release_note_block(pr_body))
+    if pack.manifest.has_norm_rule("wip_title_block"):
         raw_findings.extend(validate_wip_title(pr_title, pr_labels))
 
-        for pf in parsed_files:
+    has_go_guard = pack.manifest.has_norm_rule("go_version_guard")
+    has_license_guard = pack.manifest.has_norm_rule("license_header")
+
+    for pf in parsed_files:
+        if has_go_guard:
             raw_findings.extend(scan_go120_and_seata_invariants(pf.path, pf.added_lines))
-            if worktree_path and not pf.is_removed:
-                full_path = worktree_path / pf.path
-                if full_path.exists() and full_path.is_file():
-                    content = full_path.read_text(encoding="utf-8", errors="ignore")
-                    if pf.is_added:
-                        raw_findings.extend(validate_asf_license_header(pf.path, content))
-                    if pf.path.endswith(".go") and pf.added_lines:
-                        syms = find_enclosing_go_symbols(content, [ln for ln, _ in pf.added_lines])
-                        if syms:
-                            affected_symbols[pf.path] = [f"{s.kind} {s.name} (L{s.start_line}-L{s.end_line})" for s in syms]
+        if worktree_path and not pf.is_removed:
+            full_path = worktree_path / pf.path
+            if full_path.exists() and full_path.is_file():
+                content = full_path.read_text(encoding="utf-8", errors="ignore")
+                if has_license_guard and pf.is_added:
+                    raw_findings.extend(validate_asf_license_header(pf.path, content))
+                if pf.path.endswith(".go") and pf.added_lines:
+                    syms = find_enclosing_go_symbols(content, [ln for ln, _ in pf.added_lines])
+                    if syms:
+                        affected_symbols[pf.path] = [
+                            f"{s.kind} {s.name} (L{s.start_line}-L{s.end_line})" for s in syms
+                        ]
 
     items = [
         FindingItem(
@@ -858,20 +873,30 @@ class ReviewPipelineOrchestrator:
         run_live_llm: bool | None = None,
     ) -> ReviewRun:
         """Run end-to-end review for `review_run`, always suspending workspace when done."""
-        pack = self.pack_registry.resolve_for_repo(repository.full_name, preferred_pack_id=repository.pack_id)
+        profile_row = (
+            await session.execute(
+                select(RepoSkillProfile)
+                .where(RepoSkillProfile.repository_id == repository.id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        bootstrapped_profile_dict = (
+            {
+                "pack_yaml": profile_row.pack_yaml,
+                "rubric_md": profile_row.rubric_markdown,
+                "skills_json": profile_row.skills_json,
+            }
+            if profile_row is not None
+            else None
+        )
+        pack = self.pack_registry.resolve_effective_pack(
+            repository.full_name,
+            preferred_pack_id=repository.pack_id,
+            bootstrapped_profile=bootstrapped_profile_dict,
+        )
         review_run.status = ReviewStatus.RUNNING.value
         review_run.started_at = datetime.now(UTC)
         await session.flush()
-
-        await self.event_bus.emit(
-            session,
-            review_run_id=review_run.id,
-            tenant_id=review_run.tenant_id,
-            event_type="stage",
-            agent_name="chief_reviewer",
-            title=f"Resolved Skill Pack `{pack.manifest.name}` ({len(pack.skills)} skills)",
-            payload={"pack_id": pack.pack_id, "skills": [s.name for s in pack.skills]},
-        )
 
         workspace = None
         usage_tracker = TokenUsageAccumulator(
@@ -904,12 +929,49 @@ class ReviewPipelineOrchestrator:
                 companion_mounts=companion_mounts,
                 extra_env=pack.manifest.sandbox.env_vars,
             )
+
+            # Re-resolve pack with checked-out worktree so `.deepreviewer/` and `AGENTS.md` take top priority
+            pack = self.pack_registry.resolve_effective_pack(
+                repository.full_name,
+                preferred_pack_id=repository.pack_id,
+                worktree_path=merge_res.worktree_path,
+                bootstrapped_profile=bootstrapped_profile_dict,
+            )
+
+            if handle.driver == "readonly_no_sandbox":
+                review_run.sandbox_mode_used = "readonly_no_sandbox"
+            elif handle.driver == "local_worktree":
+                review_run.sandbox_mode_used = "local_worktree"
+            elif repository.sandbox_image_override or pack.pack_id == "seata-go":
+                review_run.sandbox_mode_used = "custom_image"
+            else:
+                review_run.sandbox_mode_used = "auto_detected"
+
             review_run.workspace_id = workspace.id
             review_run.base_sha = merge_res.base_sha
             review_run.head_sha = merge_res.head_sha
             if merge_res.diff_against_base:
                 review_run.raw_diff = cap_unified_diff_cleanly(merge_res.diff_against_base)
             await session.flush()
+
+            await self.event_bus.emit(
+                session,
+                review_run_id=review_run.id,
+                tenant_id=review_run.tenant_id,
+                event_type="stage",
+                agent_name="chief_reviewer",
+                title=(
+                    f"Resolved Skill Pack `{pack.manifest.name}` "
+                    f"(source={pack.source}, {len(pack.skills)} skills, sandbox={review_run.sandbox_mode_used})"
+                ),
+                payload={
+                    "pack_id": pack.pack_id,
+                    "pack_source": pack.source,
+                    "has_repo_instructions": bool(pack.extra_instructions),
+                    "sandbox_mode_used": review_run.sandbox_mode_used,
+                    "skills": [s.name for s in pack.skills],
+                },
+            )
 
             await self.event_bus.emit(
                 session,
@@ -964,9 +1026,20 @@ class ReviewPipelineOrchestrator:
                 },
             )
 
-            # 4. Zero-Cost Deterministic Sandbox Pre-Flight (Go 1.20 build + go vet + go test -race + goimports)
-            sandbox_backend = self.runtime.get_sandbox_backend(handle)
-            e2e_summary: dict[str, Any] = {"executed": [], "passed": True}
+            # 4. Zero-Cost Deterministic Sandbox Pre-Flight (skipped cleanly in readonly_no_sandbox mode)
+            sandbox_backend: BaseSandbox = (
+                ReadonlyNoSandboxBackend(
+                    workspace_id=handle.workspace_id,
+                    worktree_path=handle.worktree_path,
+                )
+                if handle.driver == "readonly_no_sandbox"
+                else self.runtime.get_sandbox_backend(handle)
+            )
+            e2e_summary: dict[str, Any] = {
+                "executed": [],
+                "passed": True,
+                "sandbox_mode_used": review_run.sandbox_mode_used,
+            }
             go_build_output: str | None = None
             go_vet_output: str | None = None
             go_test_output: str | None = None
@@ -1029,7 +1102,7 @@ class ReviewPipelineOrchestrator:
                 changed_go_files = [
                     p for p in preflight_paths if p.endswith(".go") and not p.endswith(".pb.go")
                 ][:20]
-                if go_pkg_dirs and pack.pack_id == "seata-go":
+                if go_pkg_dirs and pack.pack_id == "seata-go" and handle.driver != "readonly_no_sandbox":
                     pkg_args = " ".join(go_pkg_dirs)
                     files_args = " ".join(changed_go_files)
                     go_cmd = (

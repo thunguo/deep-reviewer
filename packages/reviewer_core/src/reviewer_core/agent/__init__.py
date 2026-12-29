@@ -61,6 +61,12 @@ from reviewer_core.agent.provider_presets import (
     resolve_tier_models,
     serialize_provider_presets,
 )
+from reviewer_core.agent.repo_bootstrap import (
+    BOOTSTRAP_MAX_BUDGET_USD,
+    RepoBootstrapResult,
+    RepoBootstrapWorkflow,
+    build_deepreviewer_zip,
+)
 from reviewer_core.agent.review_planner import (
     IncrementalReviewScope,
     PRReviewPlan,
@@ -80,6 +86,10 @@ from reviewer_core.agent.schemas import (
 
 __all__ = [
     "PROVIDER_PRESETS",
+    "BOOTSTRAP_MAX_BUDGET_USD",
+    "RepoBootstrapResult",
+    "RepoBootstrapWorkflow",
+    "build_deepreviewer_zip",
     "AgentRole",
     "BudgetSnapshot",
     "ChunkedObservationMaskingMiddleware",

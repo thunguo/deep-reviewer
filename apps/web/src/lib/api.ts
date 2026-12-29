@@ -7,6 +7,8 @@ import type {
   PatrolReportItem,
   PullRequestDetailResponse,
   PullRequestItem,
+  RepoSkillEntry,
+  RepoSkillProfileData,
   RepositoryItem,
   ReviewFindingItem,
   ReviewRunDetail,
@@ -207,6 +209,59 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+  getRepoProfile: (repoId: string) =>
+    apiFetch<{ profile: RepoSkillProfileData }>(`/api/repos/${repoId}/profile`),
+  bootstrapRepoProfile: (
+    repoId: string,
+    payload: { use_live_llm?: boolean; local_repo_path?: string } = {}
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      summary: string;
+      used_llm: boolean;
+      estimated_cost_usd: number;
+      recommended_sandbox_image: string;
+      detected_manifests: string[];
+      detected_ci_files: string[];
+      detected_linters: string[];
+      profile: RepoSkillProfileData;
+    }>(`/api/repos/${repoId}/bootstrap`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateRepoProfile: (
+    repoId: string,
+    payload: {
+      pack_yaml: string;
+      rubric_md: string;
+      skills_json: RepoSkillEntry[];
+    }
+  ) =>
+    apiFetch<{ ok: boolean; profile: RepoSkillProfileData }>(
+      `/api/repos/${repoId}/profile`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
+  downloadRepoProfileZip: async (repoId: string, filename: string) => {
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/api/repos/${repoId}/profile/export`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new Error(`导出失败 (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   deleteRepo: (repoId: string) =>
     apiFetch<{ ok: boolean }>(`/api/repos/${repoId}`, { method: "DELETE" }),
 

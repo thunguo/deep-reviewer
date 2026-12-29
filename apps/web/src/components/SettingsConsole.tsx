@@ -10,10 +10,12 @@ import {
   Layers,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   Zap,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { RepoProfileEditor } from "@/components/RepoProfileEditor";
 import type {
   LLMProviderPresetItem,
   RepositoryItem,
@@ -97,6 +99,10 @@ export function SettingsConsole({
     text: string;
   } | null>(null);
   const [expandedPackId, setExpandedPackId] = useState<string | null>(null);
+  const [editingProfileRepo, setEditingProfileRepo] = useState<{
+    id: string;
+    fullName: string;
+  } | null>(null);
 
   useEffect(() => {
     api
@@ -565,17 +571,31 @@ export function SettingsConsole({
                 )}
               </div>
 
-              {repositories.length > 1 && (
+              <div className="flex items-center gap-1.5">
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => onDeleteRepo(r.id)}
-                  aria-label={`移除 ${r.full_name}`}
+                  variant="secondary"
+                  size="xs"
+                  onClick={() =>
+                    setEditingProfileRepo({ id: r.id, fullName: r.full_name })
+                  }
                 >
-                  <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+                  <span>AI 规范建档</span>
                 </Button>
-              )}
+
+                {repositories.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => onDeleteRepo(r.id)}
+                    aria-label={`移除 ${r.full_name}`}
+                  >
+                    <Trash2 className="h-4 w-4 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                  </Button>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -698,6 +718,11 @@ export function SettingsConsole({
           )}
         </section>
       </div>
+      <RepoProfileEditor
+        repoId={editingProfileRepo?.id || null}
+        repoFullName={editingProfileRepo?.fullName || ""}
+        onClose={() => setEditingProfileRepo(null)}
+      />
     </div>
   );
 }

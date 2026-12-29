@@ -12,7 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from reviewer_core.persistence.models import Repository, Workspace, WorkspaceStatus
 from reviewer_core.sandbox.git_worktree import GitMirrorWorktreeManager, MergePreparationResult
-from reviewer_core.sandbox.runtime import SandboxHandle, WorkspaceRuntime, arun_runtime_call
+from reviewer_core.sandbox.runtime import (
+    DockerIsolatedPodRuntime,
+    ReadonlyNoSandboxRuntime,
+    SandboxHandle,
+    WorkspaceRuntime,
+    arun_runtime_call,
+    is_docker_available,
+)
+from reviewer_core.sandbox.toolchain import SandboxPlan, detect_sandbox_plan
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +66,7 @@ class WorkspaceLifecycleService:
         pr_ref: str | None = None,
         companion_mounts: dict[str, str] | None = None,
         extra_env: dict[str, str] | None = None,
+        sandbox_mode_override: str | None = None,
     ) -> tuple[Workspace, SandboxHandle, MergePreparationResult]:
         """Activate a SUSPENDED workspace (warm resume) or provision/rehydrate a fresh one from latest base."""
         stmt = (
@@ -155,14 +164,57 @@ class WorkspaceLifecycleService:
                 pr_number=pr_number,
                 pr_ref=pr_ref,
             )
-            handle = await arun_runtime_call(
-                self.runtime.provision,
-                workspace_id=ws.id,
-                worktree_path=merge_res.worktree_path,
-                image=image,
-                companion_mounts=companion_mounts,
-                extra_env=extra_env,
+
+            # Resolve 3-tier adaptive sandbox plan once worktree is checked out
+            effective_sandbox_mode = sandbox_mode_override or getattr(repository, "sandbox_mode", "auto") or "auto"
+            docker_ok = True
+            if isinstance(self.runtime, DockerIsolatedPodRuntime):
+                docker_ok = await arun_runtime_call(is_docker_available, self.runtime._docker_host)
+
+            plan: SandboxPlan = detect_sandbox_plan(
+                merge_res.worktree_path,
+                repo_sandbox_mode=effective_sandbox_mode,
+                custom_image=getattr(repository, "sandbox_image_override", None),
+                pack_image=image,
+                docker_available=docker_ok,
             )
+
+            target_runtime: WorkspaceRuntime = self.runtime
+            if plan.mode == "readonly_no_sandbox":
+                target_runtime = ReadonlyNoSandboxRuntime()
+                ws.driver = target_runtime.driver_name
+
+            try:
+                handle = await arun_runtime_call(
+                    target_runtime.provision,
+                    workspace_id=ws.id,
+                    worktree_path=merge_res.worktree_path,
+                    image=plan.image,
+                    companion_mounts=companion_mounts,
+                    extra_env=extra_env,
+                    mem_limit=plan.mem_limit,
+                    nano_cpus=plan.nano_cpus,
+                    pids_limit=plan.pids_limit,
+                )
+            except Exception as prov_exc:
+                if isinstance(target_runtime, DockerIsolatedPodRuntime):
+                    logger.warning(
+                        "Docker sandbox provision failed for %s#%d (%s); falling back to readonly_no_sandbox",
+                        repository.full_name,
+                        pr_number,
+                        prov_exc,
+                    )
+                    fallback_rt = ReadonlyNoSandboxRuntime()
+                    ws.driver = fallback_rt.driver_name
+                    handle = await arun_runtime_call(
+                        fallback_rt.provision,
+                        workspace_id=ws.id,
+                        worktree_path=merge_res.worktree_path,
+                        image="none",
+                    )
+                else:
+                    raise
+
             ws.worktree_path = str(merge_res.worktree_path)
             ws.container_id = handle.container_id
             ws.pause_container_id = handle.pause_container_id
