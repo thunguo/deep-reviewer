@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from typing import Literal, cast
 
+from reviewer_core import __version__ as DEEPRV_VERSION
 from reviewer_core.cli.local_review import (
     FailOnLevel,
     LocalReviewOptions,
@@ -21,8 +22,20 @@ def build_parser() -> argparse.ArgumentParser:
         prog="deepreviewer",
         description="DeepReviewer CLI — Zero-DB, zero-Docker local & headless CI code review engine.",
     )
-    parser.add_argument("--version", action="version", version="deepreviewer 1.4.0")
+    parser.add_argument(
+        "--version", action="version", version=f"deepreviewer {DEEPRV_VERSION}"
+    )
     sub = parser.add_subparsers(dest="command")
+
+    db_mig = sub.add_parser(
+        "db-migrate",
+        help="Safely run Alembic migrations (auto-stamps legacy pre-Alembic databases before upgrading to head).",
+    )
+    db_mig.add_argument(
+        "--database-url",
+        default=None,
+        help="Override DATABASE_URL for migration target.",
+    )
 
     rev = sub.add_parser(
         "review",
@@ -114,6 +127,17 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "db-migrate":
+        from reviewer_core.config import get_settings
+        from reviewer_core.persistence.safe_migrate import run_safe_migrate
+
+        db_url = args.database_url or get_settings().database_url
+        res = run_safe_migrate(db_url)
+        print(
+            f"Safe migration complete: previous={res.previous_revision or 'none'}, "
+            f"stamped={res.stamped_baseline or 'none'}, current={res.current_revision}"
+        )
+        return 0
     if args.command != "review":
         parser.print_help()
         return 0

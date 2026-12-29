@@ -114,6 +114,14 @@ class DatabaseManager:
                     ("review_runs", "review_language_used", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS review_language_used VARCHAR(16) DEFAULT 'en' NOT NULL"),
                     ("review_runs", "sandbox_mode_used", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS sandbox_mode_used VARCHAR(32) DEFAULT 'docker_isolated_pod' NOT NULL"),
                     ("review_runs", "estimated_cost_usd", "ALTER TABLE review_runs ADD COLUMN IF NOT EXISTS estimated_cost_usd DOUBLE PRECISION DEFAULT 0.0 NOT NULL"),
+                    ("github_credentials", "encrypted_gitlab_pat_token", "ALTER TABLE github_credentials ADD COLUMN IF NOT EXISTS encrypted_gitlab_pat_token TEXT"),
+                    ("github_credentials", "gitlab_base_url", "ALTER TABLE github_credentials ADD COLUMN IF NOT EXISTS gitlab_base_url VARCHAR(500)"),
+                    ("github_credentials", "gitlab_username", "ALTER TABLE github_credentials ADD COLUMN IF NOT EXISTS gitlab_username VARCHAR(120)"),
+                    ("instance_configs", "fallback_llm_provider_preset", "ALTER TABLE instance_configs ADD COLUMN IF NOT EXISTS fallback_llm_provider_preset VARCHAR(48)"),
+                    ("instance_configs", "fallback_llm_base_url", "ALTER TABLE instance_configs ADD COLUMN IF NOT EXISTS fallback_llm_base_url VARCHAR(500)"),
+                    ("instance_configs", "encrypted_fallback_llm_api_key", "ALTER TABLE instance_configs ADD COLUMN IF NOT EXISTS encrypted_fallback_llm_api_key TEXT"),
+                    ("instance_configs", "fallback_llm_tier", "ALTER TABLE instance_configs ADD COLUMN IF NOT EXISTS fallback_llm_tier VARCHAR(24) DEFAULT 'balanced' NOT NULL"),
+                    ("instance_configs", "retention_days", "ALTER TABLE instance_configs ADD COLUMN IF NOT EXISTS retention_days INTEGER DEFAULT 90 NOT NULL"),
                 ]
                 for tbl, col, stmt in column_migrations:
                     if (tbl, col) not in existing_cols:

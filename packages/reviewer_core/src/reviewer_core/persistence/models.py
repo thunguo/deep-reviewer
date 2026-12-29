@@ -121,6 +121,9 @@ class GitHubCredential(Base):
     scopes: Mapped[str] = mapped_column(String(500), default="public_repo,read:user,workflow")
     encrypted_pat_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     pat_scopes: Mapped[str] = mapped_column(String(500), default="")
+    encrypted_gitlab_pat_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gitlab_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    gitlab_username: Mapped[str | None] = mapped_column(String(120), nullable=True)
     token_type: Mapped[str] = mapped_column(String(32), default="bearer")
     rate_limit_remaining: Mapped[int] = mapped_column(Integer, default=5000)
     rate_limit_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -412,6 +415,11 @@ class InstanceConfig(Base):
     encrypted_llm_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     llm_tier: Mapped[str] = mapped_column(String(24), default="balanced")
     model_overrides_json: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    fallback_llm_provider_preset: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    fallback_llm_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    encrypted_fallback_llm_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fallback_llm_tier: Mapped[str] = mapped_column(String(24), default="balanced")
+    retention_days: Mapped[int] = mapped_column(Integer, default=90)
     daily_budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     monthly_budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     budget_alert_ratio: Mapped[float] = mapped_column(Float, default=0.8)
@@ -489,4 +497,26 @@ class NotificationDelivery(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     delivered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+
+class AuditLog(Base):
+    """Append-only security & governance audit trail for sensitive workbench operations."""
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (Index("ix_audit_logs_created_action", "created_at", "action"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    actor_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    actor_login: Mapped[str] = mapped_column(String(120), default="system", index=True)
+    action: Mapped[str] = mapped_column(String(64), index=True)
+    resource_type: Mapped[str] = mapped_column(String(48), default="")
+    resource_id: Mapped[str] = mapped_column(String(120), default="")
+    summary: Mapped[str] = mapped_column(String(500), default="")
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, index=True
     )
