@@ -177,7 +177,7 @@ export function WorkbenchApp() {
   });
 
   const prsQuery = useQuery({
-    queryKey: ["prs", selectedRepoId, token],
+    queryKey: ["prs", selectedRepoId, token, locale],
     queryFn: () => api.listPullRequests(selectedRepoId || undefined),
     enabled: isAuthed,
   });
@@ -226,7 +226,7 @@ export function WorkbenchApp() {
   const activePrId = validSelectedPr?.id || prs[0]?.id || null;
 
   const prDetailQuery = useQuery({
-    queryKey: ["pr-detail", activePrId, selectedRunHistoryId, token],
+    queryKey: ["pr-detail", activePrId, selectedRunHistoryId, token, locale],
     queryFn: () => api.getPullRequest(activePrId!, selectedRunHistoryId),
     enabled: Boolean(isAuthed && activePrId),
     refetchInterval: (q) => {

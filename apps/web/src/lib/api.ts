@@ -45,8 +45,13 @@ export function setStoredToken(token: string | null): void {
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
+  const uiLang =
+    typeof window !== "undefined"
+      ? window.localStorage.getItem("deepreviewer_lang") || "zh-CN"
+      : "zh-CN";
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    "X-UI-Language": uiLang,
     ...(init.headers as Record<string, string> | undefined),
   };
   if (token) {

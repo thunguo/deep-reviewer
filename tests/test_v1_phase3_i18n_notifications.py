@@ -289,4 +289,4 @@ async def test_notification_dispatcher_idempotency_and_api_crud_and_per_repo_web
                 content=wh_payload,
             )
             assert ok_wh.status_code == 200
-            assert ok_wh.json()["action"] == "pr_event_acknowledged"
+            assert ok_wh.json()["action"] in {"pr_synced", "pr_synced_and_queued"}

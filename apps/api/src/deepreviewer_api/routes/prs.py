@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from reviewer_core.agent import (
     ModelRouterFactory,
     apply_pr_terminal_state,
@@ -293,13 +293,29 @@ def _merge_timeline_with_gate_hint(
     return tl
 
 
+def _resolve_ui_lang(header_lang: str | None, user: User | None = None) -> Literal["en", "zh"]:
+    """Resolve active UI language from `X-UI-Language` header or persisted `user.ui_language` (default `zh`)."""
+    raw = (header_lang or "").strip().lower()
+    if raw.startswith("en"):
+        return "en"
+    if raw.startswith("zh"):
+        return "zh"
+    if user is not None:
+        u_lang = (user.ui_language or "").strip().lower()
+        if u_lang.startswith("en"):
+            return "en"
+    return "zh"
+
+
 def _evaluate_approval_and_branch_policy(
     *,
     pr: PullRequestRecord,
     user: User,
     user_github_perm: str,
+    ui_lang: Literal["en", "zh"] = "zh",
 ) -> dict[str, Any]:
     """Compute real GitHub approval eligibility, branch protection policy, and viewer approve capability."""
+    is_en = ui_lang == "en"
     timeline: dict[str, Any] = pr.timeline_json if isinstance(pr.timeline_json, dict) else {}
     raw_mg = timeline.get("merge_gate")
     merge_gate: dict[str, Any] = raw_mg if isinstance(raw_mg, dict) else {}
@@ -355,10 +371,18 @@ def _evaluate_approval_and_branch_policy(
         if state == "APPROVED":
             if not author_can_push:
                 ineligible_approvals_count += 1
-                ineligible_reason = "无仓库写权限，不计入合入门槛"
+                ineligible_reason = (
+                    "No repository write permission; does not count toward merge threshold"
+                    if is_en
+                    else "无仓库写权限，不计入合入门槛"
+                )
             elif is_stale:
                 ineligible_approvals_count += 1
-                ineligible_reason = "PR 有新提交，旧版 Approve 已失效"
+                ineligible_reason = (
+                    "Stale approval dismissed by newer commits"
+                    if is_en
+                    else "PR 有新提交，旧版 Approve 已失效"
+                )
             else:
                 counts_toward_merge = True
                 valid_approvals_count += 1
@@ -368,9 +392,17 @@ def _evaluate_approval_and_branch_policy(
             if author_can_push:
                 changes_requested_count += 1
             else:
-                ineligible_reason = "非写权限 Reviewer 的修改建议"
+                ineligible_reason = (
+                    "Change request from non-write reviewer"
+                    if is_en
+                    else "非写权限 Reviewer 的修改建议"
+                )
         elif state == "DISMISSED":
-            ineligible_reason = "该评审已被驳回或因新提交失效"
+            ineligible_reason = (
+                "Review dismissed or invalidated by newer commits"
+                if is_en
+                else "该评审已被驳回或因新提交失效"
+            )
 
         approvers.append(
             {
@@ -426,24 +458,41 @@ def _evaluate_approval_and_branch_policy(
     viewer_can_approve = False
     viewer_approve_reason = ""
     if not is_open_pr:
-        viewer_approve_reason = f"PR 当前状态为 {pr.state}，无法 Approve。"
+        viewer_approve_reason = (
+            f"PR is {pr.state} and cannot be approved."
+            if is_en
+            else f"PR 当前状态为 {pr.state}，无法 Approve。"
+        )
     elif pr.draft:
-        viewer_approve_reason = "草稿 (Draft) PR 需作者转为 Ready for review 后再 Approve。"
+        viewer_approve_reason = (
+            "Draft PR must be marked Ready for review before approving."
+            if is_en
+            else "草稿 (Draft) PR 需作者转为 Ready for review 后再 Approve。"
+        )
     elif is_pr_author:
-        viewer_approve_reason = "GitHub 不允许 Approve 自己提交的 Pull Request。"
+        viewer_approve_reason = (
+            "GitHub does not allow approving your own Pull Request."
+            if is_en
+            else "GitHub 不允许 Approve 自己提交的 Pull Request。"
+        )
     elif not has_write_perm:
         viewer_approve_reason = (
-            f"当前账号 @{user.github_login} 对该仓库权限为 {user_github_perm}（无写权限），"
-            "提交的 Approve 不会计入合入门槛。"
+            f"@{user.github_login} has `{user_github_perm}` permission (no write access); approvals won't count toward merge."
+            if is_en
+            else f"当前账号 @{user.github_login} 对该仓库权限为 {user_github_perm}（无写权限），提交的 Approve 不会计入合入门槛。"
         )
     elif viewer_has_approved:
         viewer_approve_reason = (
-            f"你 (@{user.github_login}) 已对当前最新提交 ({pr.head_sha[:7]}) 提交有效 Approve。"
+            f"You (@{user.github_login}) already approved HEAD ({pr.head_sha[:7]})."
+            if is_en
+            else f"你 (@{user.github_login}) 已对当前最新提交 ({pr.head_sha[:7]}) 提交有效 Approve。"
         )
     else:
         viewer_can_approve = True
         viewer_approve_reason = (
-            f"将以 @{user.github_login} 身份提交有效 Approve（具备仓库写权限，计入合入门槛）。"
+            f"Will submit an eligible Approve review as @{user.github_login} (counts toward merge gate)."
+            if is_en
+            else f"将以 @{user.github_login} 身份提交有效 Approve（具备仓库写权限，计入合入门槛）。"
         )
 
     return {
@@ -476,7 +525,9 @@ def _compute_pr_gates(
     findings: list[ReviewFinding],
     user: User,
     user_github_perm: str,
+    ui_lang: Literal["en", "zh"] = "zh",
 ) -> dict[str, Any]:
+    is_en = ui_lang == "en"
     total_count = len(findings)
     open_count = sum(
         1
@@ -548,38 +599,80 @@ def _compute_pr_gates(
     can_re_review = False
     re_review_reason = ""
     if not is_open_pr:
-        re_review_reason = f"PR 当前状态为 {pr.state}，无需重新审查。"
+        re_review_reason = (
+            f"PR is {pr.state}; no re-review needed."
+            if is_en
+            else f"PR 当前状态为 {pr.state}，无需重新审查。"
+        )
     elif pr.draft:
         can_re_review = False
-        re_review_reason = "当前 PR 处于草稿 (Draft) 状态，需作者转为 Ready for review 后方可发起审查。"
+        re_review_reason = (
+            "Draft PR — review unlocks once marked Ready for review."
+            if is_en
+            else "当前 PR 处于草稿 (Draft) 状态，需作者转为 Ready for review 后方可发起审查。"
+        )
     elif latest_run is None:
-        re_review_reason = "该 PR 尚未执行首次审查，请点击「开始 AI 深度审查」。"
+        re_review_reason = (
+            "Not yet reviewed — click Start AI Review to begin."
+            if is_en
+            else "该 PR 尚未执行首次审查，请点击「开始 AI 深度审查」。"
+        )
     elif latest_run.status in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
         can_re_review = False
-        re_review_reason = "当前 PR 正在执行 AI 深度审查，请等待本轮完成。"
+        re_review_reason = (
+            "AI deep review is currently running; please wait for completion."
+            if is_en
+            else "当前 PR 正在执行 AI 深度审查，请等待本轮完成。"
+        )
     elif latest_run.status == ReviewStatus.FAILED.value:
         can_re_review = True
-        re_review_reason = "上一轮审查执行失败，可立即重新发起审查。"
+        re_review_reason = (
+            "Previous review failed; you can retry immediately."
+            if is_en
+            else "上一轮审查执行失败，可立即重新发起审查。"
+        )
     elif has_new_commits:
         can_re_review = True
-        re_review_reason = f"检测到新提交 ({pr.head_sha[:7]})，可唤醒沙箱执行增量复审。"
+        re_review_reason = (
+            f"New commit detected ({pr.head_sha[:7]}); ready for incremental re-review."
+            if is_en
+            else f"检测到新提交 ({pr.head_sha[:7]})，可唤醒沙箱执行增量复审。"
+        )
     elif open_count > 0:
         can_re_review = False
         re_review_reason = (
-            f"上次审查仍有 {open_count}/{total_count} 条意见未处理或未给反馈，且分支无新提交，暂不可重新审查。"
+            f"{open_count}/{total_count} finding(s) still open with no new commits; resolve or waive findings before re-review."
+            if is_en
+            else f"上次审查仍有 {open_count}/{total_count} 条意见未处理或未给反馈，且分支无新提交，暂不可重新审查。"
         )
     elif total_count > 0 and open_count == 0:
         can_re_review = True
-        re_review_reason = "全部历史审查意见已完成修复标记或豁免反馈，可执行重新审查确认。"
+        re_review_reason = (
+            "All prior findings were addressed or waived; ready for re-review."
+            if is_en
+            else "全部历史审查意见已完成修复标记或豁免反馈，可执行重新审查确认。"
+        )
     elif pr.has_conflict or ci_failing:
         can_re_review = True
-        re_review_reason = "冲突或 CI 状态更新后可执行重新审查。"
+        re_review_reason = (
+            "Ready for re-review after conflict or CI updates."
+            if is_en
+            else "冲突或 CI 状态更新后可执行重新审查。"
+        )
     elif has_new_timeline_feedback:
         can_re_review = False
-        re_review_reason = "上次审查无待处理意见且分支无新提交，无需重复消耗算力审查。"
+        re_review_reason = (
+            "No open findings and no new commits since the last review."
+            if is_en
+            else "上次审查无待处理意见且分支无新提交，无需重复消耗算力审查。"
+        )
     else:
         can_re_review = False
-        re_review_reason = "上次审查已全部通过且分支无新提交，无需重复消耗算力审查。"
+        re_review_reason = (
+            "Previous review passed with no new commits."
+            if is_en
+            else "上次审查已全部通过且分支无新提交，无需重复消耗算力审查。"
+        )
 
     # Human Merge Gate: strictly checks current_user's OWN GitHub repo permission,
     # GitHub approval threshold & eligibility, branch protection/CI/conflict, and AI review gate.
@@ -593,6 +686,7 @@ def _compute_pr_gates(
         pr=pr,
         user=user,
         user_github_perm=user_github_perm,
+        ui_lang=ui_lang,
     )
     req_approvals = int(approval_summary["required_approving_review_count"])
     valid_approvals = int(approval_summary["valid_approvals_count"])
@@ -615,13 +709,21 @@ def _compute_pr_gates(
     merge_gate_checks.append(
         {
             "key": "repo_write_permission",
-            "label": "仓库合并权限",
+            "label": "Repository Write Access" if is_en else "仓库合并权限",
             "passed": has_gh_merge_perm,
             "blocking": True,
             "detail": (
-                f"当前账号 @{user.github_login} 具备 {user_github_perm} 权限"
-                if has_gh_merge_perm
-                else f"当前账号 @{user.github_login} 权限为 {user_github_perm}，需具备仓库写权限的本人账号才可合并"
+                (
+                    f"@{user.github_login} has `{user_github_perm}` write access"
+                    if has_gh_merge_perm
+                    else f"@{user.github_login} has `{user_github_perm}` access; repository write permission is required to merge"
+                )
+                if is_en
+                else (
+                    f"当前账号 @{user.github_login} 具备 {user_github_perm} 权限"
+                    if has_gh_merge_perm
+                    else f"当前账号 @{user.github_login} 权限为 {user_github_perm}，需具备仓库写权限的本人账号才可合并"
+                )
             ),
         }
     )
@@ -631,16 +733,36 @@ def _compute_pr_gates(
     merge_gate_checks.append(
         {
             "key": "pr_ready",
-            "label": "PR 状态就绪",
+            "label": "PR Ready" if is_en else "PR 状态就绪",
             "passed": pr_ready_ok,
             "blocking": True,
             "detail": (
-                "开启中且非草稿"
-                if pr_ready_ok
+                (
+                    "Open and ready for review"
+                    if pr_ready_ok
+                    else (
+                        f"Already merged by @{pr.merged_by_login or 'maintainer'}"
+                        if pr.state == "merged"
+                        else (
+                            "Draft PR — mark Ready for review first"
+                            if pr.draft
+                            else "This PR is closed"
+                        )
+                    )
+                )
+                if is_en
                 else (
-                    f"已由 @{pr.merged_by_login or 'maintainer'} 合并"
-                    if pr.state == "merged"
-                    else ("当前 PR 为草稿 (Draft)，需转为 Ready for review" if pr.draft else "该 PR 已关闭")
+                    "开启中且非草稿"
+                    if pr_ready_ok
+                    else (
+                        f"已由 @{pr.merged_by_login or 'maintainer'} 合并"
+                        if pr.state == "merged"
+                        else (
+                            "当前 PR 为草稿 (Draft)，需转为 Ready for review"
+                            if pr.draft
+                            else "该 PR 已关闭"
+                        )
+                    )
                 )
             ),
         }
@@ -648,34 +770,69 @@ def _compute_pr_gates(
 
     # 3. Effective Approvals (counts_toward_merge & required count & no changes_requested)
     if changes_requested > 0 or approval_summary["review_decision"] == "CHANGES_REQUESTED":
-        approval_detail = f"有 {max(1, changes_requested)} 位具备写权限的维护者要求修改 (Changes Requested)"
-    elif req_approvals > 0:
-        extra_note = (
-            f"（另有 {ineligible_approvals} 条非写权限/旧版 Approve 不计入）"
-            if ineligible_approvals > 0
-            else ""
+        approval_detail = (
+            f"{max(1, changes_requested)} write-access maintainer(s) requested changes"
+            if is_en
+            else f"有 {max(1, changes_requested)} 位具备写权限的维护者要求修改 (Changes Requested)"
         )
-        if approvals_ok:
-            approval_detail = f"有效 Approve 已满足 {valid_approvals}/{req_approvals}{extra_note}"
+    elif req_approvals > 0:
+        if is_en:
+            extra_note = (
+                f" ({ineligible_approvals} non-write/stale approval(s) not counted)"
+                if ineligible_approvals > 0
+                else ""
+            )
+            approval_detail = (
+                f"Valid approvals satisfied ({valid_approvals}/{req_approvals}){extra_note}"
+                if approvals_ok
+                else f"Only {valid_approvals}/{req_approvals} valid approval(s); requires maintainer with write access{extra_note}"
+            )
+        else:
+            extra_note = (
+                f"（另有 {ineligible_approvals} 条非写权限/旧版 Approve 不计入）"
+                if ineligible_approvals > 0
+                else ""
+            )
+            if approvals_ok:
+                approval_detail = f"有效 Approve 已满足 {valid_approvals}/{req_approvals}{extra_note}"
+            else:
+                approval_detail = (
+                    f"有效 Approve 仅 {valid_approvals}/{req_approvals}，需具备仓库写权限的维护者批准{extra_note}"
+                )
+    elif approval_summary["review_decision"] == "REVIEW_REQUIRED":
+        approval_detail = (
+            "Branch protection requires at least 1 approving review from a write-access maintainer"
+            if is_en
+            else "GitHub 分支保护要求至少 1 个具备写权限的维护者 Approve"
+        )
+    else:
+        if is_en:
+            approval_detail = (
+                f"{valid_approvals} valid approval(s) (no mandatory threshold on target branch)"
+                if valid_approvals > 0
+                else "No mandatory approval threshold configured on target branch"
+            )
         else:
             approval_detail = (
-                f"有效 Approve 仅 {valid_approvals}/{req_approvals}，需具备仓库写权限的维护者批准{extra_note}"
+                f"已有 {valid_approvals} 个有效 Approve（当前分支未强制要求 Approve 数）"
+                if valid_approvals > 0
+                else "当前目标分支未配置强制 Approve 人数门槛"
             )
-    elif approval_summary["review_decision"] == "REVIEW_REQUIRED":
-        approval_detail = "GitHub 分支保护要求至少 1 个具备写权限的维护者 Approve"
-    else:
-        approval_detail = (
-            f"已有 {valid_approvals} 个有效 Approve（当前分支未强制要求 Approve 数）"
-            if valid_approvals > 0
-            else "当前目标分支未配置强制 Approve 人数门槛"
-        )
     merge_gate_checks.append(
         {
             "key": "approvals",
             "label": (
-                f"有效 Approve ({valid_approvals}/{req_approvals})"
-                if req_approvals > 0
-                else "人工 Approve 门槛"
+                (
+                    f"Valid Approvals ({valid_approvals}/{req_approvals})"
+                    if req_approvals > 0
+                    else "Approval Policy"
+                )
+                if is_en
+                else (
+                    f"有效 Approve ({valid_approvals}/{req_approvals})"
+                    if req_approvals > 0
+                    else "人工 Approve 门槛"
+                )
             ),
             "passed": approvals_ok,
             "blocking": True,
@@ -686,15 +843,27 @@ def _compute_pr_gates(
     # 4. Merge conflict & strict branch up-to-date check
     conflict_ok = (not pr.has_conflict) and merge_state_status != "DIRTY" and not strict_behind
     if pr.has_conflict or merge_state_status == "DIRTY":
-        conflict_detail = f"与目标分支 {pr.base_branch} 存在合并冲突，请先消解冲突"
+        conflict_detail = (
+            f"Merge conflicts with base branch {pr.base_branch}; resolve conflicts first"
+            if is_en
+            else f"与目标分支 {pr.base_branch} 存在合并冲突，请先消解冲突"
+        )
     elif strict_behind:
-        conflict_detail = f"分支落后于 {pr.base_branch}（分支保护开启了 strict 检查），请先同步最新主干"
+        conflict_detail = (
+            f"Branch is behind {pr.base_branch} (strict status checks enabled); update branch first"
+            if is_en
+            else f"分支落后于 {pr.base_branch}（分支保护开启了 strict 检查），请先同步最新主干"
+        )
     else:
-        conflict_detail = f"与 {pr.base_branch} 无合并冲突"
+        conflict_detail = (
+            f"Clean merge with {pr.base_branch}"
+            if is_en
+            else f"与 {pr.base_branch} 无合并冲突"
+        )
     merge_gate_checks.append(
         {
             "key": "conflict_and_branch",
-            "label": "无合并冲突与主干同步",
+            "label": "Conflict-Free & Up-to-Date" if is_en else "无合并冲突与主干同步",
             "passed": conflict_ok,
             "blocking": True,
             "detail": conflict_detail,
@@ -704,21 +873,41 @@ def _compute_pr_gates(
     # 5. CI checks & required status checks
     ci_ok = (not ci_failing) and (not ci_action_required) and (not missing_req_checks)
     if ci_action_required:
-        ci_detail = "首次贡献者 CI 工作流待维护者批准运行"
-    elif ci_failing:
-        ci_detail = f"存在 {int(ci_summary_obj.get('failing_count') or 1)} 项失败的 CI 检查"
-    elif missing_req_checks:
-        ci_detail = f"必填 CI 检查尚未通过：{', '.join(missing_req_checks)}"
-    else:
         ci_detail = (
-            f"必填检查 ({', '.join(approval_summary['required_status_checks'])}) 与 CI 检查正常"
-            if approval_summary["required_status_checks"]
-            else "无失败或待审批 CI 检查"
+            "First-time contributor CI workflow awaiting maintainer approval"
+            if is_en
+            else "首次贡献者 CI 工作流待维护者批准运行"
         )
+    elif ci_failing:
+        fail_n = int(ci_summary_obj.get("failing_count") or 1)
+        ci_detail = (
+            f"{fail_n} failing CI check(s)"
+            if is_en
+            else f"存在 {fail_n} 项失败的 CI 检查"
+        )
+    elif missing_req_checks:
+        ci_detail = (
+            f"Required CI checks not yet passing: {', '.join(missing_req_checks)}"
+            if is_en
+            else f"必填 CI 检查尚未通过：{', '.join(missing_req_checks)}"
+        )
+    else:
+        if is_en:
+            ci_detail = (
+                f"Required checks ({', '.join(approval_summary['required_status_checks'])}) and CI passing"
+                if approval_summary["required_status_checks"]
+                else "No failing or pending-approval CI checks"
+            )
+        else:
+            ci_detail = (
+                f"必填检查 ({', '.join(approval_summary['required_status_checks'])}) 与 CI 检查正常"
+                if approval_summary["required_status_checks"]
+                else "无失败或待审批 CI 检查"
+            )
     merge_gate_checks.append(
         {
             "key": "ci_checks",
-            "label": "CI 与必填检查",
+            "label": "CI & Required Checks" if is_en else "CI 与必填检查",
             "passed": ci_ok,
             "blocking": True,
             "detail": ci_detail,
@@ -728,24 +917,48 @@ def _compute_pr_gates(
     # 6. AI Deep Review gate
     ai_ok = False
     if latest_run is None:
-        ai_detail = "合并前需先完成至少一次 AI 深度审查"
+        ai_detail = (
+            "Complete at least one AI deep review before merging"
+            if is_en
+            else "合并前需先完成至少一次 AI 深度审查"
+        )
     elif latest_run.status in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
-        ai_detail = "AI 深度审查正在执行中"
+        ai_detail = "AI deep review in progress" if is_en else "AI 深度审查正在执行中"
     elif latest_run.status != ReviewStatus.COMPLETED.value:
-        ai_detail = "上一轮 AI 审查失败或中断，请重新审查"
+        ai_detail = (
+            "Latest AI review failed or was interrupted; please re-review"
+            if is_en
+            else "上一轮 AI 审查失败或中断，请重新审查"
+        )
     elif has_new_commits:
-        ai_detail = f"分支有未审查的新提交 ({pr.head_sha[:7]})，请先重新审查"
+        ai_detail = (
+            f"Unreviewed commits on branch ({pr.head_sha[:7]}); please re-review"
+            if is_en
+            else f"分支有未审查的新提交 ({pr.head_sha[:7]})，请先重新审查"
+        )
     elif open_blocking_count > 0:
-        ai_detail = f"仍有 {open_blocking_count} 条 P0/P1 阻断项未修复或确认豁免"
+        ai_detail = (
+            f"{open_blocking_count} open P0/P1 blocking finding(s) unresolved"
+            if is_en
+            else f"仍有 {open_blocking_count} 条 P0/P1 阻断项未修复或确认豁免"
+        )
     elif not verdict_allows_merge:
-        ai_detail = "当前审查结论尚未达到可合并标准"
+        ai_detail = (
+            "Review verdict does not yet meet merge criteria"
+            if is_en
+            else "当前审查结论尚未达到可合并标准"
+        )
     else:
         ai_ok = True
-        ai_detail = "AI 深度审查通过，无未处理 P0/P1 阻断项"
+        ai_detail = (
+            "AI deep review passed with zero unresolved P0/P1 blockers"
+            if is_en
+            else "AI 深度审查通过，无未处理 P0/P1 阻断项"
+        )
     merge_gate_checks.append(
         {
             "key": "ai_review",
-            "label": "AI 深度审查门禁",
+            "label": "AI Deep Review Gate" if is_en else "AI 深度审查门禁",
             "passed": ai_ok,
             "blocking": True,
             "detail": ai_detail,
@@ -757,13 +970,21 @@ def _compute_pr_gates(
         merge_gate_checks.append(
             {
                 "key": "conversation_resolution",
-                "label": "评审讨论已解决",
+                "label": "Conversations Resolved" if is_en else "评审讨论已解决",
                 "passed": not unresolved_threads_blocking,
                 "blocking": True,
                 "detail": (
-                    "所有行内评审讨论已解决"
-                    if not unresolved_threads_blocking
-                    else f"尚有 {approval_summary['unresolved_threads_count']} 条未解决的 Review 对话线程"
+                    (
+                        "All inline review threads resolved"
+                        if not unresolved_threads_blocking
+                        else f"{approval_summary['unresolved_threads_count']} unresolved review thread(s)"
+                    )
+                    if is_en
+                    else (
+                        "所有行内评审讨论已解决"
+                        if not unresolved_threads_blocking
+                        else f"尚有 {approval_summary['unresolved_threads_count']} 条未解决的 Review 对话线程"
+                    )
                 ),
             }
         )
@@ -776,17 +997,25 @@ def _compute_pr_gates(
         merge_gate_checks.append(
             {
                 "key": "github_branch_protection",
-                "label": "GitHub 分支保护校验",
+                "label": "GitHub Branch Protection" if is_en else "GitHub 分支保护校验",
                 "passed": False,
                 "blocking": True,
-                "detail": "GitHub 返回分支保护状态为 BLOCKED（可能存在未满足的 CODEOWNERS、签名提交或必填检查），请刷新确认",
+                "detail": (
+                    "GitHub reports mergeStateStatus=BLOCKED (e.g. CODEOWNERS, signed commits, or required checks); refresh to verify"
+                    if is_en
+                    else "GitHub 返回分支保护状态为 BLOCKED（可能存在未满足的 CODEOWNERS、签名提交或必填检查），请刷新确认"
+                ),
             }
         )
 
     failed_blocking = [c for c in merge_gate_checks if c["blocking"] and not c["passed"]]
     can_merge = len(failed_blocking) == 0
     if can_merge:
-        merge_reason = f"全部 {len(merge_gate_checks)} 项合并门禁已满足，将以你的 GitHub 账号 @{user.github_login} 执行合并。"
+        merge_reason = (
+            f"All {len(merge_gate_checks)} merge gates passed; ready to merge as @{user.github_login}."
+            if is_en
+            else f"全部 {len(merge_gate_checks)} 项合并门禁已满足，将以你的 GitHub 账号 @{user.github_login} 执行合并。"
+        )
     else:
         merge_reason = failed_blocking[0]["detail"]
 
@@ -887,6 +1116,7 @@ def _serialize_pr_item(
     ws: Workspace | None,
     user: User,
     user_github_perm: str,
+    ui_lang: Literal["en", "zh"] = "zh",
 ) -> dict[str, Any]:
     latest_run = runs[0] if runs else None
     gates = _compute_pr_gates(
@@ -895,6 +1125,7 @@ def _serialize_pr_item(
         findings=latest_findings,
         user=user,
         user_github_perm=user_github_perm,
+        ui_lang=ui_lang,
     )
     latest_published_by = (
         latest_run.published_by_login
@@ -980,7 +1211,9 @@ async def list_pull_requests(
     repository_id: str | None = Query(default=None),
     page: int | None = Query(default=None, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    x_ui_language: Annotated[str | None, Header(alias="X-UI-Language")] = None,
 ) -> dict[str, Any]:
+    ui_lang = _resolve_ui_lang(x_ui_language, user)
     repos = await _load_accessible_repos(user, session)
     repo_map = {r.id: r for r in repos if (not repository_id or r.id == repository_id)}
     if not repo_map:
@@ -1044,6 +1277,7 @@ async def list_pull_requests(
                 ws=ws,
                 user=user,
                 user_github_perm=perm_by_repo[repo.id],
+                ui_lang=ui_lang,
             )
         )
 
@@ -1287,7 +1521,9 @@ async def get_pull_request_detail(
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     run_id: str | None = Query(default=None),
+    x_ui_language: Annotated[str | None, Header(alias="X-UI-Language")] = None,
 ) -> dict[str, Any]:
+    ui_lang = _resolve_ui_lang(x_ui_language, user)
     pr = await session.get(PullRequestRecord, pr_id)
     if pr is None:
         raise HTTPException(status_code=404, detail="Pull Request not found")
@@ -1629,6 +1865,7 @@ async def get_pull_request_detail(
         ws=ws,
         user=user,
         user_github_perm=user_perm,
+        ui_lang=ui_lang,
     )
     pr_data["raw_diff_preview"] = pr.raw_diff_cache
     pr_data["run_history"] = [
@@ -2864,12 +3101,16 @@ async def generate_pr_conflict_resolution_draft(
         else None
     )
 
+    user_token = await get_user_own_decrypted_github_token(user, container, session, prefer_pat=True)
+    web_base = derive_forge_web_base(
+        repo.forge_api_base_url or container.settings.forge_api_base_url
+    )
     try:
         draft_res = await generate_semantic_conflict_draft(
             settings=container.settings,
             git_manager=container.git_manager,
             repo_full_name=repo.full_name,
-            repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+            repo_url=repo.clone_url or f"{web_base}/{repo.full_name}.git",
             pr_number=pr.pr_number,
             pr_title=pr.title,
             pr_body=pr.body or "",
@@ -2877,6 +3118,10 @@ async def generate_pr_conflict_resolution_draft(
             tenant_sub2api_url=t_setting.sub2api_base_url if t_setting else None,
             tenant_sub2api_key=custom_key,
             model_overrides=t_setting.model_overrides_json if t_setting else None,
+            access_token=user_token,
+            ca_bundle=container.settings.forge_ca_bundle or None,
+            sandbox_mode=repo.sandbox_mode or "auto",
+            sandbox_image_override=repo.sandbox_image_override,
         )
     except Exception as exc:
         logger.exception("Conflict draft generation failed for %s#%d", repo.full_name, pr.pr_number)
@@ -3053,11 +3298,14 @@ async def push_pr_conflict_draft_to_branch(
                 detail=f"该冲突消解草案已由 @{conflict.pushed_by_login or user.github_login} 推送至 PR 分支（{conflict.pushed_commit_sha or ''}），请勿重复提交。",
             )
 
+        web_base = derive_forge_web_base(
+            repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
         try:
             new_sha = await push_conflict_draft_to_pr_branch(
                 git_manager=container.git_manager,
                 base_repo_full_name=repo.full_name,
-                base_repo_url=repo.clone_url or f"https://github.com/{repo.full_name}.git",
+                base_repo_url=repo.clone_url or f"{web_base}/{repo.full_name}.git",
                 head_repo_full_name=pr.head_repo_full_name,
                 head_branch=pr.head_branch,
                 base_branch=pr.base_branch or repo.default_branch,
@@ -3068,6 +3316,8 @@ async def push_pr_conflict_draft_to_branch(
                 git_apply_patch=conflict.git_apply_patch,
                 actor_github_login=user.github_login,
                 actor_access_token=own_token,
+                forge_api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url,
+                ca_bundle=container.settings.forge_ca_bundle or None,
             )
         except Exception as exc:
             msg = str(exc)
