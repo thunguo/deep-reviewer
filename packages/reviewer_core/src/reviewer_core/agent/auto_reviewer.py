@@ -12,7 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from reviewer_core.agent.budget_guard import evaluate_instance_budget
 from reviewer_core.agent.ci_diagnoser import preserve_fresh_diagnosis
-from reviewer_core.agent.deep_reviewer import ReviewPipelineOrchestrator
+from reviewer_core.agent.deep_reviewer import (
+    ReviewPipelineOrchestrator,
+    recover_stale_review_runs,
+    try_acquire_pr_review_advisory_lock,
+)
 from reviewer_core.config import Settings
 from reviewer_core.forge import (
     derive_forge_web_base,
@@ -418,6 +422,7 @@ async def run_proactive_auto_review_batch(
     )
 
     async with db.session() as session:
+        await recover_stale_review_runs(session, timeout_minutes=20)
         inst = await session.get(InstanceConfig, "default")
         budget = await evaluate_instance_budget(session, inst)
         if budget.exceeded:
@@ -571,6 +576,15 @@ async def run_proactive_auto_review_batch(
 
             try:
                 async with db.session() as run_sess:
+                    if not await try_acquire_pr_review_advisory_lock(
+                        run_sess, repository_id=repo.id, pr_number=pr_number
+                    ):
+                        logger.info(
+                            "Skipping auto-review for %s#%d: advisory lock held by another worker",
+                            repo.full_name,
+                            pr_number,
+                        )
+                        continue
                     pr_item = await run_sess.get(PullRequestRecord, pr_id)
                     repo_row = await run_sess.get(Repository, repo.id)
                     if pr_item is None or repo_row is None or pr_item.state != "open" or pr_item.draft:

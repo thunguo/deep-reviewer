@@ -28,6 +28,7 @@ class SandboxToolchainSpec(BaseModel):
     default_timeout_seconds: int = 300
     env_vars: dict[str, str] = Field(default_factory=dict)
     shared_cache_dirs: list[str] = Field(default_factory=list)
+    preflight_commands: list[str] = Field(default_factory=list)
 
 
 class SidecarServiceSpec(BaseModel):

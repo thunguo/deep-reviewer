@@ -93,7 +93,28 @@ _GENERATED_BASENAMES = {
     "uv.lock",
 }
 
-# Semantic signals in production diffs that indicate real concurrency/2PC/protocol risk
+# Cross-language universal high-risk path tokens (security, auth, DB migrations, payments, concurrency, sandbox)
+_UNIVERSAL_HIGH_RISK_PATH_TOKENS = (
+    "auth",
+    "security",
+    "crypto",
+    "oauth",
+    "jwt",
+    "rbac",
+    "permission",
+    "migration",
+    "migrations/",
+    "sql/",
+    "payment",
+    "billing",
+    "sandbox",
+    "webhook",
+    "middleware",
+    "concurrency",
+    "lock",
+)
+
+# Semantic signals in production diffs that indicate real concurrency/2PC/protocol/security risk across languages
 _HIGH_RISK_TX_PATTERNS = re.compile(
     r"\b("
     r"BranchCommit|BranchRollback|BranchRegister|BranchReport|"
@@ -103,7 +124,10 @@ _HIGH_RISK_TX_PATTERNS = re.compile(
     r"RollbackFence|PrepareFence|CommitFence|tcc_fence_log|"
     r"Compensate|StateMachineEngine|ProcessRouter|"
     r"sync\.Mutex|sync\.RWMutex|atomic\.|chan\s|"
-    r"NewOutgoingContext|SeataError"
+    r"NewOutgoingContext|SeataError|"
+    r"asyncio\.Lock|threading\.Lock|RwLock|unsafe\s*\{|"
+    r"subprocess\.|exec\(|eval\(|dangerouslySetInnerHTML|"
+    r"hmac\.|scrypt|bcrypt|AESGCM|CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE"
     r")\b|\bgo\s+func\s*\("
 )
 
@@ -117,14 +141,138 @@ def _is_non_production_path(path: str) -> bool:
         return True
     if any(norm.startswith(p) for p in _NON_PROD_PREFIXES):
         return True
-    return any(norm.endswith(s) for s in _NON_PROD_SUFFIXES)
+    if any(
+        norm.endswith(s)
+        for s in (
+            *_NON_PROD_SUFFIXES,
+            ".test.ts",
+            ".test.tsx",
+            ".spec.ts",
+            ".spec.tsx",
+            ".test.js",
+            "_test.py",
+        )
+    ):
+        return True
+    return base.startswith("test_") and base.endswith(".py")
 
 
 def _is_core_tx_path(path: str) -> bool:
     norm = path.strip().lstrip("./").lower()
     if _is_non_production_path(norm):
         return False
-    return any(norm.startswith(p) for p in _CORE_TX_PREFIXES)
+    if any(norm.startswith(p) for p in _CORE_TX_PREFIXES):
+        return True
+    return any(tok in norm for tok in _UNIVERSAL_HIGH_RISK_PATH_TOKENS)
+
+
+@dataclass(slots=True)
+class LargeDiffBundle:
+    """Priority-ranked primary unified diff plus structured overflow index for large PRs (> 24KB)."""
+
+    primary_diff: str
+    overflow_index_markdown: str
+    total_files: int
+    included_files: list[str] = field(default_factory=list)
+    overflow_files: list[str] = field(default_factory=list)
+    was_chunked: bool = False
+
+
+def rank_and_chunk_large_diff(
+    cleaned_diff: str,
+    *,
+    max_primary_chars: int = 24_000,
+) -> LargeDiffBundle:
+    """Prevent silent tail-truncation blind spots on large PRs.
+
+    Scores every file section by engineering risk (security/auth/tx/core > normal production > tests > docs),
+    packs full diffs for the highest-priority files up to `max_primary_chars`, and builds a concise
+    structured overflow manifest (path, +/- counts, hunk headers) for remaining files so the reviewer
+    knows every file touched and can inspect overflow paths on demand via `read_file`/`grep`.
+    """
+    if not cleaned_diff or len(cleaned_diff) <= max_primary_chars:
+        sections_small = [s for s in re.split(r"(?m)^(?=diff --git )", cleaned_diff or "") if s.strip()]
+        paths_small: list[str] = []
+        for sec in sections_small:
+            m = re.match(r"diff --git a/(.+?) b/(.+)", sec)
+            if m:
+                paths_small.append(m.group(2).strip())
+        return LargeDiffBundle(
+            primary_diff=cleaned_diff or "",
+            overflow_index_markdown="",
+            total_files=len(paths_small),
+            included_files=paths_small,
+            overflow_files=[],
+            was_chunked=False,
+        )
+
+    raw_sections = [s for s in re.split(r"(?m)^(?=diff --git )", cleaned_diff) if s.strip()]
+    scored: list[tuple[int, int, str, str, int, int, list[str]]] = []
+    for idx, sec in enumerate(raw_sections):
+        m = re.match(r"diff --git a/(.+?) b/(.+)", sec)
+        path = m.group(2).strip() if m else f"file-{idx}"
+        added = 0
+        removed = 0
+        hunks: list[str] = []
+        for ln in sec.splitlines():
+            if ln.startswith("@@"):
+                hunks.append(ln[:110])
+            elif ln.startswith("+") and not ln.startswith("+++"):
+                added += 1
+            elif ln.startswith("-") and not ln.startswith("---"):
+                removed += 1
+
+        score = 50
+        if _is_non_production_path(path):
+            score = 10
+        elif _is_core_tx_path(path):
+            score = 100
+        if _HIGH_RISK_TX_PATTERNS.search(sec):
+            score += 35
+        # Favor medium/high-signal diffs over massive boilerplate
+        if added + removed > 400:
+            score -= 10
+        scored.append((score, idx, path, sec, added, removed, hunks[:4]))
+
+    # Highest risk first; preserve original order for ties
+    scored.sort(key=lambda item: (-item[0], item[1]))
+
+    primary_parts: list[str] = []
+    included_files: list[str] = []
+    overflow_lines: list[str] = []
+    overflow_files: list[str] = []
+    used = 0
+
+    for score, _idx, path, sec, added, removed, hunks in scored:
+        if used + len(sec) <= max_primary_chars or not primary_parts:
+            chunk = sec if len(sec) <= max_primary_chars else (sec[:max_primary_chars] + "\n... [single file truncated; inspect with read_file]\n")
+            primary_parts.append(chunk)
+            included_files.append(path)
+            used += len(chunk)
+        else:
+            overflow_files.append(path)
+            hunk_hint = "; ".join(hunks[:2]) if hunks else "modified"
+            risk_tag = "HIGH-RISK" if score >= 85 else ("PROD" if score >= 40 else "TEST/DOC")
+            overflow_lines.append(
+                f"- `{path}` (+{added}/-{removed}, `{risk_tag}`) — {hunk_hint}"
+            )
+
+    overflow_md = ""
+    if overflow_lines:
+        overflow_md = (
+            f"### Large PR Overflow Manifest ({len(overflow_files)} additional files ranked below primary diff cap)\n"
+            "All files below ARE part of this PR; use `read_file` or `grep` if any high-risk or cross-file dependency requires inspection:\n"
+            + "\n".join(overflow_lines[:60])
+        )
+
+    return LargeDiffBundle(
+        primary_diff="".join(primary_parts),
+        overflow_index_markdown=overflow_md,
+        total_files=len(scored),
+        included_files=included_files,
+        overflow_files=overflow_files,
+        was_chunked=bool(overflow_files),
+    )
 
 
 def is_generated_or_noisy_path(path: str) -> bool:

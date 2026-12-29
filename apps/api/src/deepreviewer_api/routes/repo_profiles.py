@@ -54,6 +54,10 @@ class UpdateRepoProfileRequest(BaseModel):
     skills_json: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class UpdateRepoMemoryRequest(BaseModel):
+    content: str = ""
+
+
 def _serialize_profile(
     repo: Repository,
     profile: RepoSkillProfile | None,
@@ -426,3 +430,69 @@ async def export_repo_profile_zip(
             "Content-Disposition": f'attachment; filename="{safe_name}-deepreviewer.zip"'
         },
     )
+
+
+def _memory_namespace(tenant_id: str, repo_full_name: str) -> tuple[str, str, str]:
+    import re
+
+    safe_t = re.sub(r"[^A-Za-z0-9_.@+:~-]", "__", tenant_id)
+    safe_r = re.sub(r"[^A-Za-z0-9_.@+:~-]", "__", repo_full_name)
+    return ("memories", safe_t, safe_r)
+
+
+@router.get("/{repo_id}/memory")
+async def get_repo_memory(
+    repo_id: str,
+    user: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    container: Annotated[AppContainer, Depends(get_container)],
+) -> dict[str, Any]:
+    """Read learned false-positive / reviewer memory (`/memories/AGENTS.md`) for this repository."""
+    repo = await _get_accessible_repo(session, user=user, repo_id=repo_id)
+    content = ""
+    modified_at: str | None = None
+    if container.persistence.store is not None:
+        ns = _memory_namespace(repo.tenant_id, repo.full_name)
+        item = await container.persistence.store.aget(ns, "AGENTS.md")
+        if item and isinstance(item.value, dict):
+            content = str(item.value.get("content") or "")
+            raw_mod = item.value.get("modified_at")
+            modified_at = str(raw_mod) if raw_mod else None
+    return {
+        "repository_id": repo.id,
+        "full_name": repo.full_name,
+        "content": content,
+        "modified_at": modified_at,
+    }
+
+
+@router.put("/{repo_id}/memory")
+async def update_repo_memory(
+    repo_id: str,
+    body: UpdateRepoMemoryRequest,
+    user: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    container: Annotated[AppContainer, Depends(get_container)],
+) -> dict[str, Any]:
+    """Edit or clear learned repository memory (`/memories/AGENTS.md`) directly from the UI."""
+    repo = await _get_accessible_repo(session, user=user, repo_id=repo_id)
+    now_iso = datetime.now(UTC).isoformat()
+    cleaned = body.content.strip()
+    if container.persistence.store is not None:
+        ns = _memory_namespace(repo.tenant_id, repo.full_name)
+        await container.persistence.store.aput(
+            ns,
+            "AGENTS.md",
+            {
+                "content": (cleaned + "\n") if cleaned else "",
+                "encoding": "utf-8",
+                "modified_at": now_iso,
+            },
+        )
+    return {
+        "ok": True,
+        "repository_id": repo.id,
+        "full_name": repo.full_name,
+        "content": (cleaned + "\n") if cleaned else "",
+        "modified_at": now_iso,
+    }

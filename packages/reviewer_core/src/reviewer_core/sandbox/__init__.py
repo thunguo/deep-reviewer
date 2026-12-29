@@ -6,6 +6,12 @@ from reviewer_core.sandbox.git_worktree import (
     MergePreparationResult,
 )
 from reviewer_core.sandbox.lifecycle import WorkspaceLifecycleService
+from reviewer_core.sandbox.preflight import (
+    PreflightPlan,
+    PreflightResult,
+    build_universal_preflight_plan,
+    run_universal_preflight,
+)
 from reviewer_core.sandbox.runtime import (
     DockerIsolatedPodRuntime,
     DockerPodSandbox,
@@ -39,6 +45,8 @@ __all__ = [
     "LocalWorktreeSandbox",
     "MergePreparationResult",
     "OpenSandboxRuntime",
+    "PreflightPlan",
+    "PreflightResult",
     "ReadonlyNoSandboxBackend",
     "ReadonlyNoSandboxRuntime",
     "SandboxEffectiveMode",
@@ -47,9 +55,11 @@ __all__ = [
     "ToolchainFingerprint",
     "WorkspaceLifecycleService",
     "WorkspaceRuntime",
+    "build_universal_preflight_plan",
     "build_workspace_runtime",
     "detect_repo_toolchain",
     "detect_sandbox_plan",
     "is_docker_available",
+    "run_universal_preflight",
     "sanitize_sandbox_env",
 ]

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ from langchain.agents.middleware import (
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.errors import GraphRecursionError
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pack_sdk import (
@@ -62,12 +63,14 @@ from reviewer_core.agent.pr_digest import (
 )
 from reviewer_core.agent.review_planner import (
     IncrementalReviewScope,
+    LargeDiffBundle,
     PRReviewPlan,
     build_pr_context_bundle,
     build_pr_review_plan,
     compute_incremental_review_scope,
     format_preflight_facts_block,
     is_hard_deterministic_finding,
+    rank_and_chunk_large_diff,
     strip_generated_diff_noise,
 )
 from reviewer_core.agent.schemas import FindingItem, SixDimensionScorecard
@@ -105,6 +108,8 @@ from reviewer_core.sandbox import (
     SandboxHandle,
     WorkspaceLifecycleService,
     WorkspaceRuntime,
+    build_universal_preflight_plan,
+    run_universal_preflight,
 )
 
 logger = logging.getLogger(__name__)
@@ -113,6 +118,68 @@ logger = logging.getLogger(__name__)
 def _sanitize_store_ns(value: str) -> str:
     """Sanitize strings like `apache/incubator-seata-go` for deepagents StoreBackend namespace validation."""
     return re.sub(r"[^A-Za-z0-9_.@+:~-]", "__", value)
+
+
+async def recover_stale_review_runs(
+    session: AsyncSession,
+    *,
+    timeout_minutes: int = 20,
+    now: datetime | None = None,
+) -> list[str]:
+    """Automatically fail orphaned `RUNNING`/`QUEUED` review runs that outlived `timeout_minutes` (e.g. after crash/restart)."""
+    cutoff = (now or datetime.now(UTC)) - timedelta(minutes=max(1, timeout_minutes))
+    rows = list(
+        (
+            await session.execute(
+                select(ReviewRun).where(
+                    ReviewRun.status.in_([ReviewStatus.RUNNING.value, ReviewStatus.QUEUED.value]),
+                    ReviewRun.created_at <= cutoff,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    recovered_ids: list[str] = []
+    for run in rows:
+        ref_time = run.started_at or run.created_at
+        if ref_time.tzinfo is None:
+            ref_time = ref_time.replace(tzinfo=UTC)
+        if ref_time <= cutoff:
+            run.status = ReviewStatus.FAILED.value
+            run.completed_at = now or datetime.now(UTC)
+            run.error_message = (
+                f"Auto-recovered orphaned review run after exceeding {timeout_minutes}m timeout "
+                "(worker restarted or process interrupted)."
+            )
+            recovered_ids.append(run.id)
+    if recovered_ids:
+        await session.flush()
+        logger.warning("Auto-recovered %d stale review run(s): %s", len(recovered_ids), recovered_ids)
+    return recovered_ids
+
+
+async def try_acquire_pr_review_advisory_lock(
+    session: AsyncSession,
+    *,
+    repository_id: str,
+    pr_number: int,
+) -> bool:
+    """Acquire a transaction-scoped PostgreSQL advisory lock for `(repository_id, pr_number)` to prevent duplicate runs across workers."""
+    try:
+        bind = session.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return True
+        digest = hashlib.sha256(f"pr-review:{repository_id}:{pr_number}".encode()).digest()
+        lock_key = int.from_bytes(digest[:8], "big", signed=True)
+        res = await session.execute(
+            text("SELECT pg_try_advisory_xact_lock(:k)"),
+            {"k": lock_key},
+        )
+        return bool(res.scalar_one())
+    except Exception as exc:
+        logger.debug("Advisory lock skipped: %s", exc)
+        return True
 
 
 class AsyncSafeStoreBackend(StoreBackend):
@@ -1186,10 +1253,43 @@ class ReviewPipelineOrchestrator:
                         ),
                         payload={"exit_code": preflight_res.exit_code, "output": raw_out[:1800]},
                     )
+                elif handle.driver != "readonly_no_sandbox":
+                    uni_plan = build_universal_preflight_plan(
+                        worktree_path=merge_res.worktree_path,
+                        changed_paths=preflight_paths,
+                        custom_commands=pack.manifest.sandbox.preflight_commands,
+                    )
+                    if uni_plan.commands:
+                        uni_res = run_universal_preflight(sandbox_backend, uni_plan)
+                        e2e_summary["executed"].append(f"preflight_{uni_res.language}")
+                        e2e_summary["universal_preflight"] = {
+                            "language": uni_res.language,
+                            "commands": uni_res.executed_commands,
+                            "passed": uni_res.passed,
+                        }
+                        if not uni_res.passed:
+                            preflight_passed = False
+                            e2e_summary["passed"] = False
+                        go_build_output = f"{uni_res.summary_text}\n{uni_res.raw_output[:1600]}"
+                        await self.event_bus.emit(
+                            session,
+                            review_run_id=review_run.id,
+                            tenant_id=review_run.tenant_id,
+                            event_type="terminal_output",
+                            agent_name="norms-and-static-auditor",
+                            title=uni_res.summary_text,
+                            payload={
+                                "language": uni_res.language,
+                                "passed": uni_res.passed,
+                                "output": uni_res.raw_output[:1800],
+                            },
+                        )
+                    else:
+                        check_res = sandbox_backend.execute("ls -la | head -n 15", timeout=20)
+                        e2e_summary["executed"].append("workspace_sanity_check")
+                        e2e_summary["workspace_check_exit"] = check_res.exit_code
                 else:
-                    check_res = sandbox_backend.execute("ls -la | head -n 15", timeout=20)
-                    e2e_summary["executed"].append("workspace_sanity_check")
-                    e2e_summary["workspace_check_exit"] = check_res.exit_code
+                    e2e_summary["executed"].append("readonly_static_mode_preflight_skipped")
 
             # Strip machine-generated / lockfile diff noise BEFORE tiering & prompting (Top 9)
             effective_raw_diff = (
@@ -1372,10 +1472,49 @@ class ReviewPipelineOrchestrator:
                     if th.get("comments")
                 ]
 
+                large_diff_bundle: LargeDiffBundle = rank_and_chunk_large_diff(
+                    cleaned_diff, max_primary_chars=24_000
+                )
                 diff_heading = (
-                    f"### Incremental Commit Diff ({incremental_scope.prev_head_sha[:7]}..{merge_res.head_sha[:7]}, cleaned, truncated to 22KB)"
+                    f"### Incremental Commit Diff ({incremental_scope.prev_head_sha[:7]}..{merge_res.head_sha[:7]}, cleaned)"
                     if incremental_scope.is_incremental
-                    else "### PR Unified Diff (generated/lockfiles stripped, truncated to 22KB)"
+                    else (
+                        f"### PR Unified Diff (priority-ranked {len(large_diff_bundle.included_files)}/{large_diff_bundle.total_files} files; see Overflow Manifest below)"
+                        if large_diff_bundle.was_chunked
+                        else "### PR Unified Diff (generated/lockfiles stripped)"
+                    )
+                )
+                is_en_review = resolved_review_lang == "en"
+                is_en_digest = (digest_language or "").strip().lower().startswith("en")
+                report_lang_label = "English" if is_en_review else "Simplified Chinese"
+                finding_title_ex = (
+                    "Concise issue title in English" if is_en_review else "简明问题标题"
+                )
+                finding_body_ex = (
+                    "Root cause and concrete fix recommendation (English Markdown)"
+                    if is_en_review
+                    else "问题原因与具体修改建议（中文 Markdown）"
+                )
+                finding_sug_ex = (
+                    "Optional drop-in replacement code snippet (raw code without fences)"
+                    if is_en_review
+                    else "可选的可直接替换代码片段（纯代码，不含围栏）"
+                )
+                digest_intent_ex = (
+                    "1-2 concise English sentences explaining WHY the author opened this PR and what problem it solves"
+                    if is_en_digest
+                    else "1-2句凝练中文说明作者为什么要提这个PR、解决什么问题"
+                )
+                digest_area_ex = "Subsystem/module name" if is_en_digest else "所属模块"
+                digest_summary_ex = (
+                    "One semantic English sentence describing what changed here"
+                    if is_en_digest
+                    else "一句语义化中文说明做了什么改动"
+                )
+                digest_impact_ex = (
+                    "Optional one-line blast radius note"
+                    if is_en_digest
+                    else "可选的一句影响面提示"
                 )
                 prompt_text = (
                     f"Review Pull Request #{review_run.pr_number} on `{repository.full_name}`.\n"
@@ -1392,18 +1531,23 @@ class ReviewPipelineOrchestrator:
                     + "\n\n### Unresolved Human Review Threads\n"
                     + ("\n".join(thread_lines) if thread_lines else "None")
                     + f"\n\n### PR Description\n{(review_run.pr_body or '')[:3000]}\n\n"
-                    f"{diff_heading}\n{cleaned_diff[:22000]}\n\n"
-                    f"### Execution Discipline & Inline Findings Output\n"
+                    f"{diff_heading}\n{large_diff_bundle.primary_diff}\n\n"
+                    + (
+                        f"{large_diff_bundle.overflow_index_markdown}\n\n"
+                        if large_diff_bundle.overflow_index_markdown
+                        else ""
+                    )
+                    + "### Execution Discipline & Inline Findings Output\n"
                     f"- Do NOT repeat checks verified in `<precomputed_facts>`, do NOT run `pwd`/`git status`/`git diff`, and do NOT re-read `/skills/` rules already in your system prompt.\n"
                     f"- If calling an active specialist via `task`, pass exact file paths and specific questions so it finishes in ONE pass (max 1 call per specialist).\n"
-                    f"- Finish tool calls within {max(3, review_plan.chief_call_limit - 3)} turns and reserve your final turn to output the complete Chinese Markdown review report + required JSON blocks.\n"
-                    f"- **REQUIRED FOR INLINE DIFF COMMENTS**: At the very end of your final response, append a ```review-findings-json``` code block containing a JSON array of EVERY concrete code finding anchored to a changed file and line range (empty array `[]` if none), using this exact schema:\n"
+                    f"- Finish tool calls within {max(3, review_plan.chief_call_limit - 3)} turns and reserve your final turn to output the complete **{report_lang_label}** Markdown review report + required JSON blocks.\n"
+                    f"- **REQUIRED FOR INLINE DIFF COMMENTS (MUST BE IN {report_lang_label.upper()})**: At the very end of your final response, append a ```review-findings-json``` code block containing a JSON array of EVERY concrete code finding anchored to a changed file and line range (empty array `[]` if none), using this exact schema:\n"
                     f"```review-findings-json\n"
-                    f'[{{"rule_id": "SEATA-TX-001", "severity": "P0|P1|P2", "category": "distributed_tx|concurrency|test|norms|code_review", "title": "简明问题标题", "file_path": "exact/changed/file.go", "line_start": 122, "line_end": 129, "body_markdown": "问题原因与具体修改建议（中文 Markdown）", "suggested_code": "可选的可直接替换代码片段（纯代码，不含围栏）"}}]\n'
+                    f'[{{"rule_id": "CODE-001", "severity": "P0|P1|P2", "category": "correctness|security|concurrency|test|norms|code_review", "title": "{finding_title_ex}", "file_path": "exact/changed/file", "line_start": 122, "line_end": 129, "body_markdown": "{finding_body_ex}", "suggested_code": "{finding_sug_ex}"}}]\n'
                     f"```\n"
                     f"- **REQUIRED FOR INTERNAL PR COMPREHENSION (NEVER PUBLISHED TO GITHUB)**: Also append a ```pr-digest-json``` block summarizing WHY the author opened this PR (`intent`) and WHAT semantic changes were made (`changes`, 2-5 concise items grouped by module) so maintainers can understand the PR in 5 seconds:\n"
                     f"```pr-digest-json\n"
-                    f'{{"scope_tag": "bugfix|feature|refactor|perf|benchmark|test|docs|ci|chore", "intent": "1-2句凝练中文说明作者为什么要提这个PR、解决什么问题", "changes": [{{"area": "所属模块", "summary": "一句语义化中文说明做了什么改动", "files": ["exact/changed/file.go"]}}], "impact_note": "可选的一句影响面提示"}}\n'
+                    f'{{"scope_tag": "bugfix|feature|refactor|perf|benchmark|test|docs|ci|chore", "intent": "{digest_intent_ex}", "changes": [{{"area": "{digest_area_ex}", "summary": "{digest_summary_ex}", "files": ["exact/changed/file"]}}], "impact_note": "{digest_impact_ex}"}}\n'
                     f"```\n"
                 )
                 run_thread_id = f"{workspace.langgraph_thread_id}:{review_run.id[:8]}"

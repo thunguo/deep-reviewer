@@ -36,7 +36,9 @@ from reviewer_core.agent.deep_reviewer import (
     build_composite_backend,
     build_deep_reviewer_agent,
     compute_verdict_and_scorecard,
+    recover_stale_review_runs,
     run_deterministic_pack_audit,
+    try_acquire_pr_review_advisory_lock,
 )
 from reviewer_core.agent.language import (
     build_publish_language_instruction,
@@ -74,6 +76,7 @@ from reviewer_core.agent.repo_bootstrap import (
 )
 from reviewer_core.agent.review_planner import (
     IncrementalReviewScope,
+    LargeDiffBundle,
     PRReviewPlan,
     ReviewTier,
     build_pr_context_bundle,
@@ -81,6 +84,7 @@ from reviewer_core.agent.review_planner import (
     compute_incremental_review_scope,
     format_preflight_facts_block,
     is_hard_deterministic_finding,
+    rank_and_chunk_large_diff,
     strip_generated_diff_noise,
 )
 from reviewer_core.agent.schemas import (
@@ -101,12 +105,16 @@ __all__ = [
     "FindingItem",
     "IncrementalReviewScope",
     "LLMTier",
+    "LargeDiffBundle",
     "MemoryFeedbackService",
     "ModelRouterConfig",
     "ModelRouterFactory",
     "PRReviewPlan",
     "ProviderPreset",
     "ReviewPipelineOrchestrator",
+    "rank_and_chunk_large_diff",
+    "recover_stale_review_runs",
+    "try_acquire_pr_review_advisory_lock",
     "ReviewReportOutput",
     "ReviewTier",
     "SandboxOutputSlimmerMiddleware",
