@@ -7,7 +7,7 @@ import time
 from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from reviewer_core.agent import (
     get_provider_preset,
     resolve_tier_models,
@@ -44,6 +44,7 @@ from deepreviewer_api.deps import (
     get_db_session,
     require_admin,
 )
+from deepreviewer_api.rate_limit import AUTH_RATE_LIMITER, extract_client_ip
 from deepreviewer_api.schemas.api import (
     LLMTestRequest,
     SoloLoginRequest,
@@ -142,11 +143,22 @@ async def get_setup_status(
 @router.post("/setup/solo/init")
 async def initialize_solo_instance(
     req: SoloSetupInitRequest,
+    request: Request,
     response: Response,
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
     """60-second Solo Mode onboarding: verify setup token + GitHub PAT + save password & LLM preset."""
+    client_ip = extract_client_ip(request)
+    rate_key = f"solo_init:{client_ip}"
+    allowed, retry_after = AUTH_RATE_LIMITER.check_allowed(rate_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many invalid setup token attempts. Retry after {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     inst, _ = await ensure_instance_config(session, container.settings)
     if inst.onboarding_completed:
         raise HTTPException(
@@ -155,10 +167,12 @@ async def initialize_solo_instance(
         )
 
     if inst.setup_token_hash and not verify_secret(req.setup_token.strip(), inst.setup_token_hash):
+        AUTH_RATE_LIMITER.record_failure(rate_key)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid setup token. Check the DeepReviewer API startup logs or INITIAL_SETUP_TOKEN.",
         )
+    AUTH_RATE_LIMITER.record_success(rate_key)
 
     raw_pat = req.github_pat.strip()
     preset = get_provider_preset(req.llm_provider_preset)
@@ -353,11 +367,22 @@ async def initialize_solo_instance(
 @router.post("/auth/solo/login")
 async def solo_password_login(
     req: SoloLoginRequest,
+    request: Request,
     response: Response,
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
-    """Authenticate Solo Mode owner via admin password."""
+    """Authenticate Solo Mode owner via admin password (brute-force rate limited)."""
+    client_ip = extract_client_ip(request)
+    rate_key = f"solo_login:{client_ip}"
+    allowed, retry_after = AUTH_RATE_LIMITER.check_allowed(rate_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed login attempts. Please retry after {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     inst, _ = await ensure_instance_config(session, container.settings)
     if not inst.onboarding_completed or not inst.solo_password_hash:
         raise HTTPException(
@@ -365,10 +390,12 @@ async def solo_password_login(
             detail="Solo password login is not initialized on this instance.",
         )
     if not verify_secret(req.password, inst.solo_password_hash):
+        AUTH_RATE_LIMITER.record_failure(rate_key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect administrator password.",
         )
+    AUTH_RATE_LIMITER.record_success(rate_key)
 
     owner = (
         await session.execute(

@@ -34,6 +34,7 @@ services:
       GIT_MIRROR_ROOT_DIR: /app/.data/mirrors
       WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
       SANDBOX_DRIVER: ${SANDBOX_DRIVER:-docker_isolated_pod}
+      SANDBOX_NETWORK_MODE: ${SANDBOX_NETWORK_MODE:-bridge}
       RUN_DB_MIGRATIONS: "true"
       INITIAL_SETUP_TOKEN: ${INITIAL_SETUP_TOKEN:-}
     volumes:
@@ -43,7 +44,7 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health/ready || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10

@@ -10,6 +10,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from reviewer_core.agent import check_contributor_daily_quota
 from reviewer_core.agent.finding_dedup import finding_overlaps_github_thread
+from reviewer_core.agent.language import resolve_review_language
 from reviewer_core.forge import derive_forge_web_base
 from reviewer_core.github_gateway import parse_unified_diff
 from reviewer_core.persistence import (
@@ -612,37 +613,90 @@ async def publish_review_to_github(
             loc = f"`{f.file_path}:{f.line_start}`" if f.file_path and f.line_start else "PR 全局"
             overflow_notes.append(f"- **[{f.severity}] {f.title}** ({loc})\n  {f.body_markdown}")
 
+        publish_lang = resolve_review_language(
+            repo.review_language,
+            pr_title=run.pr_title,
+            pr_body=run.pr_body,
+        )
+        is_zh_pub = publish_lang == "zh"
+
         summary_body = (
             run.summary_markdown
             if (req.include_summary and run.summary_markdown and not already_published_summary)
             else (
-                f"补充发布 {len(findings)} 条行内审查意见（by @{user.github_login}）。"
+                (
+                    f"补充发布 {len(findings)} 条行内审查意见（by @{user.github_login}）。"
+                    if is_zh_pub
+                    else f"Published {len(findings)} additional inline review comment(s) (by @{user.github_login})."
+                )
                 if already_published_summary
                 else f"DeepReviewer review submitted by @{user.github_login} ({len(findings)} finding(s))."
             )
         )
         if overflow_notes:
+            overflow_heading = (
+                "### 补充审查意见（PR 全局或变更块外行号）"
+                if is_zh_pub
+                else "### Additional Review Findings (PR-level or outside diff hunks)"
+            )
             summary_body = (
                 summary_body.rstrip()
-                + "\n\n---\n### 补充审查意见（PR 全局或变更块外行号）\n"
+                + f"\n\n---\n{overflow_heading}\n"
                 + "\n".join(overflow_notes)
             )
 
-        gw = await get_optional_github_gateway(user, container, session, prefer_pat=True)
+        gw = await get_optional_github_gateway(
+            user,
+            container,
+            session,
+            prefer_pat=True,
+            api_base_url=repo.forge_api_base_url,
+        )
         published_mode = f"authenticated_as_@{user.github_login}"
         github_review_id: int | None = None
+        fallback_folded_inline = False
         if gw is not None and run.head_sha:
             try:
                 async with gw:
-                    gh_resp = await gw.publish_review(
-                        repo.owner,
-                        repo.name,
-                        run.pr_number,
-                        commit_id=run.head_sha,
-                        body=summary_body,
-                        comments=inline_comments,
-                        event=req.event,
-                    )
+                    try:
+                        gh_resp = await gw.publish_review(
+                            repo.owner,
+                            repo.name,
+                            run.pr_number,
+                            commit_id=run.head_sha,
+                            body=summary_body,
+                            comments=inline_comments,
+                            event=req.event,
+                        )
+                    except httpx.HTTPStatusError as first_exc:
+                        if first_exc.response.status_code == 422 and inline_comments:
+                            # Gracefully fold unresolvable inline comments into review body and retry once
+                            folded_heading = (
+                                "### 行内评论汇总（GitHub Diff 行号已偏移，自动折叠至正文）"
+                                if is_zh_pub
+                                else "### Inline Review Findings (folded into summary due to shifted diff lines)"
+                            )
+                            folded_lines = [
+                                f"- **`{c.get('path')}:L{c.get('line')}`**\n  {c.get('body')}"
+                                for c in inline_comments
+                            ]
+                            folded_body = (
+                                summary_body.rstrip()
+                                + f"\n\n---\n{folded_heading}\n"
+                                + "\n".join(folded_lines)
+                            )
+                            gh_resp = await gw.publish_review(
+                                repo.owner,
+                                repo.name,
+                                run.pr_number,
+                                commit_id=run.head_sha,
+                                body=folded_body,
+                                comments=[],
+                                event=req.event,
+                            )
+                            fallback_folded_inline = True
+                        else:
+                            raise
                     github_review_id = gh_resp.get("id")
                     published_mode = f"github_live_as_@{user.github_login}"
             except httpx.HTTPStatusError as exc:
@@ -680,7 +734,8 @@ async def publish_review_to_github(
             "mode": published_mode,
             "acted_as_github_login": user.github_login,
             "published_count": len(findings),
-            "inline_comments_count": len(inline_comments),
+            "inline_comments_count": 0 if fallback_folded_inline else len(inline_comments),
+            "fallback_folded_inline": fallback_folded_inline,
             "github_review_id": github_review_id,
             "merge_blocked": True,
         }

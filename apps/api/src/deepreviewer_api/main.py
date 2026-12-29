@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from reviewer_core.config import Settings, get_settings
 from reviewer_core.persistence import ReviewRun, ReviewStatus
 from reviewer_core.sandbox import WorkspaceRuntime
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from deepreviewer_api.deps import AppContainer, build_container
 from deepreviewer_api.routes import (
@@ -129,17 +131,45 @@ def create_app(
         allow_headers=["*"],
     )
 
+    async def _probe_db() -> tuple[bool, float, str | None]:
+        t0 = time.monotonic()
+        try:
+            async with container.db.session() as probe_sess:
+                await probe_sess.execute(text("SELECT 1"))
+            return True, round((time.monotonic() - t0) * 1000.0, 2), None
+        except Exception as exc:
+            return False, round((time.monotonic() - t0) * 1000.0, 2), str(exc)[:200]
+
     @app.get("/api/health", tags=["system"])
     async def health() -> dict[str, Any]:
+        db_ok, db_ms, db_err = await _probe_db()
         return {
-            "status": "ok",
+            "status": "ok" if db_ok else "degraded",
             "service": "deepreviewer-api",
+            "db_ok": db_ok,
+            "db_latency_ms": db_ms,
+            "db_error": db_err,
             "sandbox_driver": container.runtime.driver_name,
+            "sandbox_network_mode": container.settings.sandbox_network_mode,
             "packs_loaded": [p.pack_id for p in container.pack_registry.list_packs()],
             "langgraph_postgres": container.persistence.is_postgres,
             "dbos_launched": container.dbos_controller.launched,
             "zero_trust_no_merge": True,
         }
+
+    @app.get("/api/health/ready", tags=["system"])
+    async def readiness() -> JSONResponse:
+        db_ok, db_ms, db_err = await _probe_db()
+        payload = {
+            "ready": db_ok,
+            "db_ok": db_ok,
+            "db_latency_ms": db_ms,
+            "db_error": db_err,
+        }
+        return JSONResponse(
+            status_code=status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=payload,
+        )
 
     app.include_router(setup.router)
     app.include_router(auth.router)

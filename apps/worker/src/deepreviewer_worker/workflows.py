@@ -16,6 +16,7 @@ from reviewer_core.agent import (
     diagnose_pr_ci_and_persist,
     is_ci_diagnosis_fresh,
     preserve_fresh_diagnosis,
+    recover_stale_review_runs,
     resolve_best_repo_github_token,
     run_proactive_auto_review_batch,
 )
@@ -511,16 +512,33 @@ class DBOSRuntimeController:
         @DBOS.workflow()
         async def daily_pr_patrol_cron(scheduled_time: datetime, _context: Any) -> None:
             count = 0
+            ca_bundle = self.settings.forge_ca_bundle or None
             async with db.session() as session:
                 repos = list((await session.execute(select(Repository).where(Repository.patrol_enabled.is_(True)))).scalars().all())
                 for repo in repos:
                     token = await resolve_best_repo_github_token(session, cipher, repo)
                     if not token:
                         continue
-                    async with GitHubGateway(token) as gw:
+                    repo_api_base = normalize_github_api_base(
+                        repo.forge_api_base_url or self.settings.forge_api_base_url
+                    )
+                    async with GitHubGateway(token, api_base=repo_api_base, ca_bundle=ca_bundle) as gw:
                         await patrol_service.run_patrol_for_repo(session, repository=repo, github_gateway=gw)
                         count += 1
             logger.info("DBOS daily PR patrol ran at %s; scanned %d repos", scheduled_time, count)
+
+        @DBOS.workflow()
+        async def stale_review_run_reaper_cron(scheduled_time: datetime, _context: Any) -> None:
+            async with db.session() as session:
+                recovered = await recover_stale_review_runs(
+                    session, timeout_minutes=20, now=scheduled_time
+                )
+                if recovered:
+                    logger.warning(
+                        "DBOS stale review reaper recovered %d stuck run(s) at %s",
+                        len(recovered),
+                        scheduled_time,
+                    )
 
         merge_poller = StaggeredPRMergePoller(
             cipher=cipher,
@@ -550,14 +568,18 @@ class DBOSRuntimeController:
             """Webhook-free staggered background sync of open PR CI/timeline + proactive AI CI failure diagnosis."""
             enriched = 0
             diagnosed = 0
+            ca_bundle = self.settings.forge_ca_bundle or None
             async with db.session() as session:
                 repos = list((await session.execute(select(Repository))).scalars().all())
-                repo_tasks: list[tuple[str, str, str, str | None]] = []
+                repo_tasks: list[tuple[str, str, str, str | None, str]] = []
                 for repo in repos:
                     tok = await resolve_best_repo_github_token(session, cipher, repo)
-                    repo_tasks.append((repo.id, repo.owner, repo.name, tok))
+                    repo_api_base = normalize_github_api_base(
+                        repo.forge_api_base_url or self.settings.forge_api_base_url
+                    )
+                    repo_tasks.append((repo.id, repo.owner, repo.name, tok, repo_api_base))
 
-            for repo_id, owner, name, tok in repo_tasks:
+            for repo_id, owner, name, tok, repo_api_base in repo_tasks:
                 async with db.session() as sess:
                     open_prs = list(
                         (
@@ -589,6 +611,8 @@ class DBOSRuntimeController:
                             access_token=tok,
                             include_diff=False,
                             request_timeout=12.0,
+                            api_base=repo_api_base,
+                            ca_bundle=ca_bundle,
                         )
                         new_sha = snap.head_sha or head_sha
                         merged_ci = preserve_fresh_diagnosis(ci_sum, old_ci, head_sha=new_sha)
@@ -677,6 +701,12 @@ class DBOSRuntimeController:
                 "schedule_name": "workspace-48h-ttl-reaper",
                 "workflow_fn": reap_expired_workspaces_cron,
                 "schedule": "0 * * * *",
+                "context": None,
+            },
+            {
+                "schedule_name": "stale-review-run-reaper",
+                "workflow_fn": stale_review_run_reaper_cron,
+                "schedule": "*/10 * * * *",
                 "context": None,
             },
             {
