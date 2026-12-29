@@ -26,15 +26,15 @@
 
 - **60 秒单人极简启动（Solo Quickstart）**：无需配置 `.env`、无需申请 GitHub OAuth App、无需公网域名与 Webhook；启动后在浏览器引导页填入一次性 Setup Token、个人 PAT 与任意 LLM API Key 即可开用。
 - **渐进式升级社区/团队模式（Community Mode）**：配置 GitHub OAuth 即可切换多人模式，自动按仓库同步真实 GitHub 权限（`admin/maintain/write` → Maintainer，`read` → Contributor 并支持每日自审配额限流）。
-- **零 Webhook 优先 + 可选单仓 Webhook**：默认采用错峰 ETag 轮询（`304 Not Modified` 不消耗 GitHub 限流配额），也支持在设置页按仓库单独开启 Webhook 与加密 HMAC 验签。
+- **零 Webhook 优先 + 可选单仓实时 Webhook**：默认采用错峰 ETag 轮询（`304 Not Modified` 不消耗 GitHub 限流配额），也支持在设置页按仓库单独开启 Webhook + 加密 HMAC 验签，收到 PR 变更立即同步并触发遵循预算护栏的自动预审草稿（绝不自动发评）。
 - **自带真实身份 + 物理禁 AI 合并**：所有 PAT / API Key / Webhook URL 均采用 `AES-256-GCM` 加密落库；`NoMergeGuardTransport` 在 HTTP 传输层物理拦截所有 GitHub.com 与 GHES 合并接口，AI 永远无法自动合并 PR。
 - **仓库级规范自动发现 + 一键 AI 建档**：严格按 `.deepreviewer/ > AI 建档规范 > 内置专家套件 > Generic` 优先级加载，并自动吸收仓库内 `AGENTS.md` / `CLAUDE.md`；支持预算硬帽 ≤ \$0.30 的一键自动建档、页内编辑器与 `.deepreviewer.zip` 一键导出。
-- **三层自适应沙箱**：自定义镜像 / `.devcontainer` → 自动识别 Go / Python / Node / Rust / Java 官方轻量镜像（`1536m` 内存 / `1.5` CPU / `256` PIDs 资源限额）→ 无 Docker 或手动切换时的 `readonly_no_sandbox` 纯只读静态分析模式。
-- **7 套主流 LLM 预设 + 3 档路由 + 日/月预算熔断**：原生支持 OpenAI、Anthropic、Gemini、DeepSeek、OpenRouter、本地 Ollama 与 Custom 网关，严格按厂商能力隔离协议参数，支持日/月美元预算 80% 预警与 100% 自动预审熔断。
+- **三层自适应沙箱 + 通用冲突消解校验**：自定义镜像 / `.devcontainer` → 自动识别 Go / Python / Node / Rust / Java 官方轻量镜像（`1536m` 内存 / `1.5` CPU / `256` PIDs 资源限额）→ 无 Docker 或手动切换时的 `readonly_no_sandbox` 纯只读模式；语义冲突消解与推送全面适配 5 语言、私有仓库及 GHES。
+- **7 套主流 LLM 预设 + 3 档路由 + 日/月预算熔断 + 效能看板**：原生支持 OpenAI、Anthropic、Gemini、DeepSeek、OpenRouter、本地 Ollama 与 Custom 网关，严格按厂商能力隔离协议参数，内置零额外依赖 **审查质量与成本效能看板（Analytics）**，追踪 30 天吞吐、API 费用、缓存命中率、意见采纳率与 **规则信噪比排行（FP Rate）**。
 - **私有仓库零泄露克隆 + GHES 全链路贯通**：私有仓拉取通过瞬时 `-c http.extraHeader=AUTHORIZATION: basic <b64>` 注入凭据（绝不落盘 `.git/config`，隔离沙箱零凭据泄露）；全链路支持 GitHub Enterprise Server（含 GraphQL / OAuth 自动推导）与企业内网自签名 CA（`FORGE_CA_BUNDLE`）。
-- **维护者交互审阅台（编辑 AI 意见 + 人工行内补评 + 记忆库可视化）**：发布前支持直接在卡片内微调 AI 意见的严重度、标题、正文与 Suggestion 代码，支持在任意 Diff 文件行号手动新增人工评论并一并打包进同一次原子 GitHub Review；`Settings → AI 规范建档` 内置 **已学习记忆 (`AGENTS.md`)** 可视化编辑页签。
-- **五语言 `$0` 确定性预检 + 通用风险分级 + 大 PR 防截断**：自动对 Go / Python / TypeScript / Rust / Java 运行零 Token 编译与静态预检（支持 `pack.yaml` `preflight_commands` 自定义覆写）；跨语言识别 Auth/Crypto/SQL/并发高危改动，大 PR 按风险权重优先保留完整 Diff 并生成溢出索引，杜绝尾部漏审。
-- **中英 100% 真双语界面 + 阅读导读与仓库发评语言解耦**：由 CI 门禁 `python3 scripts/check_i18n.py --strict-ui` 强保证前后端零裸中文残留；内部 5 秒变更导读跟随个人界面语言，而提交至 GitHub 的正式 Review 评论严格遵循仓库 `review_language`（`auto` / `en` / `zh`）。
+- **维护者全闭环交互台（编辑 AI 意见 + 人工补评 + Review Thread 直接回复/Resolve + 记忆库可视化）**：发布前可直接在卡片内微调 AI 意见，在任意 Diff 行号手动新增人工评论，并在时间线内直接以本人账号 **回复 GitHub 行内讨论串 / 一键 AI 拟稿 / 标记 Resolved**；`Settings → AI 规范建档` 内置 **已学习记忆 (`AGENTS.md`)** 可视化编辑页签。
+- **五语言官方 `tree-sitter` AST 符号上下文 + `$0` 确定性预检 + 大 PR 防截断**：对 Go / Python / TypeScript-JS / Rust / Java 提取零 Token 外层完整函数/类体与 `rg` 跨文件调用者图谱，同步运行五语言编译/静态预检；大 PR 按风险权重优先保留完整 Diff 并生成溢出索引，杜绝尾部漏审。
+- **中英 100% 真双语（含后端合入门禁）+ 导读与发评语言解耦**：由 CI 门禁 `python3 scripts/check_i18n.py --strict-ui` 与 `X-UI-Language` 请求头强保证前后端零裸中文残留；内部 5 秒变更导读跟随个人界面语言，而提交至 GitHub 的正式 Review 评论严格遵循仓库 `review_language`（`auto` / `en` / `zh`）。
 - **5 套高信号出站通知渠道**：原生支持 Slack、Discord、飞书（含签名校验）、Telegram 与通用 JSON HMAC Webhook，仅推送自动预审草稿就绪、每日巡检摘要与预算预警 3 类高信号事件，支持幂等防重与一键测试。
 - **自托管运维加固**：内置 DB 级超 20 分钟孤儿审查任务自动回收与 PostgreSQL Advisory Lock 并发防重；提供 `python -m deepreviewer_api.cli reset-password` / `regenerate-setup-token` 命令行工具一键重置 Solo 管理员密码。
 

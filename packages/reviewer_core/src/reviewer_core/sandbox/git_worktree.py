@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -77,19 +78,41 @@ class GitMirrorWorktreeManager:
         check: bool = True,
         auth_args: list[str] | None = None,
         ca_bundle: str | None = None,
+        timeout: int = 180,
     ) -> subprocess.CompletedProcess[str]:
         env = {
             "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
             "GIT_TERMINAL_PROMPT": "0",
+            "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
+            "GIT_HTTP_LOW_SPEED_TIME": "45",
             "GIT_AUTHOR_NAME": "DeepReviewer",
             "GIT_AUTHOR_EMAIL": "deepreviewer@local.invalid",
             "GIT_COMMITTER_NAME": "DeepReviewer",
             "GIT_COMMITTER_EMAIL": "deepreviewer@local.invalid",
         }
+        for proxy_key in (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ):
+            val = os.environ.get(proxy_key)
+            if val:
+                env[proxy_key] = val
         if ca_bundle and ca_bundle.strip():
             env["GIT_SSL_CAINFO"] = ca_bundle.strip()
 
         full_cmd = ["git", *(auth_args or []), *args]
+        safe_cmd = [
+            "http.extraHeader=AUTHORIZATION: basic <REDACTED>"
+            if isinstance(part, str) and "AUTHORIZATION:" in part
+            else part
+            for part in full_cmd
+        ]
         try:
             return subprocess.run(
                 full_cmd,
@@ -98,18 +121,20 @@ class GitMirrorWorktreeManager:
                 capture_output=True,
                 text=True,
                 check=check,
+                timeout=timeout,
             )
         except subprocess.CalledProcessError as exc:
             # Redact ephemeral auth header from CalledProcessError.cmd so PATs can NEVER appear in logs/errors
-            safe_cmd = [
-                "http.extraHeader=AUTHORIZATION: basic <REDACTED>"
-                if isinstance(part, str) and "AUTHORIZATION:" in part
-                else part
-                for part in full_cmd
-            ]
             raise subprocess.CalledProcessError(
                 exc.returncode,
                 safe_cmd,
+                output=exc.output,
+                stderr=exc.stderr,
+            ) from None
+        except subprocess.TimeoutExpired as exc:
+            raise subprocess.TimeoutExpired(
+                safe_cmd,
+                exc.timeout,
                 output=exc.output,
                 stderr=exc.stderr,
             ) from None

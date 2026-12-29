@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -29,12 +30,41 @@ def _reset_rbac_test_db() -> None:
         conn.execute("CREATE DATABASE deepreviewer_rbac_test")
 
 
+def _init_local_git_origin(repo_dir: Path) -> str:
+    """Create a real local Git repository so mirror/worktree tests are 100% deterministic and offline-safe."""
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    git_env = {
+        "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@local.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@local.invalid",
+    }
+
+    def _run(args: list[str]) -> None:
+        subprocess.run(["git", *args], cwd=str(repo_dir), env=git_env, check=True, capture_output=True)
+
+    _run(["init", "-b", "master"])
+    (repo_dir / "go.mod").write_text("module seata.apache.org/seata-go\n\ngo 1.20\n", encoding="utf-8")
+    (repo_dir / "README.md").write_text("# Local Test Origin\n", encoding="utf-8")
+    _run(["add", "."])
+    _run(["commit", "-m", "init master"])
+    for branch in ("feat/tcc-fence-batch", "fix/at-undo-error-wrap"):
+        _run(["checkout", "-b", branch])
+        (repo_dir / f"{branch.replace('/', '_')}.txt").write_text("ok\n", encoding="utf-8")
+        _run(["add", "."])
+        _run(["commit", "-m", f"branch {branch}"])
+        _run(["checkout", "master"])
+    return str(repo_dir)
+
+
 @pytest.mark.asyncio
 async def test_three_role_rbac_contributor_pr_isolation_rereview_lock_and_per_user_github_merge(
     tmp_path: Path,
 ) -> None:
     """Verify full community workflow across @seata-admin, @seata-maintainer, and @contributor-ai."""
     _reset_rbac_test_db()
+    local_origin = _init_local_git_origin(tmp_path / "local-seata-origin")
 
     settings = Settings(
         database_url=RBAC_PG_SQLALCHEMY_URI,
@@ -154,6 +184,13 @@ async def test_three_role_rbac_contributor_pr_isolation_rereview_lock_and_per_us
             pr_1261 = next(p for p in maint_prs if p["pr_number"] == 1261)
             pr_1302 = next(p for p in contrib_prs if p["pr_number"] == 1302)
             pr_1299 = next(p for p in contrib_prs if p["pr_number"] == 1299)
+
+            # Point seeded repository at our real local Git origin so mirror/worktree execution never flakes on external GitHub HTTPS
+            with psycopg.connect(RBAC_PG_URI, autocommit=True) as conn:
+                conn.execute(
+                    "UPDATE repositories SET clone_url = %s WHERE id = %s",
+                    (local_origin, pr_1302["repository_id"]),
+                )
 
             # Contributor CANNOT view or trigger review on someone else's PR (#1261 by @xa-dev)
             assert (

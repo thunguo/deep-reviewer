@@ -102,3 +102,27 @@ Following the `/grill-me` capability audit, 6 targeted product & engineering upg
 - `cd apps/web && npm run typecheck && npm run lint && npm run build`: **PASSED (0 TS errors, 0 ESLint warnings, Next.js 15.5.31 production build succeeded)**.
 - **Live Playwright Audit (Headless Chrome against real Postgres 16 + FastAPI + Next.js on `127.0.0.1:3013`)**:
   - Verified 6 live views (`v1_1_01_prs_dark_en.png`, `v1_1_02_studio_edit_light_en.png`, `v1_1_03_diff_manual_dark_en.png`, `v1_1_04_settings_light_en.png`, `v1_1_05_memory_tab_light_en.png`, `v1_1_06_studio_dark_zh.png`), confirming **0 console errors**, **0 page errors**, **0 HTTP 5xx**, and **0 CJK leaks** across all English UI chrome (`totalLeaks: 0`), with Finding inline editing, Manual Diff Comment creation, and the Learned Memory (`AGENTS.md`) tab verified end-to-end.
+
+---
+
+## 6. DeepReviewer v1.2 Verification Addendum (`33d4348..dev`)
+
+Following the second `/grill-me` architecture deep-dive, four additional milestones were completed on `dev` (`main` remains 100% untouched at `391e19a`):
+
+### 6.1 v1.2 Milestone Commits
+- **M1 (`c91b134`, `ThunGuo <tew@apache.org>`)**: Universal multi-language & private/GHES conflict resolver (`conflict_resolver.py` de-hardcoded from Seata/Docker/github.com, wired to ephemeral zero-leak Git header auth + `FORGE_CA_BUNDLE` + 5-language pre-flight & safe `readonly_no_sandbox` degradation); live per-repo Webhook PR sync + budget-guarded draft auto-review + close/merge state reconciliation (`webhooks.py`); and `X-UI-Language` bilingual backend merge gates & reasons (`prs.py` + `api.ts` + `WorkbenchApp.tsx`).
+- **M2 (`c6b7117`, `ThunGuo <tew@apache.org>`)**: Official 5-language `tree-sitter-*` (`go`, `python`, `typescript`/`tsx`, `rust`, `java`) AST symbol extractor (`github_gateway/ast_symbols.py`) wired into `review_planner.py`'s `build_pr_context_bundle()`, bringing zero-cost enclosing functions/classes + cross-file `rg` callers to all 5 languages.
+- **M3 (`68adfa2`, `ThunGuo <tew@apache.org>`)**: GitHub Review Thread GraphQL mutations (`reply_to_github_review_thread`, `set_github_review_thread_resolved`), PR thread API routes (`reply`, `resolve`, `draft-reply` — AI drafts populate editor only and never auto-post), Maintainer/Admin **Analytics** API (`GET /api/analytics/summary`, zero extra DB tables), inline thread Reply / AI Draft Reply / Resolve UI in `PRTimelinePanel.tsx`, and zero-extra-dependency native SVG + Tailwind `AnalyticsDashboard.tsx` (with Rule Signal Leaderboard & per-repo spend).
+- **M4 (Final Polish, Hardening & Docs)**: Full-width Analytics SVG aspect ratio & unique y-axis ticks, `git_worktree.py` proxy env passthrough + `timeout=180` + `GIT_HTTP_LOW_SPEED_*` abort + `TimeoutExpired` credential redaction, offline-safe `test_community_rbac_and_pr_gates.py`, and updated `README.md` / `README.zh-CN.md` / `V1_VERIFICATION_REPORT.md`.
+
+### 6.2 v1.2 Hard Quality Gate & Live Visual Audit Results
+- `python3 scripts/check_i18n.py --strict-ui`: **PASSED** — **773 symmetric keys** across `zh-CN.ts` and `en-US.ts`, **0 raw CJK literals** across all frontend components, `format.ts`, and `api.ts`.
+- `uv run ruff check packages apps tests scripts`: **PASSED (0 issues)**.
+- `uv run mypy packages apps`: **PASSED (74 source files, 0 issues)**.
+- `uv run pytest tests/ -q --ignore=tests/test_postgres_dbos_docker_e2e.py`: **PASSED (73/73)** — including 5 new v1.2 test suites (`test_v1_2_hardening_and_i18n_gates.py`: 2, `test_v1_2_multilang_ast.py`: 2, `test_v1_2_threads_and_analytics.py`: 1).
+- `cd apps/web && npm run typecheck && npm run lint && npm run build`: **PASSED (0 TS errors, 0 ESLint warnings, Next.js 15.5.31 production build succeeded)**.
+- **Live Playwright Audit (Headless Chrome against real Postgres 16 + FastAPI + Next.js on `127.0.0.1:3014`)**:
+  - Verified 6 live views (`v1_2_01_merge_gates_light_en.png`, `v1_2_02_timeline_threads_dark_en.png`, `v1_2_03_analytics_dark_en.png`, `v1_2_04_analytics_light_en.png`, `v1_2_05_analytics_dark_zh.png`, `v1_2_06_analytics_rules_dark_en.png`):
+    - English `Merge (3/6)` popover renders **100% pure English (0 Chinese characters)** via live `X-UI-Language` header localization.
+    - Timeline inline Review Thread displays `Resolve Thread`, `Reply`, and `AI Draft Reply` controls cleanly in Dark mode.
+    - Analytics dashboard renders KPI cards, full-width dual-axis SVG chart, Merge Verdict Distribution, Severity & Human Collaboration, Rule Signal Leaderboard, and By Repository table cleanly across Dark/Light × EN/ZH with **0 console errors**, **0 page errors**, **0 HTTP 5xx**, and **0 CJK leaks**.

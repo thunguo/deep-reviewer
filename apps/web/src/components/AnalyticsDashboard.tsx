@@ -61,22 +61,22 @@ export function AnalyticsDashboard({
     [series]
   );
 
-  // Native SVG chart geometry
-  const chartW = 720;
-  const chartH = 210;
+  // Native SVG chart geometry (full-width 960x220 aspect ratio)
+  const chartW = 960;
+  const chartH = 220;
   const padL = 36;
-  const padR = 44;
+  const padR = 52;
   const padT = 18;
   const padB = 28;
   const innerW = chartW - padL - padR;
   const innerH = chartH - padT - padB;
 
   const maxReviews = useMemo(
-    () => Math.max(1, ...series.map((d) => d.reviews)),
+    () => Math.max(4, Math.ceil(Math.max(1, ...series.map((d) => d.reviews)) / 4) * 4),
     [series]
   );
   const maxCost = useMemo(
-    () => Math.max(0.01, ...series.map((d) => d.cost_usd)),
+    () => Math.max(0.04, ...series.map((d) => d.cost_usd)),
     [series]
   );
 
@@ -127,7 +127,7 @@ export function AnalyticsDashboard({
             aria-label={t("analytics.colRepo")}
             value={selectedRepoId || ""}
             onChange={(e) => onSelectRepoId(e.target.value || null)}
-            className="h-8.5 rounded-lg border border-border bg-card px-3 text-[13px] text-foreground outline-none focus:border-[var(--border-strong)]"
+            className="h-8.5 rounded-lg border border-border bg-card px-3 pr-7 text-[13px] text-foreground outline-none focus:border-[var(--border-strong)]"
           >
             <option value="">{t("analytics.allRepos")}</option>
             {repositories.map((repo) => (
@@ -279,7 +279,7 @@ export function AnalyticsDashboard({
               <div className="relative w-full overflow-x-auto">
                 <svg
                   viewBox={`0 0 ${chartW} ${chartH}`}
-                  className="h-[220px] w-full min-w-[540px]"
+                  className="h-auto w-full min-w-[540px]"
                   role="img"
                   aria-label={t("analytics.chartTitle")}
                 >
