@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { Command } from "cmdk";
 import {
   Activity,
+  BarChart3,
   GitPullRequest,
   Moon,
   RefreshCw,
@@ -80,6 +81,11 @@ export function CommandPalette({
       id: "patrol",
       label: t("nav.patrol"),
       icon: <ShieldCheck className="h-4 w-4" />,
+    },
+    {
+      id: "analytics",
+      label: t("nav.analytics"),
+      icon: <BarChart3 className="h-4 w-4" />,
     },
     {
       id: "users",

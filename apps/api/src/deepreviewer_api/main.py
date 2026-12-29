@@ -17,6 +17,7 @@ from sqlalchemy import select
 from deepreviewer_api.deps import AppContainer, build_container
 from deepreviewer_api.routes import (
     admin,
+    analytics,
     auth,
     conflicts_and_patrol,
     notifications,
@@ -143,6 +144,7 @@ def create_app(
     app.include_router(setup.router)
     app.include_router(auth.router)
     app.include_router(admin.router)
+    app.include_router(analytics.router)
     app.include_router(prs.router)
     app.include_router(settings_routes.router)
     app.include_router(repositories.router)

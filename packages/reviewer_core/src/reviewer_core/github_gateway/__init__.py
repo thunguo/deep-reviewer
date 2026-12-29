@@ -24,6 +24,8 @@ from reviewer_core.github_gateway.client import (
     fetch_single_pull_state_summary,
     format_conflict_comment_markdown,
     parse_asf_yaml_branch_policy,
+    reply_to_github_review_thread,
+    set_github_review_thread_resolved,
 )
 from reviewer_core.github_gateway.diff_parser import (
     MAX_CACHED_DIFF_CHARS,
@@ -78,6 +80,8 @@ __all__ = [
     "is_protected_branch",
     "parse_asf_yaml_branch_policy",
     "parse_unified_diff",
+    "reply_to_github_review_thread",
     "rg_globs_for_language",
+    "set_github_review_thread_resolved",
     "validate_outbound_github_request",
 ]

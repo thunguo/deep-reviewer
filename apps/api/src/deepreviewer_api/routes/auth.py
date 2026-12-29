@@ -282,6 +282,52 @@ async def _seed_community_ecosystem(
             "draft": False,
             "labels_json": ["at-mode", "bugfix"],
             "raw_diff_cache": _demo_diff_1299(),
+            "timeline_json": {
+                "events": [
+                    {
+                        "kind": "commit",
+                        "sha": "f91d8c2",
+                        "author": "contributor-ai",
+                        "title": "fix(sql): wrap AT undo rollback error with context",
+                        "created_at": "2026-12-28T10:15:00Z",
+                    },
+                    {
+                        "kind": "comment",
+                        "id": "demo-comment-1299-1",
+                        "author": "contributor-ai",
+                        "body": "Wrapped the undo error for better stack visibility. Could maintainers double-check the `SeataError` check on line 162?",
+                        "created_at": "2026-12-28T10:18:00Z",
+                    },
+                ],
+                "review_threads": [
+                    {
+                        "id": "PRRT_demo_1299_1",
+                        "path": "pkg/datasource/sql/at_resource_manager.go",
+                        "line": 162,
+                        "is_resolved": False,
+                        "is_outdated": False,
+                        "comments": [
+                            {
+                                "author": "seata-maintainer",
+                                "body": "Wrapping `err` with `fmt.Errorf(\"... %w\", err)` breaks the bare type assertion `wrapped.(*serr.SeataError)`. Please switch to `errors.As(err, &transErr)` so dirty-write rollback errors are not swallowed.",
+                                "created_at": "2026-12-28T10:30:00Z",
+                            },
+                            {
+                                "author": "contributor-ai",
+                                "body": "Good catch! Should we also add a unit test asserting `BranchStatusPhasetwoRollbackFailedUnretryable` on wrapped `SQLUndoDirtyError`?",
+                                "created_at": "2026-12-28T10:42:00Z",
+                            },
+                        ],
+                    }
+                ],
+                "counts": {
+                    "commits": 1,
+                    "reviews": 0,
+                    "comments": 1,
+                    "threads": 1,
+                    "unresolved_threads": 1,
+                },
+            },
         },
         {
             "pr_number": 1261,
@@ -377,6 +423,9 @@ async def _seed_community_ecosystem(
                     ci_status=str(spec["ci_status"]),
                     labels_json=list(spec["labels_json"]),
                     raw_diff_cache=str(spec["raw_diff_cache"]),
+                    timeline_json=dict(spec["timeline_json"])
+                    if "timeline_json" in spec
+                    else {},
                 )
             )
     await session.flush()
@@ -421,6 +470,18 @@ async def _seed_community_ecosystem(
             trigger_source="manual",
             status=ReviewStatus.COMPLETED.value,
             merge_verdict=MergeVerdict.CONFLICT_OR_CI_BLOCKED.value,
+            estimated_cost_usd=0.048,
+            token_usage_json={
+                "total_calls": 4,
+                "input_tokens": 24500,
+                "cached_input_tokens": 16200,
+                "uncached_input_tokens": 8300,
+                "output_tokens": 2150,
+                "reasoning_tokens": 420,
+                "total_tokens": 26650,
+                "cache_hit_rate": 0.661,
+                "estimated_cost_usd": 0.048,
+            },
             scorecard_json={
                 "distributed_tx_safety": 55,
                 "concurrency_and_lang_compat": 55,
@@ -650,6 +711,18 @@ async def _seed_community_ecosystem(
             trigger_source="manual",
             status=ReviewStatus.COMPLETED.value,
             merge_verdict=MergeVerdict.READY_TO_MERGE.value,
+            estimated_cost_usd=0.029,
+            token_usage_json={
+                "total_calls": 3,
+                "input_tokens": 18200,
+                "cached_input_tokens": 13400,
+                "uncached_input_tokens": 4800,
+                "output_tokens": 1480,
+                "reasoning_tokens": 210,
+                "total_tokens": 19680,
+                "cache_hit_rate": 0.736,
+                "estimated_cost_usd": 0.029,
+            },
             scorecard_json={
                 "distributed_tx_safety": 98,
                 "concurrency_and_lang_compat": 100,

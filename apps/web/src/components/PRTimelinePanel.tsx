@@ -8,12 +8,17 @@ import {
   GitCommitHorizontal,
   MessageSquare,
   MessageSquareCode,
+  Reply,
+  RotateCcw,
+  Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { PRReviewThread, PRTimelineData, PRTimelineEvent } from "@/lib/types";
 import { QuietBadge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { RichMarkdown } from "@/components/ui/rich-markdown";
 
 type TimelineFilter = "all" | "commits" | "reviews" | "threads";
@@ -21,7 +26,12 @@ type TimelineFilter = "all" | "commits" | "reviews" | "threads";
 interface PRTimelinePanelProps {
   timeline?: PRTimelineData | null;
   prNumber: number;
+  viewerLogin?: string;
+  busyAction?: string | null;
   onJumpToFile?: (filePath: string) => void;
+  onReplyThread?: (threadId: string, body: string) => Promise<void>;
+  onResolveThread?: (threadId: string, resolved: boolean) => Promise<void>;
+  onDraftThreadReply?: (threadId: string) => Promise<string | null>;
 }
 
 function formatShortTime(iso?: string): string {
@@ -58,10 +68,18 @@ function getEventKind(ev: PRTimelineEvent): "commit" | "review" | "comment" {
 export function PRTimelinePanel({
   timeline,
   prNumber,
+  viewerLogin,
+  busyAction,
   onJumpToFile,
+  onReplyThread,
+  onResolveThread,
+  onDraftThreadReply,
 }: PRTimelinePanelProps) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<TimelineFilter>("all");
+  const [openComposerId, setOpenComposerId] = useState<string | null>(null);
+  const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>({});
+  const [draftNoticeThreadId, setDraftNoticeThreadId] = useState<string | null>(null);
 
   const reviewFallbackLabel = (state?: string): string => {
     const s = (state || "").toUpperCase();
@@ -164,65 +182,235 @@ export function PRTimelinePanel({
           </h2>
 
           <div className="space-y-3">
-            {threads.map((th, idx) => (
-              <div
-                key={`${th.path}-${th.line || 0}-${idx}`}
-                className="surface-card overflow-hidden rounded-xl"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-rail/60 px-4 py-2.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <FileCode2 className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    {onJumpToFile ? (
-                      <button
-                        type="button"
-                        onClick={() => onJumpToFile(th.path)}
-                        className="truncate font-mono-code text-xs font-medium text-foreground hover:text-[var(--ai-accent)] hover:underline cursor-pointer"
-                      >
-                        {th.path}
-                        {th.line ? `:${th.line}` : ""}
-                      </button>
-                    ) : (
-                      <span className="truncate font-mono-code text-xs font-medium text-foreground">
-                        {th.path}
-                        {th.line ? `:${th.line}` : ""}
-                      </span>
-                    )}
-                    {th.is_outdated && <QuietBadge tone="neutral">Outdated</QuietBadge>}
+            {threads.map((th, idx) => {
+              const threadId = th.id || "";
+              const hasThreadId = Boolean(threadId);
+              const isComposerOpen = hasThreadId && openComposerId === threadId;
+              const draftBody = draftsByThread[threadId] || "";
+              const isSendingReply = busyAction === `thread-reply-${threadId}`;
+              const isResolving = busyAction === `thread-resolve-${threadId}`;
+              const isDrafting = busyAction === `thread-draft-${threadId}`;
+
+              return (
+                <div
+                  key={threadId || `${th.path}-${th.line || 0}-${idx}`}
+                  className="surface-card overflow-hidden rounded-xl"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-rail/60 px-4 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <FileCode2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      {onJumpToFile ? (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToFile(th.path)}
+                          className="truncate font-mono-code text-xs font-medium text-foreground hover:text-[var(--ai-accent)] hover:underline cursor-pointer"
+                        >
+                          {th.path}
+                          {th.line ? `:${th.line}` : ""}
+                        </button>
+                      ) : (
+                        <span className="truncate font-mono-code text-xs font-medium text-foreground">
+                          {th.path}
+                          {th.line ? `:${th.line}` : ""}
+                        </span>
+                      )}
+                      {th.is_outdated && <QuietBadge tone="neutral">Outdated</QuietBadge>}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <QuietBadge tone={th.is_resolved ? "emerald" : "amber"} dot>
+                        {th.is_resolved ? t("timeline.resolved") : t("timeline.unresolved")}
+                      </QuietBadge>
+
+                      {hasThreadId && onResolveThread && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={isResolving}
+                          onClick={() => {
+                            void onResolveThread(threadId, !th.is_resolved);
+                          }}
+                        >
+                          {th.is_resolved ? (
+                            <RotateCcw className="h-3 w-3" />
+                          ) : (
+                            <CheckCircle2 className="h-3 w-3" />
+                          )}
+                          <span>
+                            {isResolving
+                              ? t("timeline.resolving")
+                              : th.is_resolved
+                                ? t("timeline.unresolveThread")
+                                : t("timeline.resolveThread")}
+                          </span>
+                        </Button>
+                      )}
+                    </div>
                   </div>
 
-                  <QuietBadge tone={th.is_resolved ? "emerald" : "amber"} dot>
-                    {th.is_resolved ? t("timeline.resolved") : t("timeline.unresolved")}
-                  </QuietBadge>
-                </div>
-
-                <div className="divide-y divide-border">
-                  {(th.comments || []).map((c, ci) => (
-                    <div key={ci} className="px-4 py-3">
-                      <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span className="font-medium text-foreground">@{c.author}</span>
-                        <div className="flex items-center gap-2">
-                          <span>{formatShortTime(c.created_at)}</span>
-                          {c.url && (
-                            <a
-                              href={c.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center hover:text-foreground"
-                              title={t("timeline.viewOnGithub")}
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          )}
+                  <div className="divide-y divide-border">
+                    {(th.comments || []).map((c, ci) => (
+                      <div key={ci} className="px-4 py-3">
+                        <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span className="font-medium text-foreground">@{c.author}</span>
+                          <div className="flex items-center gap-2">
+                            <span>{formatShortTime(c.created_at)}</span>
+                            {c.url && (
+                              <a
+                                href={c.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center hover:text-foreground"
+                                title={t("timeline.viewOnGithub")}
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-[13.5px] leading-relaxed">
+                          <RichMarkdown content={c.body} />
                         </div>
                       </div>
-                      <div className="text-[13.5px] leading-relaxed">
-                        <RichMarkdown content={c.body} />
-                      </div>
+                    ))}
+                  </div>
+
+                  {/* Direct Reply & AI Draft Reply Footer */}
+                  {hasThreadId && (onReplyThread || onDraftThreadReply) && (
+                    <div className="border-t border-border bg-rail/40 px-4 py-3">
+                      {!isComposerOpen ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {onReplyThread && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setOpenComposerId(threadId)}
+                            >
+                              <Reply className="h-3 w-3" />
+                              <span>{t("timeline.replyBtn")}</span>
+                            </Button>
+                          )}
+                          {onDraftThreadReply && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={isDrafting}
+                              onClick={async () => {
+                                setOpenComposerId(threadId);
+                                const draft = await onDraftThreadReply(threadId);
+                                if (draft) {
+                                  setDraftsByThread((prev) => ({
+                                    ...prev,
+                                    [threadId]: draft,
+                                  }));
+                                  setDraftNoticeThreadId(threadId);
+                                }
+                              }}
+                            >
+                              <Sparkles className="h-3 w-3 text-[var(--ai-accent)]" />
+                              <span>
+                                {isDrafting
+                                  ? t("timeline.drafting")
+                                  : t("timeline.aiDraftBtn")}
+                              </span>
+                            </Button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          <textarea
+                            rows={3}
+                            value={draftBody}
+                            onChange={(e) =>
+                              setDraftsByThread((prev) => ({
+                                ...prev,
+                                [threadId]: e.target.value,
+                              }))
+                            }
+                            placeholder={t("timeline.replyPlaceholder")}
+                            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground outline-none focus:border-[var(--border-strong)]"
+                          />
+                          {draftNoticeThreadId === threadId && (
+                            <p className="text-xs text-muted-foreground">
+                              {t("timeline.draftNotice")}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {onDraftThreadReply && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={isDrafting || isSendingReply}
+                                  onClick={async () => {
+                                    const draft = await onDraftThreadReply(threadId);
+                                    if (draft) {
+                                      setDraftsByThread((prev) => ({
+                                        ...prev,
+                                        [threadId]: draft,
+                                      }));
+                                      setDraftNoticeThreadId(threadId);
+                                    }
+                                  }}
+                                >
+                                  <Sparkles className="h-3 w-3 text-[var(--ai-accent)]" />
+                                  <span>
+                                    {isDrafting
+                                      ? t("timeline.drafting")
+                                      : t("timeline.aiDraftBtn")}
+                                  </span>
+                                </Button>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                disabled={isSendingReply}
+                                onClick={() => setOpenComposerId(null)}
+                              >
+                                {t("common.cancel")}
+                              </Button>
+                              {onReplyThread && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  disabled={!draftBody.trim() || isSendingReply}
+                                  onClick={async () => {
+                                    await onReplyThread(threadId, draftBody.trim());
+                                    setDraftsByThread((prev) => ({
+                                      ...prev,
+                                      [threadId]: "",
+                                    }));
+                                    setDraftNoticeThreadId(null);
+                                    setOpenComposerId(null);
+                                  }}
+                                >
+                                  <Send className="h-3 w-3" />
+                                  <span>
+                                    {isSendingReply
+                                      ? t("timeline.sendingReply")
+                                      : t("timeline.sendReply", {
+                                          login: viewerLogin || "self",
+                                        })}
+                                  </span>
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  ))}
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

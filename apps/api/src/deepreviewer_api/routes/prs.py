@@ -22,6 +22,7 @@ from reviewer_core.agent import (
     reconcile_closed_or_merged_prs,
     run_proactive_auto_review_batch,
 )
+from reviewer_core.agent.language import resolve_review_language
 from reviewer_core.forge import (
     build_httpx_ssl_verify,
     derive_forge_web_base,
@@ -38,6 +39,8 @@ from reviewer_core.github_gateway import (
     fetch_pull_request_full_context,
     fetch_single_pull_state_summary,
     parse_unified_diff,
+    reply_to_github_review_thread,
+    set_github_review_thread_resolved,
 )
 from reviewer_core.persistence import (
     ConflictResolution,
@@ -77,8 +80,11 @@ from deepreviewer_api.schemas.api import (
     ApprovePullRequestPayload,
     AskPullRequestQuestionPayload,
     CreateManualFindingRequest,
+    DraftThreadReplyRequest,
     MergePullRequestPayload,
+    ReplyReviewThreadRequest,
     ResolveFindingRequest,
+    ResolveReviewThreadRequest,
     SyncPullRequestsPayload,
     UpdateFindingRequest,
 )
@@ -3690,4 +3696,252 @@ async def ask_deepagents_on_pull_request(
         "answer_markdown": answer_md,
         "question_event": q_event,
         "reply_event": r_event,
+    }
+
+
+def _find_timeline_thread(
+    timeline_json: dict[str, Any] | None, thread_id: str
+) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    tl: dict[str, Any] = dict(timeline_json) if isinstance(timeline_json, dict) else {}
+    raw_threads = tl.get("review_threads")
+    threads: list[dict[str, Any]] = [
+        dict(t) for t in (raw_threads if isinstance(raw_threads, list) else []) if isinstance(t, dict)
+    ]
+    for idx, th in enumerate(threads):
+        if str(th.get("id") or "") == thread_id:
+            return tl, threads, idx
+    return tl, threads, -1
+
+
+@router.post("/{pr_id}/threads/{thread_id}/reply")
+async def reply_to_pr_review_thread(
+    pr_id: str,
+    thread_id: str,
+    req: ReplyReviewThreadRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Post a reply to an inline GitHub PR review thread strictly under the logged-in user's own GitHub identity."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+    own_token = await get_user_own_decrypted_github_token(user, container, session, prefer_pat=True)
+    is_live = bool(
+        own_token
+        and not own_token.startswith("gho_demo_")
+        and is_live_forge_pr_url(
+            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
+    )
+    now_iso = datetime.now(UTC).isoformat()
+
+    if is_live:
+        repo_api_base = normalize_github_api_base(
+            repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
+        try:
+            comment = await reply_to_github_review_thread(
+                thread_id,
+                req.body,
+                access_token=own_token or "",
+                api_base=repo_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
+            )
+            mode = f"github_live_as_@{user.github_login}"
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to post GitHub thread reply: {exc}",
+            ) from exc
+    else:
+        comment = {
+            "id": f"local-reply-{int(datetime.now(UTC).timestamp())}",
+            "author": user.github_login,
+            "body": req.body.strip(),
+            "created_at": now_iso,
+            "url": pr.html_url or "",
+        }
+        mode = f"local_simulated_as_@{user.github_login}"
+
+    tl, threads, idx = _find_timeline_thread(pr.timeline_json, thread_id)
+    if idx >= 0:
+        comments = list(threads[idx].get("comments") or [])
+        comments.append(comment)
+        threads[idx]["comments"] = comments
+        tl["review_threads"] = threads
+        pr.timeline_json = tl
+        await session.flush()
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "acted_as_github_login": user.github_login,
+        "comment": comment,
+    }
+
+
+@router.post("/{pr_id}/threads/{thread_id}/resolve")
+async def resolve_pr_review_thread(
+    pr_id: str,
+    thread_id: str,
+    req: ResolveReviewThreadRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Resolve or unresolve an inline GitHub PR review thread under the logged-in user's own GitHub identity."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+    own_token = await get_user_own_decrypted_github_token(user, container, session, prefer_pat=True)
+    is_live = bool(
+        own_token
+        and not own_token.startswith("gho_demo_")
+        and is_live_forge_pr_url(
+            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
+    )
+    resolved_state = bool(req.resolved)
+    if is_live:
+        repo_api_base = normalize_github_api_base(
+            repo.forge_api_base_url or container.settings.forge_api_base_url
+        )
+        try:
+            gh_res = await set_github_review_thread_resolved(
+                thread_id,
+                resolved=resolved_state,
+                access_token=own_token or "",
+                api_base=repo_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
+            )
+            resolved_state = bool(gh_res.get("is_resolved", resolved_state))
+            mode = f"github_live_as_@{user.github_login}"
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to update GitHub thread resolution: {exc}",
+            ) from exc
+    else:
+        mode = f"local_simulated_as_@{user.github_login}"
+
+    tl, threads, idx = _find_timeline_thread(pr.timeline_json, thread_id)
+    if idx >= 0:
+        threads[idx]["is_resolved"] = resolved_state
+        tl["review_threads"] = threads
+        tl["unresolved_threads_count"] = sum(
+            1 for th in threads if not bool(th.get("is_resolved"))
+        )
+        pr.timeline_json = tl
+        await session.flush()
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "thread_id": thread_id,
+        "is_resolved": resolved_state,
+    }
+
+
+@router.post("/{pr_id}/threads/{thread_id}/draft-reply")
+async def draft_ai_reply_for_review_thread(
+    pr_id: str,
+    thread_id: str,
+    req: DraftThreadReplyRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Generate a code-grounded AI draft reply in the repository's configured review_language (NEVER auto-posted)."""
+    pr = await session.get(PullRequestRecord, pr_id)
+    if pr is None:
+        raise HTTPException(status_code=404, detail="Pull Request not found")
+    repo = await session.get(Repository, pr.repository_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if not can_access_pr_for_user(user, repo, pr.author_login):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+    _tl, threads, idx = _find_timeline_thread(pr.timeline_json, thread_id)
+    thread = threads[idx] if idx >= 0 else {"path": "", "line": None, "comments": []}
+    comments = list(thread.get("comments") or [])
+    target_lang = resolve_review_language(
+        repo_review_language=repo.review_language,
+        pr_title=pr.title,
+        pr_body=pr.body or "",
+    )
+
+    t_setting = (
+        await session.execute(select(TenantSetting).where(TenantSetting.user_id == repo.tenant_id))
+    ).scalar_one_or_none()
+    custom_key = (
+        container.cipher.decrypt(t_setting.encrypted_sub2api_key, associated_data=repo.tenant_id)
+        if t_setting and t_setting.encrypted_sub2api_key
+        else None
+    )
+    has_live_llm = bool(
+        (custom_key or container.settings.sub2api_api_key).strip()
+        or container.settings.llm_provider_preset == "ollama"
+    )
+
+    draft_text = ""
+    model_used = "deterministic-drafter"
+    if has_live_llm:
+        try:
+            router_factory = ModelRouterFactory.from_settings(
+                container.settings,
+                tenant_base_url=t_setting.sub2api_base_url if t_setting else None,
+                tenant_api_key=custom_key,
+                role_overrides=t_setting.model_overrides_json if t_setting else None,
+            )
+            llm = router_factory.build_model("static_auditor", temperature=0.2)
+            model_used = router_factory.spec_for_role("static_auditor")
+            thread_transcript = "\n".join(
+                f"- @{c.get('author', 'user')}: {str(c.get('body') or '')[:800]}"
+                for c in comments[-6:]
+            )
+            lang_hint = "Simplified Chinese" if target_lang == "zh" else "English"
+            prompt = (
+                f"You are drafting a concise, constructive GitHub PR review thread reply on behalf of @{user.github_login} "
+                f"for `{repo.full_name}` PR #{pr.pr_number} ({pr.title}).\n"
+                f"File: `{thread.get('path') or '(unknown)'}` Line: {thread.get('line') or 'N/A'}\n"
+                f"Thread history:\n{thread_transcript or '(no comments)'}\n\n"
+                f"{f'Extra guidance from @{user.github_login}: {req.instruction}' if req.instruction.strip() else ''}\n"
+                f"Write ONLY the ready-to-edit reply body in {lang_hint} (2-5 concise sentences, concrete and respectful)."
+            )
+            ai_msg = await asyncio.wait_for(llm.ainvoke(prompt), timeout=30.0)
+            draft_text = str(getattr(ai_msg, "content", ai_msg) or "").strip()
+        except Exception as exc:
+            logger.warning("AI thread draft reply fallback to template: %s", exc)
+
+    if not draft_text:
+        loc = f"`{thread.get('path')}:{thread.get('line')}`" if thread.get("path") else "this location"
+        if target_lang == "zh":
+            draft_text = (
+                f"感谢反馈！关于 {loc} 的这处讨论，建议进一步确认边界条件与单元测试覆盖；"
+                "确认无误后我们可以直接 Resolve 该线程。"
+            )
+        else:
+            draft_text = (
+                f"Thanks for the update on {loc}! Please double-check edge-case handling and add a quick unit test if applicable — "
+                "once verified we can resolve this thread."
+            )
+
+    return {
+        "ok": True,
+        "language": target_lang,
+        "model": model_used,
+        "draft_markdown": draft_text,
     }

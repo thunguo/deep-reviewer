@@ -133,6 +133,9 @@ interface ReviewStudioProps {
   onPublishSelected: (event: "COMMENT" | "REQUEST_CHANGES") => void;
   onWorkspaceAction: (wsId: string, action: "suspend" | "destroy") => void;
   onPublishConflict: (conflictId: string) => void;
+  onReplyThread?: (threadId: string, body: string) => Promise<void>;
+  onResolveThread?: (threadId: string, resolved: boolean) => Promise<void>;
+  onDraftThreadReply?: (threadId: string) => Promise<string | null>;
   onNotify: (msg: string) => void;
 }
 
@@ -217,6 +220,9 @@ export function ReviewStudio({
   onPublishSelected,
   onWorkspaceAction,
   onPublishConflict,
+  onReplyThread,
+  onResolveThread,
+  onDraftThreadReply,
   onNotify,
 }: ReviewStudioProps) {
   const { locale, t } = useI18n();
@@ -1015,10 +1021,15 @@ export function ReviewStudio({
             <PRTimelinePanel
               timeline={pr.timeline}
               prNumber={pr.pr_number}
+              viewerLogin={user?.github_login}
+              busyAction={busyAction}
               onJumpToFile={(fp) => {
                 setFocusFile(fp);
                 setLens("diff");
               }}
+              onReplyThread={onReplyThread}
+              onResolveThread={onResolveThread}
+              onDraftThreadReply={onDraftThreadReply}
             />
           )}
 
@@ -1915,7 +1926,12 @@ export function ReviewStudio({
             <PRTimelinePanel
               timeline={pr.timeline}
               prNumber={pr.pr_number}
+              viewerLogin={user?.github_login}
+              busyAction={busyAction}
               onJumpToFile={openFileInDiff}
+              onReplyThread={onReplyThread}
+              onResolveThread={onResolveThread}
+              onDraftThreadReply={onDraftThreadReply}
             />
           )}
 

@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BarChart3,
   GitPullRequest,
   Globe,
   Moon,
@@ -19,6 +20,7 @@ import { api, getStoredToken, setStoredToken } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { getRoleMeta, getVerdictMeta } from "@/lib/format";
 import { AdminUsersView } from "@/components/AdminUsersView";
+import { AnalyticsDashboard } from "@/components/AnalyticsDashboard";
 import { MatrixLoader } from "@/components/beautifului/primitives";
 import {
   AppSidebar,
@@ -56,6 +58,8 @@ export function WorkbenchApp() {
 
   const [activeView, setActiveView] = useState<WorkspaceViewId>("prs");
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
+  const [analyticsRepoId, setAnalyticsRepoId] = useState<string | null>(null);
+  const [analyticsDays, setAnalyticsDays] = useState<number>(30);
   const [selectedPrId, setSelectedPrId] = useState<string | null>(null);
   const [selectedRunHistoryId, setSelectedRunHistoryId] = useState<string | null>(null);
   const [selectedFindingIds, setSelectedFindingIds] = useState<string[]>([]);
@@ -198,6 +202,12 @@ export function WorkbenchApp() {
     queryKey: ["patrol", token, userRole],
     queryFn: () => api.listPatrolReports(),
     enabled: isMaintainerOrAdmin,
+  });
+
+  const analyticsQuery = useQuery({
+    queryKey: ["analytics", analyticsRepoId, analyticsDays, token, userRole],
+    queryFn: () => api.getAnalyticsSummary(analyticsRepoId, analyticsDays),
+    enabled: isMaintainerOrAdmin && activeView === "analytics",
   });
 
   const packsQuery = useQuery({
@@ -585,6 +595,68 @@ export function WorkbenchApp() {
     }
   };
 
+  const handleReplyThread = async (threadId: string, body: string) => {
+    if (!activePr) return;
+    setBusyAction(`thread-reply-${threadId}`);
+    try {
+      const res = await api.replyReviewThread(activePr.id, threadId, body);
+      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      toast.success(
+        t("toast.threadReplied", {
+          login: res.acted_as_github_login || user?.github_login || "self",
+        })
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      toast.error(t("toast.opFail", { err: msg }));
+      if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
+        setPatDialogOpen(true);
+      }
+      throw e;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResolveThread = async (threadId: string, resolved: boolean) => {
+    if (!activePr) return;
+    setBusyAction(`thread-resolve-${threadId}`);
+    try {
+      const res = await api.resolveReviewThread(activePr.id, threadId, resolved);
+      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      toast.success(
+        t(resolved ? "toast.threadResolved" : "toast.threadUnresolved", {
+          login: res.acted_as_github_login || user?.github_login || "self",
+        })
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      toast.error(t("toast.opFail", { err: msg }));
+      if (msg.includes("Classic PAT") || msg.includes("OAuth App")) {
+        setPatDialogOpen(true);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDraftThreadReply = async (threadId: string): Promise<string | null> => {
+    if (!activePr) return null;
+    setBusyAction(`thread-draft-${threadId}`);
+    try {
+      const res = await api.draftReviewThreadReply(activePr.id, threadId);
+      toast.success(t("toast.threadDraftReady"));
+      return res.draft_markdown || "";
+    } catch (e) {
+      toast.error(t("toast.opFail", { err: (e as Error).message }));
+      return null;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleApprovePullRequest = async (body = "") => {
     if (!activePr) return;
     setBusyAction(`approve-pr-${activePr.id}`);
@@ -954,6 +1026,7 @@ export function WorkbenchApp() {
         icon: GitPullRequest,
       },
       { id: "patrol" as WorkspaceViewId, label: t("nav.patrolShort"), icon: ShieldCheck },
+      { id: "analytics" as WorkspaceViewId, label: t("nav.analyticsShort"), icon: BarChart3 },
       { id: "users" as WorkspaceViewId, label: t("nav.usersShort"), icon: Users },
       { id: "settings" as WorkspaceViewId, label: t("nav.settingsShort"), icon: Settings },
     ] as const
@@ -1132,6 +1205,9 @@ export function WorkbenchApp() {
                 onPublishSelected={handlePublishSelected}
                 onWorkspaceAction={handleWorkspaceAction}
                 onPublishConflict={handlePublishConflict}
+                onReplyThread={handleReplyThread}
+                onResolveThread={handleResolveThread}
+                onDraftThreadReply={handleDraftThreadReply}
                 onNotify={(msg) => toast.info(msg)}
               />
             ) : (
@@ -1163,6 +1239,24 @@ export function WorkbenchApp() {
                 } else {
                   setActiveView("prs");
                 }
+              }}
+            />
+          </div>
+        )}
+
+        {activeView === "analytics" && isMaintainerOrAdmin && (
+          <div className="flex-1 overflow-y-auto">
+            <AnalyticsDashboard
+              data={analyticsQuery.data}
+              isLoading={analyticsQuery.isLoading}
+              isFetching={analyticsQuery.isFetching}
+              repositories={repositories}
+              selectedRepoId={analyticsRepoId}
+              windowDays={analyticsDays}
+              onSelectRepoId={setAnalyticsRepoId}
+              onSelectWindowDays={setAnalyticsDays}
+              onRefresh={() => {
+                void qc.invalidateQueries({ queryKey: ["analytics"] });
               }}
             />
           </div>

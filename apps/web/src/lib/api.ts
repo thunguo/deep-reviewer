@@ -1,5 +1,6 @@
 import type {
   AdminUserItem,
+  AnalyticsSummaryData,
   AuthConfigData,
   ConflictItem,
   FindingResolutionStatus,
@@ -371,6 +372,44 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+  replyReviewThread: (prId: string, threadId: string, body: string) =>
+    apiFetch<{
+      ok: boolean;
+      mode: string;
+      acted_as_github_login: string;
+      comment: {
+        id: string;
+        author: string;
+        body: string;
+        created_at: string;
+        url: string;
+      };
+    }>(`/api/prs/${prId}/threads/${encodeURIComponent(threadId)}/reply`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    }),
+  resolveReviewThread: (prId: string, threadId: string, resolved: boolean) =>
+    apiFetch<{
+      ok: boolean;
+      mode: string;
+      acted_as_github_login: string;
+      thread_id: string;
+      is_resolved: boolean;
+      unresolved_threads_count: number;
+    }>(`/api/prs/${prId}/threads/${encodeURIComponent(threadId)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ resolved }),
+    }),
+  draftReviewThreadReply: (prId: string, threadId: string, instruction = "") =>
+    apiFetch<{
+      ok: boolean;
+      model: string;
+      language: string;
+      draft_markdown: string;
+    }>(`/api/prs/${prId}/threads/${encodeURIComponent(threadId)}/draft-reply`, {
+      method: "POST",
+      body: JSON.stringify({ instruction }),
+    }),
   refreshPullRequest: (prId: string) =>
     apiFetch<PullRequestDetailResponse>(`/api/prs/${prId}/refresh`, {
       method: "POST",
@@ -544,4 +583,11 @@ export const api = {
       ok: boolean;
       delivery: { status: string; http_status?: number | null; error_message?: string | null };
     }>(`/api/notifications/channels/${channelId}/test`, { method: "POST" }),
+
+  getAnalyticsSummary: (repositoryId?: string | null, days = 30) => {
+    const qs = new URLSearchParams();
+    if (repositoryId) qs.set("repository_id", repositoryId);
+    qs.set("days", String(days));
+    return apiFetch<AnalyticsSummaryData>(`/api/analytics/summary?${qs.toString()}`);
+  },
 };

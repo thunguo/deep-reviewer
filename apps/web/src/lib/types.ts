@@ -294,6 +294,7 @@ export interface PRReviewThreadComment {
 }
 
 export interface PRReviewThread {
+  id?: string;
   path: string;
   line?: number | null;
   is_resolved: boolean;
@@ -628,4 +629,60 @@ export interface NotificationChannelItem {
   enabled: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface AnalyticsDailyPoint {
+  date: string;
+  reviews: number;
+  cost_usd: number;
+  findings: number;
+}
+
+export interface AnalyticsRuleRow {
+  rule_id: string;
+  category: string;
+  total: number;
+  published: number;
+  addressed: number;
+  false_positive: number;
+  fp_rate: number;
+}
+
+export interface AnalyticsRepoRow {
+  repository_id: string;
+  full_name: string;
+  reviews: number;
+  cost_usd: number;
+  findings: number;
+  false_positive_rate: number;
+}
+
+export interface AnalyticsSummaryData {
+  window_days: number;
+  repository_id?: string | null;
+  total_reviews: number;
+  completed_reviews: number;
+  failed_reviews: number;
+  avg_duration_seconds: number;
+  total_cost_usd: number;
+  avg_cost_per_review_usd: number;
+  total_tokens: number;
+  avg_cache_hit_rate: number;
+  findings_summary: {
+    total: number;
+    published: number;
+    addressed: number;
+    wont_fix: number;
+    false_positive: number;
+    open: number;
+    human_manual: number;
+    ai_generated: number;
+    adoption_rate: number;
+    false_positive_rate: number;
+  };
+  severity_counts: Record<string, number>;
+  verdict_counts: Record<string, number>;
+  daily_series: AnalyticsDailyPoint[];
+  rule_leaderboard: AnalyticsRuleRow[];
+  by_repository: AnalyticsRepoRow[];
 }

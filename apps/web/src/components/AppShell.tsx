@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BarChart3,
   ChevronDown,
   GitPullRequest,
   Globe,
@@ -39,13 +40,14 @@ export type WorkspaceViewId =
   | "prs"
   | "studio"
   | "patrol"
+  | "analytics"
   | "users"
   | "settings";
 
 export function isViewAllowedForRole(view: WorkspaceViewId, role?: UserRole): boolean {
   if (role === "admin") return true;
   if (role === "maintainer") {
-    return ["prs", "studio", "patrol"].includes(view);
+    return ["prs", "studio", "patrol", "analytics"].includes(view);
   }
   return ["prs", "studio"].includes(view);
 }
@@ -118,6 +120,12 @@ export function AppSidebar({
       id: "patrol",
       label: t("nav.patrol"),
       icon: ShieldCheck,
+      roles: ["admin", "maintainer"],
+    },
+    {
+      id: "analytics",
+      label: t("nav.analytics"),
+      icon: BarChart3,
       roles: ["admin", "maintainer"],
     },
   ];

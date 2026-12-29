@@ -1957,3 +1957,128 @@ async def execute_human_github_merge(
         resp.raise_for_status()
         data: dict[str, Any] = resp.json()
         return data
+
+
+_ADD_THREAD_REPLY_MUTATION = """
+mutation($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $threadId, body: $body}) {
+    comment {
+      id
+      body
+      createdAt
+      url
+      author { login avatarUrl }
+    }
+  }
+}
+"""
+
+_RESOLVE_THREAD_MUTATION = """
+mutation($threadId: ID!) {
+  resolveReviewThread(input: {threadId: $threadId}) {
+    thread { id isResolved }
+  }
+}
+"""
+
+_UNRESOLVE_THREAD_MUTATION = """
+mutation($threadId: ID!) {
+  unresolveReviewThread(input: {threadId: $threadId}) {
+    thread { id isResolved }
+  }
+}
+"""
+
+
+async def reply_to_github_review_thread(
+    thread_id: str,
+    body: str,
+    *,
+    access_token: str,
+    api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
+) -> dict[str, Any]:
+    """Post a reply to an inline GitHub PR review thread strictly under the logged-in user's own GitHub token."""
+    if not access_token or access_token.startswith("gho_demo_"):
+        raise RuntimeError("A real user GitHub OAuth or Personal Access Token is required to reply to review threads.")
+    gql_path = _resolve_graphql_path_or_url(api_base)
+    graphql_url = f"{api_base.rstrip('/')}{gql_path}" if gql_path.startswith("/") else gql_path
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "DeepReviewer-HumanMaintainer/1.0",
+    }
+    guard = NoMergeGuardTransport()
+    async with httpx.AsyncClient(
+        transport=guard,
+        headers=headers,
+        timeout=25.0,
+        verify=_resolve_ssl_verify(ca_bundle),
+    ) as client:
+        resp = await client.post(
+            graphql_url,
+            json={
+                "query": _ADD_THREAD_REPLY_MUTATION,
+                "variables": {"threadId": thread_id, "body": body.strip()},
+            },
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if payload.get("errors"):
+            msg = "; ".join(str(e.get("message") or e) for e in payload["errors"])
+            raise RuntimeError(f"GitHub GraphQL reply error: {msg}")
+        comment = (
+            ((payload.get("data") or {}).get("addPullRequestReviewThreadReply") or {}).get("comment")
+            or {}
+        )
+        author = comment.get("author") or {}
+        return {
+            "id": str(comment.get("id") or ""),
+            "author": str(author.get("login") or ""),
+            "body": str(comment.get("body") or body.strip()),
+            "created_at": str(comment.get("createdAt") or ""),
+            "url": str(comment.get("url") or ""),
+        }
+
+
+async def set_github_review_thread_resolved(
+    thread_id: str,
+    *,
+    resolved: bool,
+    access_token: str,
+    api_base: str = GITHUB_API_BASE,
+    ca_bundle: str | None = None,
+) -> dict[str, Any]:
+    """Resolve or unresolve a GitHub PR review thread strictly under the logged-in user's own GitHub token."""
+    if not access_token or access_token.startswith("gho_demo_"):
+        raise RuntimeError("A real user GitHub OAuth or Personal Access Token is required to resolve review threads.")
+    gql_path = _resolve_graphql_path_or_url(api_base)
+    graphql_url = f"{api_base.rstrip('/')}{gql_path}" if gql_path.startswith("/") else gql_path
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "DeepReviewer-HumanMaintainer/1.0",
+    }
+    mutation = _RESOLVE_THREAD_MUTATION if resolved else _UNRESOLVE_THREAD_MUTATION
+    data_key = "resolveReviewThread" if resolved else "unresolveReviewThread"
+    guard = NoMergeGuardTransport()
+    async with httpx.AsyncClient(
+        transport=guard,
+        headers=headers,
+        timeout=25.0,
+        verify=_resolve_ssl_verify(ca_bundle),
+    ) as client:
+        resp = await client.post(
+            graphql_url,
+            json={"query": mutation, "variables": {"threadId": thread_id}},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if payload.get("errors"):
+            msg = "; ".join(str(e.get("message") or e) for e in payload["errors"])
+            raise RuntimeError(f"GitHub GraphQL resolve error: {msg}")
+        thread_obj = ((payload.get("data") or {}).get(data_key) or {}).get("thread") or {}
+        return {
+            "id": str(thread_obj.get("id") or thread_id),
+            "is_resolved": bool(thread_obj.get("isResolved", resolved)),
+        }
