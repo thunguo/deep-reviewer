@@ -3696,6 +3696,14 @@ async def discard_pr_conflict_draft(
     return {"ok": True}
 
 
+def _resolve_ask_language(question: str, requested: str | None) -> str:
+    if requested in ("zh", "en"):
+        return requested
+    if any("\u4e00" <= ch <= "\u9fff" for ch in question):
+        return "zh"
+    return "en"
+
+
 def _build_grounded_specialist_answer(
     *,
     question: str,
@@ -3706,12 +3714,32 @@ def _build_grounded_specialist_answer(
     pack_skills: list[Any],
     ci_summary: dict[str, Any] | None = None,
     timeline: dict[str, Any] | None = None,
+    response_language: str | None = None,
+    context_finding_ids: list[str] | None = None,
+    context_files: list[str] | None = None,
+    context_ci_checks: list[str] | None = None,
 ) -> str:
+    lang = _resolve_ask_language(question, response_language)
+    is_en = lang == "en"
     q_lower = question.lower()
     diff_files = parse_unified_diff(pr.raw_diff_cache or "")
     file_names = [df.path for df in diff_files]
     ci_data = ci_summary or (pr.ci_summary_json or {})
     tl_data = timeline or (pr.timeline_json or {})
+    ctx_finding_set = set(context_finding_ids or [])
+    ctx_file_set = set(context_files or [])
+    ctx_ci_set = set(context_ci_checks or [])
+
+    prioritized_findings = (
+        [f for f in findings if f.id in ctx_finding_set]
+        + [f for f in findings if f.id not in ctx_finding_set]
+        if ctx_finding_set
+        else list(findings)
+    )
+    if ctx_file_set:
+        prioritized_findings = [
+            f for f in prioritized_findings if f.file_path in ctx_file_set
+        ] + [f for f in prioritized_findings if f.file_path not in ctx_file_set]
 
     matched_skills = [
         s
@@ -3719,73 +3747,127 @@ def _build_grounded_specialist_answer(
         if any(tok in q_lower for tok in s.name.lower().split("-"))
         or any(
             any(fn.startswith(trig.rstrip("*")) for trig in s.path_triggers)
-            for fn in file_names
+            for fn in (list(ctx_file_set) or file_names)
         )
     ] or list(pack_skills[:2])
 
-    lines: list[str] = [
-        f"针对 **{repo.full_name}#{pr.pr_number}**（分支 `{pr.head_branch} → {pr.base_branch}`，当前 HEAD `{(pr.head_sha or '')[:7]}`）的代码与 CI 诊断分析：",
-    ]
+    head_short = (pr.head_sha or "")[:7]
+    if is_en:
+        lines: list[str] = [
+            f"Grounded review analysis for **{repo.full_name}#{pr.pr_number}** (`{pr.head_branch} → {pr.base_branch}`, HEAD `{head_short}`):"
+        ]
+    else:
+        lines = [
+            f"针对 **{repo.full_name}#{pr.pr_number}**（分支 `{pr.head_branch} → {pr.base_branch}`，当前 HEAD `{head_short}`）的代码与 CI 诊断分析：",
+        ]
+
+    if ctx_file_set:
+        focused_str = ", ".join(f"`{fp}`" for fp in sorted(ctx_file_set))
+        lines.append(
+            f"\n**Focused files**: {focused_str}"
+            if is_en
+            else f"\n**聚焦文件**：{focused_str}"
+        )
 
     failing_ci = list(ci_data.get("failing") or [])
+    if ctx_ci_set:
+        failing_ci = [fc for fc in failing_ci if fc.get("name") in ctx_ci_set] + [
+            fc for fc in failing_ci if fc.get("name") not in ctx_ci_set
+        ]
     if failing_ci and (
-        "ci" in q_lower
+        ctx_ci_set
+        or "ci" in q_lower
         or "失败" in q_lower
         or "check" in q_lower
         or "lint" in q_lower
         or "license" in q_lower
         or "test" in q_lower
-        or not findings
+        or not prioritized_findings
     ):
-        lines.append(f"\n### CI 失败项分析（共 {len(failing_ci)} 项失败）")
+        lines.append(
+            f"\n### Failing CI Checks ({len(failing_ci)})"
+            if is_en
+            else f"\n### CI 失败项分析（共 {len(failing_ci)} 项失败）"
+        )
         for fc in failing_ci[:6]:
             name = fc.get("name", "unknown")
             concl = fc.get("conclusion", "FAILURE")
             title = fc.get("title") or ""
             summary = (fc.get("summary") or "")[:360]
-            lines.append(f"- **`{name}`** (`{concl}`){f'：{title}' if title else ''}")
+            sep = ": " if is_en else "："
+            lines.append(f"- **`{name}`** (`{concl}`){f'{sep}{title}' if title else ''}")
             if summary:
-                lines.append(f"  - 诊断摘要：{summary}")
+                lines.append(
+                    f"  - Summary: {summary}" if is_en else f"  - 诊断摘要：{summary}"
+                )
             name_low = name.lower()
             if "license" in name_low or "header" in name_low:
-                lines.append("  - 修复建议：请确认所有新增 Go/YAML/Markdown 文件顶部包含标准 Apache License 2.0 Header，可在本地运行 `license-eye header fix`。")
+                lines.append(
+                    "  - Suggested fix: ensure new files include the required license header."
+                    if is_en
+                    else "  - 修复建议：请确认所有新增文件顶部包含规范要求的 License Header。"
+                )
             elif "lint" in name_low or "golangci" in name_low:
-                lines.append("  - 修复建议：请执行 `goimports -w .` 与 `golangci-lint run` 修复格式与静态检查告警，并确认未使用 Go 1.21+ 标准库。")
-            elif "release" in name_low or "changelog" in name_low or "changes" in name_low:
-                lines.append("  - 修复建议：Seata-Go 规范禁止直接修改 `changes/`，请在 PR 描述中补充双语 ````release-note``` 代码块。")
-            elif "test" in name_low or "unit" in name_low or "integration" in name_low:
-                lines.append("  - 修复建议：请结合本次改动文件在本地复现 `go test -race ./...`，重点排查并发竞争、上下文取消或事务状态断言问题。")
+                lines.append(
+                    "  - Suggested fix: run repository linters/formatters locally and verify toolchain version compatibility."
+                    if is_en
+                    else "  - 修复建议：请在本地运行仓库 Linter 与格式化检查，并核对目标工具链版本兼容性。"
+                )
+            elif "test" in name_low or "unit" in name_low or "integration" in name_low or "build" in name_low:
+                lines.append(
+                    "  - Suggested fix: reproduce the failing build/test target locally against the modified files and verify race/error handling."
+                    if is_en
+                    else "  - 修复建议：请结合本次改动文件在本地复现失败的构建/测试目标，重点排查编译依赖、并发竞争或错误包装断言。"
+                )
 
     unresolved_threads = [
         t for t in (tl_data.get("review_threads") or []) if not t.get("is_resolved")
     ]
     if unresolved_threads and (
-        "评论" in q_lower or "review" in q_lower or "时间线" in q_lower or "解决" in q_lower
+        "评论" in q_lower or "review" in q_lower or "thread" in q_lower or "时间线" in q_lower or "解决" in q_lower
     ):
-        lines.append(f"\n### 未解决的 GitHub 行内 Review 讨论（{len(unresolved_threads)} 条）")
+        lines.append(
+            f"\n### Unresolved Review Threads ({len(unresolved_threads)})"
+            if is_en
+            else f"\n### 未解决的行内 Review 讨论（{len(unresolved_threads)} 条）"
+        )
         for th in unresolved_threads[:5]:
             first = (th.get("comments") or [{}])[0]
             lines.append(
-                f"- `{th.get('path')}:L{th.get('line') or '?'}`（@{first.get('author', 'reviewer')}）：{(first.get('body') or '')[:140]}"
+                f"- `{th.get('path')}:L{th.get('line') or '?'}` (@{first.get('author', 'reviewer')}): {(first.get('body') or '')[:140]}"
             )
 
-    if findings:
+    if prioritized_findings:
         open_items = [
             f
-            for f in findings
+            for f in prioritized_findings
             if (f.resolution_status or FindingResolutionStatus.OPEN.value)
             == FindingResolutionStatus.OPEN.value
         ]
         lines.append(
-            f"\n### 当前检出问题状态（共 {len(findings)} 项，待处理 {len(open_items)} 项）"
+            f"\n### Review Findings ({len(prioritized_findings)} total, {len(open_items)} open)"
+            if is_en
+            else f"\n### 当前检出问题状态（共 {len(prioritized_findings)} 项，待处理 {len(open_items)} 项）"
         )
-        for f in findings:
-            loc = f"`{f.file_path}:L{f.line_start}`" if f.file_path and f.line_start else "PR 全局规范"
+        for f in prioritized_findings:
+            loc = (
+                f"`{f.file_path}:L{f.line_start}`"
+                if f.file_path and f.line_start
+                else ("PR-wide" if is_en else "PR 全局规范")
+            )
             status_tag = f.resolution_status or "OPEN"
-            lines.append(f"- **[{f.severity}] `{f.rule_id}`** ({loc}, `{status_tag}`)：{f.title}")
+            sep = ": " if is_en else "："
+            lines.append(
+                f"- **[{f.severity}] `{f.rule_id}`** ({loc}, `{status_tag}`){sep}{f.title}"
+            )
+            if f.body_markdown and (f.id in ctx_finding_set or "explain" in q_lower or "root cause" in q_lower or "原因" in q_lower or "解释" in q_lower):
+                lines.append(f"  - {f.body_markdown.strip()[:360]}")
             if f.suggested_code and (
-                "fix" in q_lower
+                f.id in ctx_finding_set
+                or "fix" in q_lower
+                or "patch" in q_lower
                 or "修复" in q_lower
+                or "补丁" in q_lower
                 or "怎么改" in q_lower
                 or f.rule_id.lower() in q_lower
                 or (f.file_path and f.file_path.split("/")[-1].lower() in q_lower)
@@ -3794,26 +3876,38 @@ def _build_grounded_specialist_answer(
                 if snippet.startswith("```"):
                     lines.append(f"\n{snippet}\n")
                 else:
-                    lines.append(f"\n```go\n{snippet}\n```\n")
+                    lines.append(f"\n```\n{snippet}\n```\n")
     elif not failing_ci:
+        changed_str = (
+            ", ".join(f"`{fn}`" for fn in file_names[:10])
+            if file_names
+            else ("no changed files" if is_en else "无变更文件")
+        )
         lines.append(
-            "\n- **静态规范与事务不变量状态**：当前版本暂未检出阻断问题，变更文件："
-            + (", ".join(f"`{fn}`" for fn in file_names[:10]) if file_names else "无变更文件")
-            + "。"
+            f"\n- **Review status**: no blocking findings detected yet. Changed files: {changed_str}."
+            if is_en
+            else f"\n- **静态规范与不变量状态**：当前版本暂未检出阻断问题，变更文件：{changed_str}。"
         )
 
     if conflicts and ("conflict" in q_lower or "冲突" in q_lower or "patch" in q_lower or pr.has_conflict):
         c = conflicts[0]
         c_files = ", ".join(f"`{cf}`" for cf in (c.conflicted_files_json or []))
         lines.append(
-            f"\n### 主干冲突消解建议\n- 冲突文件：{c_files}（沙箱验证状态：`{c.verification_status}`）。\n- 可在「CI 与冲突」标签页直接复制或一键发布已通过 `git apply --check` 的标准补丁。"
+            f"\n### Merge Conflict Resolution\n- Conflicted files: {c_files} (verification: `{c.verification_status}`).\n- Switch to the **Checks & Activity** lens to inspect, copy, or post the verified patch."
+            if is_en
+            else f"\n### 主干冲突消解建议\n- 冲突文件：{c_files}（沙箱验证状态：`{c.verification_status}`）。\n- 可在「CI 与动态」视图直接复制或一键发布已通过 `git apply --check` 的标准补丁。"
         )
 
     if matched_skills:
         skill_tags = ", ".join(f"`{s.name}`" for s in matched_skills[:3])
-        lines.append(f"\n### 依据领域专家套件规范 ({skill_tags})")
+        lines.append(
+            f"\n### Active Skill Pack Context ({skill_tags})"
+            if is_en
+            else f"\n### 依据领域专家套件规范 ({skill_tags})"
+        )
         for s in matched_skills[:2]:
-            lines.append(f"- **{s.name}**：{s.description}")
+            sep = ": " if is_en else "："
+            lines.append(f"- **{s.name}**{sep}{s.description}")
 
     return "\n".join(lines)
 
@@ -3897,6 +3991,24 @@ async def ask_deepagents_on_pull_request(
     timeline_data = pr.timeline_json or {}
 
     question_text = req.question.strip()
+    effective_lang = _resolve_ask_language(question_text, req.response_language)
+    ctx_finding_ids = [fid for fid in (req.context_finding_ids or []) if fid]
+    ctx_files = [fp for fp in (req.context_files or []) if fp]
+    ctx_ci_checks = [cn for cn in (req.context_ci_checks or []) if cn]
+
+    finding_by_id = {f.id: f for f in findings}
+    context_labels: list[str] = []
+    for fid in ctx_finding_ids:
+        f_obj = finding_by_id.get(fid)
+        if f_obj:
+            base = (f_obj.file_path or "").split("/")[-1]
+            loc = f"{base}:L{f_obj.line_start}" if base and f_obj.line_start else (base or f_obj.rule_id)
+            context_labels.append(f"{f_obj.severity} · {loc}")
+    for fp in ctx_files:
+        context_labels.append(fp.split("/")[-1] or fp)
+    for cn in ctx_ci_checks:
+        context_labels.append(f"CI · {cn}")
+
     q_event: dict[str, Any] | None = None
     if target_run is not None:
         q_event = await container.event_bus.emit(
@@ -3906,7 +4018,11 @@ async def ask_deepagents_on_pull_request(
             event_type="user_question",
             agent_name=f"@{user.github_login}",
             title=question_text,
-            payload={"asked_by": user.github_login},
+            payload={
+                "asked_by": user.github_login,
+                "context_labels": context_labels,
+                "response_language": effective_lang,
+            },
         )
 
     # Invoke live sub2api LLM if configured, else grounded code & SKILL.md analyzer
@@ -3966,15 +4082,35 @@ async def ask_deepagents_on_pull_request(
             )
 
             diff_src = (target_run.raw_diff if target_run else "") or pr.raw_diff_cache or ""
+            focused_blocks: list[str] = []
+            if ctx_finding_ids:
+                picked = [
+                    f"- [{finding_by_id[fid].severity}] {finding_by_id[fid].rule_id} ({finding_by_id[fid].file_path}:L{finding_by_id[fid].line_start}): {finding_by_id[fid].title} | {finding_by_id[fid].body_markdown}"
+                    for fid in ctx_finding_ids
+                    if fid in finding_by_id
+                ]
+                if picked:
+                    focused_blocks.append("Focused Findings:\n" + "\n".join(picked))
+            if ctx_files:
+                focused_blocks.append("Focused Files:\n" + "\n".join(f"- {fp}" for fp in ctx_files))
+            if ctx_ci_checks:
+                focused_blocks.append("Focused CI Checks:\n" + "\n".join(f"- {cn}" for cn in ctx_ci_checks))
+            focused_ctx = ("\n\n".join(focused_blocks) + "\n\n") if focused_blocks else ""
+            lang_instruction = (
+                "Reply concisely in English Markdown with root-cause analysis and concrete file:line references and code adjustments."
+                if effective_lang == "en"
+                else "Reply concisely in Chinese Markdown with root-cause analysis and concrete file:line references and code adjustments."
+            )
             prompt = (
-                f"You are the Apache Seata-Go Chief Distributed Transaction Reviewer.\n"
+                f"You are DeepReviewer, a principal code reviewer for {repo.full_name} (skill pack: {pack.manifest.name}).\n"
                 f"Repository: {repo.full_name} PR #{pr.pr_number} ({pr.title})\n"
+                f"{focused_ctx}"
                 f"CI Status ({ci_data.get('overall', pr.ci_status)}):\n{ci_ctx}\n\n"
                 f"PR Activity Timeline:\n{tl_ctx}\n\n"
                 f"Findings:\n{findings_ctx or 'None'}\n\n"
                 f"Diff:\n{diff_src[:12000]}\n\n"
                 f"Reviewer @{user.github_login} asks: {question_text}\n"
-                f"Reply concisely in Chinese Markdown with root-cause analysis and concrete file/line code adjustments."
+                f"{lang_instruction}"
             )
             ai_msg = await llm.ainvoke(prompt)
             answer_md = (
@@ -3995,6 +4131,10 @@ async def ask_deepagents_on_pull_request(
             pack_skills=pack.skills,
             ci_summary=ci_data,
             timeline=timeline_data,
+            response_language=effective_lang,
+            context_finding_ids=ctx_finding_ids,
+            context_files=ctx_files,
+            context_ci_checks=ctx_ci_checks,
         )
 
     r_event: dict[str, Any] | None = None
@@ -4005,8 +4145,16 @@ async def ask_deepagents_on_pull_request(
             tenant_id=repo.tenant_id,
             event_type="agent_reply",
             agent_name="chief_reviewer",
-            title=f"回复 @{user.github_login} 的技术追问",
-            payload={"answer_markdown": answer_md, "model": model_used},
+            title=(
+                f"Reply to @{user.github_login}"
+                if effective_lang == "en"
+                else f"回复 @{user.github_login} 的技术追问"
+            ),
+            payload={
+                "answer_markdown": answer_md,
+                "model": model_used,
+                "response_language": effective_lang,
+            },
         )
     await session.flush()
 

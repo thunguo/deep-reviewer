@@ -177,6 +177,10 @@ class SyncPullRequestsPayload(BaseModel):
 class AskPullRequestQuestionPayload(BaseModel):
     question: str = Field(..., min_length=1, max_length=4000)
     run_id: str | None = None
+    response_language: Literal["zh", "en"] | None = None
+    context_finding_ids: list[str] = Field(default_factory=list, max_length=10)
+    context_files: list[str] = Field(default_factory=list, max_length=10)
+    context_ci_checks: list[str] = Field(default_factory=list, max_length=10)
 
 
 class ConflictPublishRequest(BaseModel):
