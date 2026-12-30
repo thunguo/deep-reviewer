@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_v19_version_and_dockerfile_hardening() -> None:
-    assert CORE_VERSION >= "1.9.0"
+    assert tuple(int(p) for p in CORE_VERSION.split(".")) >= (1, 9, 0)
     dockerfile = (REPO_ROOT / "infra" / "Dockerfile.backend").read_text(encoding="utf-8")
     assert "ripgrep" in dockerfile
     assert "COPY scripts ./scripts" in dockerfile

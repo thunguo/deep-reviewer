@@ -45,28 +45,38 @@ def _detect_legacy_revision(conn: sa.Connection) -> str | None:
         if insp.has_table("github_credentials")
         else set()
     )
-    if "encrypted_gitlab_refresh_token" in cred_cols_top and "external_subject" in user_cols:
+    prof_cols_top = (
+        {c["name"] for c in insp.get_columns("repo_skill_profiles")}
+        if insp.has_table("repo_skill_profiles")
+        else set()
+    )
+    has_0004 = insp.has_table("audit_logs") and "encrypted_gitlab_pat_token" in cred_cols_top
+    if (
+        has_0004
+        and insp.has_table("api_tokens")
+        and "checks_yaml" in prof_cols_top
+        and "external_subject" in user_cols
+        and "encrypted_gitlab_refresh_token" in cred_cols_top
+    ):
         return "0008_v1_10_gitlab_refresh"
-    if "external_subject" in user_cols and insp.has_table("api_tokens"):
+    if (
+        has_0004
+        and insp.has_table("api_tokens")
+        and "checks_yaml" in prof_cols_top
+        and "external_subject" in user_cols
+    ):
         return "0007_v1_9_sso_identities"
-    if insp.has_table("repo_skill_profiles"):
-        prof_cols = {c["name"] for c in insp.get_columns("repo_skill_profiles")}
-        if "checks_yaml" in prof_cols and insp.has_table("api_tokens"):
-            return "0006_v1_8_checks_yaml"
-    if insp.has_table("api_tokens"):
+    if has_0004 and insp.has_table("api_tokens") and "checks_yaml" in prof_cols_top:
+        return "0006_v1_8_checks_yaml"
+    if has_0004 and insp.has_table("api_tokens"):
         return "0005_v1_7_api_tokens"
-    if insp.has_table("audit_logs"):
+    if has_0004:
         inst_cols = (
             {c["name"] for c in insp.get_columns("instance_configs")}
             if insp.has_table("instance_configs")
             else set()
         )
-        cred_cols = (
-            {c["name"] for c in insp.get_columns("github_credentials")}
-            if insp.has_table("github_credentials")
-            else set()
-        )
-        if "retention_days" in inst_cols and "encrypted_gitlab_pat_token" in cred_cols:
+        if "retention_days" in inst_cols:
             return "0004_v1_6_gitlab_resilience"
 
     repo_cols = (

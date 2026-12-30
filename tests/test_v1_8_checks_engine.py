@@ -63,7 +63,7 @@ checks:
 
 
 def test_version_and_default_template_validates() -> None:
-    assert CORE_VERSION >= "1.8.0"
+    assert tuple(int(p) for p in CORE_VERSION.split(".")) >= (1, 8, 0)
     parsed = parse_checks_yaml(DEFAULT_CHECKS_YAML_TEMPLATE)
     assert parsed.version == 1
     assert len(parsed.checks) == 5

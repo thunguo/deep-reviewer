@@ -43,7 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_version_and_entrypoints_use_safe_migrate() -> None:
-    assert CORE_VERSION >= "1.7.0"
+    assert tuple(int(p) for p in CORE_VERSION.split(".")) >= (1, 7, 0)
     entrypoint = (REPO_ROOT / "infra" / "entrypoint-api.sh").read_text(encoding="utf-8")
     deploy = (REPO_ROOT / "infra" / "deploy.sh").read_text(encoding="utf-8")
     assert ("deepreviewer db-migrate" in entrypoint) or ("scripts/safe_migrate.py" in entrypoint)
