@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 import httpx
 from mcp.server.mcpserver import MCPServer
+from pack_sdk.checks_engine import load_checks_from_dir
 from pack_sdk.loader import discover_repo_instructions, load_pack_from_dir
 
 from reviewer_core import __version__ as DEEPRV_VERSION
@@ -81,6 +82,15 @@ def read_local_repo_rules(repo_path: Path) -> dict[str, Any]:
         except Exception as exc:
             pack_info = {"error": f"Failed to parse .deepreviewer/: {exc}"}
 
+    policy_checks: list[dict[str, Any]] = []
+    checks_yaml_raw = ""
+    try:
+        parsed_checks, checks_yaml_raw = load_checks_from_dir(root)
+        if parsed_checks is not None:
+            policy_checks = [r.model_dump(mode="json") for r in parsed_checks.checks if r.enabled]
+    except Exception as exc:
+        policy_checks = [{"error": f"Failed to parse .deepreviewer/checks.yaml: {exc}"}]
+
     return {
         "ok": True,
         "repo_path": str(root),
@@ -88,6 +98,8 @@ def read_local_repo_rules(repo_path: Path) -> dict[str, Any]:
         "pack": pack_info,
         "rubric_markdown": rubric_markdown,
         "skills": skills,
+        "policy_checks": policy_checks,
+        "checks_yaml": checks_yaml_raw,
         "repo_instructions": instructions,
     }
 

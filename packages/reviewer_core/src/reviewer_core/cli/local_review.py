@@ -322,6 +322,7 @@ def run_local_review(opts: LocalReviewOptions) -> LocalReviewResult:
             pr_labels=[],
             diff_text=snap.diff_text,
             worktree_path=snap.repo_root,
+            trusted_config_dir=cfg_dir,
         )
 
         security_notices: list[str] = []

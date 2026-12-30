@@ -1,5 +1,13 @@
 """DeepReviewer Pack SDK public exports."""
 
+from pack_sdk.checks_engine import (
+    DEFAULT_CHECKS_YAML_TEMPLATE,
+    PolicyCheckRule,
+    PolicyChecksFile,
+    evaluate_policy_checks,
+    load_checks_from_dir,
+    parse_checks_yaml,
+)
 from pack_sdk.loader import (
     PackRegistry,
     discover_repo_instructions,
@@ -32,9 +40,12 @@ from pack_sdk.secret_scanner import (
 
 __all__ = [
     "CompanionRepoSpec",
+    "DEFAULT_CHECKS_YAML_TEMPLATE",
     "LoadedSkillPack",
     "NormRuleSpec",
     "PackRegistry",
+    "PolicyCheckRule",
+    "PolicyChecksFile",
     "SandboxToolchainSpec",
     "SidecarProfileSpec",
     "SidecarServiceSpec",
@@ -42,8 +53,11 @@ __all__ = [
     "SkillPackManifest",
     "StaticFinding",
     "discover_repo_instructions",
+    "evaluate_policy_checks",
+    "load_checks_from_dir",
     "load_pack_from_dir",
     "load_pack_from_profile_dict",
+    "parse_checks_yaml",
     "parse_skill_frontmatter",
     "redact_secret",
     "scan_diff_added_lines_for_secrets",

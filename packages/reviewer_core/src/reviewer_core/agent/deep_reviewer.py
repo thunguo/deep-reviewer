@@ -40,6 +40,9 @@ from pack_sdk import (
     LoadedSkillPack,
     PackRegistry,
     StaticFinding,
+    evaluate_policy_checks,
+    load_checks_from_dir,
+    parse_checks_yaml,
     scan_diff_added_lines_for_secrets,
     scan_go120_and_seata_invariants,
     validate_asf_license_header,
@@ -833,12 +836,26 @@ def run_deterministic_pack_audit(
     pr_labels: list[str],
     diff_text: str,
     worktree_path: Path | None = None,
+    trusted_config_dir: Path | None = None,
+    checks_yaml_override: str | None = None,
 ) -> tuple[list[FindingItem], list[str], dict[str, list[str]]]:
-    """Run fast, deterministic pack-specific static & AST audits on the PR diff and worktree."""
+    """Run fast, deterministic pack-specific static, declarative policy, & AST audits on the PR diff and worktree."""
     parsed_files = parse_unified_diff(diff_text)
     changed_paths = [f.path for f in parsed_files]
     raw_findings: list[StaticFinding] = []
     affected_symbols: dict[str, list[str]] = {}
+
+    # Declarative `$0` policy checks (`.deepreviewer/checks.yaml` strictly from trusted config dir, fallback to profile override)
+    policy_file = None
+    try:
+        if trusted_config_dir is not None:
+            policy_file, _ = load_checks_from_dir(trusted_config_dir)
+        if policy_file is None and checks_yaml_override and checks_yaml_override.strip():
+            policy_file = parse_checks_yaml(checks_yaml_override)
+    except Exception as exc:
+        logger.warning("Declarative checks.yaml parsing skipped due to invalid config: %s", exc)
+    if policy_file is not None and policy_file.checks:
+        raw_findings.extend(evaluate_policy_checks(policy_file, parsed_files=parsed_files))
 
     if pack.manifest.has_norm_rule("forbidden_paths"):
         raw_findings.extend(validate_changes_freeze(changed_paths))
@@ -1139,7 +1156,7 @@ class ReviewPipelineOrchestrator:
                 ci_summary = {"overall": "none", "total": 0, "passed_count": 0, "pending_count": 0, "failing_count": 0, "failing": []}
                 review_run.ci_summary_json = ci_summary
 
-            # 3. Deterministic static + AST + Seata-Go norm audit
+            # 3. Deterministic static + declarative checks.yaml + AST + Seata-Go norm audit
             static_findings, changed_paths, affected_symbols = run_deterministic_pack_audit(
                 pack=pack,
                 pr_title=review_run.pr_title,
@@ -1147,6 +1164,8 @@ class ReviewPipelineOrchestrator:
                 pr_labels=pr_labels or [],
                 diff_text=review_run.raw_diff,
                 worktree_path=merge_res.worktree_path,
+                trusted_config_dir=trusted_base_dir,
+                checks_yaml_override=getattr(profile_row, "checks_yaml", "") if profile_row else "",
             )
             suggested_skills = self.pack_registry.suggest_skills_for_files(pack, changed_paths)
             modified_cfg_files = detect_untrusted_config_modifications(changed_paths)
