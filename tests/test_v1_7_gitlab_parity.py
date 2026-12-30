@@ -46,7 +46,7 @@ def test_version_and_entrypoints_use_safe_migrate() -> None:
     assert CORE_VERSION >= "1.7.0"
     entrypoint = (REPO_ROOT / "infra" / "entrypoint-api.sh").read_text(encoding="utf-8")
     deploy = (REPO_ROOT / "infra" / "deploy.sh").read_text(encoding="utf-8")
-    assert "scripts/safe_migrate.py" in entrypoint
+    assert ("deepreviewer db-migrate" in entrypoint) or ("scripts/safe_migrate.py" in entrypoint)
     assert "alembic upgrade head" not in entrypoint
     assert "scripts/safe_migrate.py" in deploy
     assert "alembic upgrade head" not in deploy

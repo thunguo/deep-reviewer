@@ -55,7 +55,7 @@ jobs:
 
           echo "$CHANGED" | grep -qE '^(packages/|apps/api/|apps/worker/|tests/|packs/|pyproject\.toml|uv\.lock)' && backend=true || true
           echo "$CHANGED" | grep -qE '^apps/web/' && web=true || true
-          echo "$CHANGED" | grep -qE '^(packs/|infra/|\.github/)' && packs_infra=true || true
+          echo "$CHANGED" | grep -qE '^(packs/|infra/|\.github/|action\.yml|templates/)' && packs_infra=true || true
 
           {
             echo "backend=${backend}"
@@ -165,7 +165,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate shell scripts syntax
-        run: bash -n infra/bootstrap-ubuntu.sh infra/deploy.sh
+        run: |
+          bash -n infra/bootstrap-ubuntu.sh infra/deploy.sh
+          sh -n infra/entrypoint-api.sh
 
       - name: Validate YAML files (workflows, packs, compose, dependabot)
         run: |
@@ -181,6 +183,8 @@ jobs:
           patterns = [
               ".github/workflows/*.yml",
               ".github/dependabot.yml",
+              "action.yml",
+              "templates/*.yml",
               "docker-compose.quickstart.yml",
               "infra/docker-compose.yml",
               "packs/*/pack.yaml",

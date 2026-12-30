@@ -42,7 +42,7 @@ fi
 
 if [ "${RUN_DB_MIGRATIONS:-false}" = "true" ]; then
   echo "[entrypoint] Running safe Alembic migrations..."
-  uv run --no-sync python scripts/safe_migrate.py
+  uv run --no-sync deepreviewer db-migrate
 fi
 
 exec "$@"
