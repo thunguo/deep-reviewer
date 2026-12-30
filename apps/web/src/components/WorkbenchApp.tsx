@@ -33,13 +33,13 @@ import {
 import { ReviewOSShell, isViewAllowedForRole } from "@/shell/ReviewOSShell";
 import { CommandPalette } from "@/shell/CommandPalette";
 import { DecisionInboxView } from "@/views/inbox/DecisionInboxView";
+import { ZenReviewStudio } from "@/views/studio/ZenReviewStudio";
 import { AdminUsersView } from "@/components/AdminUsersView";
 import { AnalyticsDashboard } from "@/components/AnalyticsDashboard";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { GitHubPATDialog } from "@/components/GitHubPATDialog";
 import { LoginScreen } from "@/components/LoginScreen";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
-import { ReviewStudio } from "@/components/ReviewStudio";
 import { RulesWorkspace } from "@/components/RulesWorkspace";
 import { SettingsConsole } from "@/components/SettingsConsole";
 
@@ -1362,29 +1362,38 @@ export function WorkbenchApp() {
         {activeView === "studio" && (
           <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden">
             {activePr ? (
-              <ReviewStudio
+              <ZenReviewStudio
                 pr={activePr}
+                queuePrs={prs}
                 detail={activeReview}
                 user={user}
                 conflicts={conflicts}
                 selectedFindingIds={selectedFindingIds}
                 busyAction={busyAction}
-                darkTheme={darkTheme}
                 traceDrawerOpen={traceDrawerOpen}
+                activeLens={studioLens}
                 activeTab={studioTab}
-                onTabChange={(nextTab) =>
+                onChangeLens={(nextLens, nextSubTab) =>
                   navigateTo({
                     view: "studio",
                     prId: activePr.id,
-                    studioLens:
-                      nextTab === "conflicts" || nextTab === "timeline" ? "checks" : "code",
-                    studioTab: nextTab,
+                    studioLens: nextLens,
+                    studioTab: nextSubTab ?? (nextLens === "checks" ? "conflicts" : "diff"),
                   })
                 }
+                onSwitchPr={(nextPrId) => {
+                  setSelectedRunHistoryId(null);
+                  navigateTo({
+                    view: "studio",
+                    prId: nextPrId,
+                    studioLens: "code",
+                    studioTab: "diff",
+                  });
+                }}
                 ciDiagnosis={ciDiagnosisByPr[activePr.id] || null}
                 isDiagnosingCI={busyAction === `ci-diag-${activePr.id}`}
                 isApprovingCI={busyAction === `ci-approve-${activePr.id}`}
-                onBackToDirectory={() => navigateTo({ view: "inbox" })}
+                onBackToInbox={() => navigateTo({ view: "inbox" })}
                 onToggleTraceDrawer={() => setTraceDrawerOpen((v) => !v)}
                 onSetTraceDrawerOpen={setTraceDrawerOpen}
                 onSelectRunHistory={(runId) => setSelectedRunHistoryId(runId)}
