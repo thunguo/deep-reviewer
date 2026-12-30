@@ -233,6 +233,16 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+  rotateRepoWebhookSecret: (repoId: string, enableWebhook = true) =>
+    apiFetch<{
+      ok: boolean;
+      webhook_secret: string;
+      webhook_path: string;
+      repository: RepositoryItem;
+    }>(`/api/repos/${encodeURIComponent(repoId)}/webhook-secret/rotate`, {
+      method: "POST",
+      body: JSON.stringify({ enable_webhook: enableWebhook }),
+    }),
   getRepoProfile: (repoId: string) =>
     apiFetch<{ profile: RepoSkillProfileData }>(`/api/repos/${repoId}/profile`),
   bootstrapRepoProfile: (
@@ -726,6 +736,40 @@ export const api = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+
+  downloadReviewExport: async (
+    runId: string,
+    format: "markdown" | "sarif" | "json",
+    includeDismissed = false
+  ) => {
+    const qs = new URLSearchParams({ format });
+    if (includeDismissed) qs.set("include_dismissed", "true");
+    const token = getStoredToken();
+    const res = await fetch(
+      `${API_BASE}/api/reviews/${encodeURIComponent(runId)}/export?${qs.toString()}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Export failed (HTTP ${res.status})`);
+    }
+    const disposition = res.headers.get("content-disposition") || "";
+    const match = disposition.match(/filename="([^"]+)"/i);
+    const ext = format === "markdown" ? "md" : format === "sarif" ? "sarif.json" : "json";
+    const filename = match?.[1] || `deepreviewer-review-${runId.slice(0, 8)}.${ext}`;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return filename;
   },
 
   listApiTokens: () =>

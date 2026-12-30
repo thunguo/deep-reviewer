@@ -1433,7 +1433,7 @@ wheels = [
 
 [[package]]
 name = "pack-sdk"
-version = "0.1.0"
+version = "1.16.0"
 source = { editable = "packages/pack_sdk" }
 dependencies = [
     { name = "detect-secrets" },
@@ -1875,7 +1875,7 @@ wheels = [
 
 [[package]]
 name = "reviewer-core"
-version = "1.15.0"
+version = "1.16.0"
 source = { editable = "packages/reviewer_core" }
 dependencies = [
     { name = "alembic" },

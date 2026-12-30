@@ -1,4 +1,4 @@
-# DeepReviewer v1.14 — 60-Second Solo Quickstart (Zero .env, Zero OAuth App, Zero Webhook)
+# DeepReviewer v1.16 — 60-Second Solo Quickstart (Zero .env, Zero OAuth App, Zero Webhook)
 #
 # Usage:
 #   curl -O https://raw.githubusercontent.com/thunguo/deep-reviewer/main/docker-compose.quickstart.yml
@@ -45,6 +45,8 @@ services:
       SANDBOX_NETWORK_MODE: ${SANDBOX_NETWORK_MODE:-bridge}
       ALLOW_PRIVATE_WEBHOOK_TARGETS: ${ALLOW_PRIVATE_WEBHOOK_TARGETS:-false}
       METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+      LLM_INTERACTIVE_RPM: ${LLM_INTERACTIVE_RPM:-12}
+      LLM_HEAVY_RPM: ${LLM_HEAVY_RPM:-6}
       RUN_DB_MIGRATIONS: "true"
       INITIAL_SETUP_TOKEN: ${INITIAL_SETUP_TOKEN:-}
     volumes:

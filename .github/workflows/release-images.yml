@@ -12,7 +12,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 env:
@@ -77,3 +77,47 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  build-cli-wheels:
+    name: Build & Publish Standalone CLI Wheels (pack-sdk + reviewer-core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Build pack-sdk & reviewer-core wheels + sdist
+        run: |
+          uv python install 3.12
+          uv build --package pack-sdk --out-dir dist
+          uv build --package reviewer-core --out-dir dist
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Smoke-test standalone wheel installation
+        run: |
+          uv venv /tmp/dr-wheel-smoke --python 3.12
+          uv pip install --python /tmp/dr-wheel-smoke/bin/python dist/pack_sdk-*.whl dist/reviewer_core-*.whl
+          /tmp/dr-wheel-smoke/bin/deepreviewer --version
+          /tmp/dr-wheel-smoke/bin/deepreviewer doctor --json | head -n 20
+
+      - name: Upload CLI distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepreviewer-cli-dist
+          path: dist/*
+
+      - name: Attach wheels & checksums to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

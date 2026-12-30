@@ -1028,6 +1028,37 @@ export const zhCN = {
 
   "auth.gitlabOAuthBtn": "使用 GitLab 登录",
   "auth.oidcSsoBtn": "使用 {provider} 登录",
+
+  "settings.repoAdvancedBtn": "Webhook 与配额",
+  "settings.repoAutoReviewLabel": "后台自动预审",
+  "settings.repoAutoReviewOn": "已开启（仅草稿）",
+  "settings.repoAutoReviewOff": "已暂停",
+  "settings.repoQuotaLabel": "贡献者每日配额",
+  "settings.repoQuotaPlaceholder": "沿用实例默认",
+  "settings.repoQuotaSave": "保存",
+  "settings.repoQuotaClear": "恢复默认",
+  "settings.webhookUrlLabel": "入站 Webhook 回调地址",
+  "settings.webhookEventsGithub": "GitHub 勾选事件：Pull requests、Issue comments（application/json）",
+  "settings.webhookEventsGitlab": "GitLab 勾选触发器：Merge request events、Comments（X-Gitlab-Token）",
+  "settings.webhookSecretLabel": "Webhook 签名密钥",
+  "settings.webhookSecretSet": "已配置",
+  "settings.webhookSecretUnset": "未设置",
+  "settings.webhookRotateBtn": "生成 / 轮换密钥",
+  "settings.webhookRotating": "生成中...",
+  "settings.webhookRevealHint": "请立即复制此 Webhook 密钥，刷新后将不再展示明文。",
+  "settings.webhookManualPlaceholder": "或粘贴已有密钥以平滑迁移...",
+  "settings.webhookSaveSecret": "保存密钥",
+  "settings.webhookClearSecret": "清除",
+  "toast.webhookSecretRotated": "已生成新 Webhook 密钥，请立即复制配置到代码平台",
+
+  "studio.exportBtn": "导出报告",
+  "studio.exportTitle": "导出审查报告",
+  "studio.exportMd": "Markdown 报告 (.md)",
+  "studio.exportSarif": "SARIF 2.1.0 安全格式 (.sarif.json)",
+  "studio.exportJson": "结构化 JSON (.json)",
+  "studio.exportJsonAll": "全量 JSON（含已忽略与误报）",
+  "studio.exportSuccess": "已导出 {filename}",
+  "studio.exportFailed": "导出失败：{err}",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

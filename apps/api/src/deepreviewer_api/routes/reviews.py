@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from reviewer_core.agent import check_contributor_daily_quota
 from reviewer_core.agent.finding_dedup import finding_overlaps_github_thread
 from reviewer_core.agent.language import resolve_review_language
+from reviewer_core.agent.report_export import (
+    build_export_filename,
+    render_review_json_payload,
+    render_review_markdown,
+    render_review_sarif_payload,
+)
 from reviewer_core.forge import (
     derive_forge_web_base,
     normalize_commit_status_mode,
@@ -58,6 +64,7 @@ from deepreviewer_api.schemas.api import (
     PublishReviewRequest,
     TriggerReviewRequest,
 )
+from reviewer_core import __version__ as DEEPRV_VERSION
 
 router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 
@@ -984,6 +991,69 @@ async def cancel_review_run(
         "task_cancelled": task_cancelled,
         "workspace_suspended": workspace_suspended,
     }
+
+
+@router.get("/{run_id}/export")
+async def export_review_report(
+    run_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    format: Literal["markdown", "sarif", "json"] = Query(default="markdown"),
+    include_dismissed: bool = Query(default=False),
+) -> Response:
+    """Export a review run as Markdown, SARIF 2.1.0, or structured JSON (RBAC-enforced)."""
+    raw_run = await session.get(ReviewRun, run_id)
+    run, repo = await _assert_run_access(raw_run, user, session)
+    findings = list(
+        (
+            await session.execute(
+                select(ReviewFinding)
+                .where(ReviewFinding.review_run_id == run.id)
+                .order_by(ReviewFinding.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    filename = build_export_filename(repo, run, format)
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+
+    if format == "markdown":
+        md = render_review_markdown(
+            run,
+            repo,
+            findings,
+            include_dismissed=include_dismissed,
+            version=DEEPRV_VERSION,
+        )
+        return Response(content=md, media_type="text/markdown; charset=utf-8", headers=headers)
+
+    if format == "sarif":
+        sarif_obj = render_review_sarif_payload(
+            run,
+            repo,
+            findings,
+            include_dismissed=include_dismissed,
+            version=DEEPRV_VERSION,
+        )
+        return Response(
+            content=json.dumps(sarif_obj, indent=2, ensure_ascii=False),
+            media_type="application/sarif+json; charset=utf-8",
+            headers=headers,
+        )
+
+    json_obj = render_review_json_payload(
+        run,
+        repo,
+        findings,
+        include_dismissed=include_dismissed,
+        version=DEEPRV_VERSION,
+    )
+    return Response(
+        content=json.dumps(json_obj, indent=2, ensure_ascii=False),
+        media_type="application/json; charset=utf-8",
+        headers=headers,
+    )
 
 
 @router.get("/{run_id}/stream")

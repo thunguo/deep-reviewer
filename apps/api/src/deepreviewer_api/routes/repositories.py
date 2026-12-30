@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -20,7 +21,11 @@ from deepreviewer_api.deps import (
     require_admin,
 )
 from deepreviewer_api.rate_limit import extract_client_ip
-from deepreviewer_api.schemas.api import CreateRepoRequest, UpdateRepoRequest
+from deepreviewer_api.schemas.api import (
+    CreateRepoRequest,
+    RotateWebhookSecretRequest,
+    UpdateRepoRequest,
+)
 
 router = APIRouter(prefix="/api/repos", tags=["repositories"])
 
@@ -47,6 +52,11 @@ def _serialize_repo(repo: Repository) -> dict[str, Any]:
         "commit_status_mode": repo.commit_status_mode or "off",
         "webhook_enabled": bool(repo.webhook_enabled),
         "has_webhook_secret": bool(repo.encrypted_webhook_secret),
+        "webhook_path": (
+            "/api/webhooks/gitlab"
+            if (repo.forge_type or "").strip().lower() == "gitlab"
+            else "/api/webhooks/github"
+        ),
         "contributor_daily_limit": repo.contributor_daily_limit,
         "clone_url": repo.clone_url,
         "created_at": repo.created_at.isoformat(),
@@ -157,6 +167,7 @@ async def create_repository(
 async def update_repository(
     repo_id: str,
     req: UpdateRepoRequest,
+    request: Request,
     user: Annotated[User, Depends(require_admin)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -192,14 +203,81 @@ async def update_repository(
         repo.commit_status_mode = req.commit_status_mode
     if req.webhook_enabled is not None:
         repo.webhook_enabled = req.webhook_enabled
-    if req.webhook_secret is not None and req.webhook_secret.strip():
+    if req.clear_webhook_secret:
+        repo.encrypted_webhook_secret = None
+        await record_audit_event(
+            session,
+            action="WEBHOOK_SECRET_CLEARED",
+            actor=user,
+            resource_type="repository",
+            resource_id=repo.id,
+            summary=f"Cleared webhook secret for `{repo.full_name}`",
+            metadata={"full_name": repo.full_name},
+            ip_address=extract_client_ip(request),
+        )
+    elif req.webhook_secret is not None and req.webhook_secret.strip():
         repo.encrypted_webhook_secret = container.cipher.encrypt(
             req.webhook_secret.strip(), associated_data=f"repo:{repo.full_name}"
         )
-    if req.contributor_daily_limit is not None:
+        await record_audit_event(
+            session,
+            action="WEBHOOK_SECRET_UPDATED",
+            actor=user,
+            resource_type="repository",
+            resource_id=repo.id,
+            summary=f"Updated webhook secret for `{repo.full_name}`",
+            metadata={"full_name": repo.full_name},
+            ip_address=extract_client_ip(request),
+        )
+    if req.clear_contributor_daily_limit or (
+        "contributor_daily_limit" in req.model_fields_set and req.contributor_daily_limit is None
+    ):
+        repo.contributor_daily_limit = None
+    elif req.contributor_daily_limit is not None:
         repo.contributor_daily_limit = req.contributor_daily_limit
     await session.flush()
     return {"repository": _serialize_repo(repo)}
+
+
+@router.post("/{repo_id}/webhook-secret/rotate")
+async def rotate_repository_webhook_secret(
+    repo_id: str,
+    request: Request,
+    user: Annotated[User, Depends(require_admin)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    req: RotateWebhookSecretRequest | None = None,
+) -> dict[str, Any]:
+    """Generate and AES-256-GCM encrypt a fresh 256-bit per-repo webhook secret (returned once)."""
+    repo = await session.get(Repository, repo_id)
+    if repo is None or not can_view_repository(user, repo):
+        raise HTTPException(status_code=404, detail="Repository not found")
+
+    raw_secret = f"drwh_{secrets.token_hex(28)}"
+    repo.encrypted_webhook_secret = container.cipher.encrypt(
+        raw_secret, associated_data=f"repo:{repo.full_name}"
+    )
+    if req is None or req.enable_webhook:
+        repo.webhook_enabled = True
+    await session.flush()
+
+    await record_audit_event(
+        session,
+        action="WEBHOOK_SECRET_ROTATED",
+        actor=user,
+        resource_type="repository",
+        resource_id=repo.id,
+        summary=f"Rotated webhook secret for `{repo.full_name}`",
+        metadata={"full_name": repo.full_name, "webhook_enabled": bool(repo.webhook_enabled)},
+        ip_address=extract_client_ip(request),
+    )
+    serialized = _serialize_repo(repo)
+    return {
+        "ok": True,
+        "webhook_secret": raw_secret,
+        "webhook_path": serialized["webhook_path"],
+        "repository": serialized,
+    }
 
 
 @router.delete("/{repo_id}")

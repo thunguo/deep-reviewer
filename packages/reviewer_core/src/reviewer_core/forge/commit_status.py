@@ -43,9 +43,12 @@ def resolve_commit_status_from_review(
     """Map AI review verdict to `(state, description)` for repositories with `commit_status_mode='on_review'`."""
     v = (verdict or "").strip().upper()
     blockers = max(0, int(blocker_count))
-    if v == "BLOCKER" or blockers > 0:
-        return "failure", f"DeepReviewer found {blockers} blocker finding(s)"
-    if v in {"READY_TO_MERGE", "NEEDS_MINOR_FIX"}:
+    if (
+        v in {"BLOCKER", "NEEDS_AUTHOR_CHANGES", "CONFLICT_OR_CI_BLOCKED", "ARCHITECTURE_HIGH_RISK"}
+        or blockers > 0
+    ):
+        return "failure", f"DeepReviewer verdict: {v or 'BLOCKER'} ({blockers} blocker(s))"
+    if v in {"READY_TO_MERGE", "READY_WITH_MINOR_NITS", "NEEDS_MINOR_FIX"}:
         return "success", f"DeepReviewer verdict: {v}"
     return "error", f"DeepReviewer review finished with verdict: {v or 'UNKNOWN'}"
 

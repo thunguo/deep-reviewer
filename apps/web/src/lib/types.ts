@@ -149,6 +149,7 @@ export interface RepositoryItem {
   commit_status_mode?: "off" | "on_publish" | "on_review";
   webhook_enabled?: boolean;
   has_webhook_secret?: boolean;
+  webhook_path?: string;
   contributor_daily_limit?: number | null;
   clone_url?: string | null;
   created_at: string;

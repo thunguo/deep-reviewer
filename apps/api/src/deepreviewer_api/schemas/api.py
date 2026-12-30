@@ -120,7 +120,13 @@ class UpdateRepoRequest(BaseModel):
     )
     webhook_enabled: bool | None = None
     webhook_secret: str | None = None
+    clear_webhook_secret: bool = False
     contributor_daily_limit: int | None = Field(default=None, ge=0, le=500)
+    clear_contributor_daily_limit: bool = False
+
+
+class RotateWebhookSecretRequest(BaseModel):
+    enable_webhook: bool = True
 
 
 class TriggerReviewRequest(BaseModel):

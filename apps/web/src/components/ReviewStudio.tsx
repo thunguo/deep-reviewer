@@ -11,6 +11,7 @@ import {
   Clock,
   Code2,
   Coins,
+  Download,
   ExternalLink,
   FileText,
   GitBranch,
@@ -51,6 +52,7 @@ import {
   getVerdictMeta,
   workspaceTone,
 } from "@/lib/format";
+import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useReviewKeyboard } from "@/hooks/useReviewKeyboard";
 import {
@@ -263,6 +265,8 @@ export function ReviewStudio({
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [runMetaOpen, setRunMetaOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportingFmt, setExportingFmt] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
   const [mergePopoverOpen, setMergePopoverOpen] = useState(false);
@@ -282,6 +286,28 @@ export function ReviewStudio({
     onNotify(t("studio.linkCopied"));
     window.setTimeout(() => setCopiedLink(false), 1800);
   }, [pr.id, lens, onNotify, t]);
+
+  const handleExportReview = useCallback(
+    async (format: "markdown" | "sarif" | "json", includeDismissed = false) => {
+      if (!detail) return;
+      const key = `${format}-${includeDismissed ? "all" : "active"}`;
+      setExportingFmt(key);
+      try {
+        const filename = await api.downloadReviewExport(
+          detail.id,
+          format,
+          includeDismissed
+        );
+        onNotify(t("studio.exportSuccess", { filename }));
+        setExportOpen(false);
+      } catch (err) {
+        onNotify(t("studio.exportFailed", { err: (err as Error).message }));
+      } finally {
+        setExportingFmt(null);
+      }
+    },
+    [detail, onNotify, t]
+  );
 
   const findingList = useMemo(() => detail?.findings || [], [detail?.findings]);
   const findingIds = useMemo(() => findingList.map((f) => f.id), [findingList]);
@@ -1354,6 +1380,68 @@ export function ReviewStudio({
                   )}
                 </Button>
               </Tooltip>
+
+              {/* Export Review Report Menu (Markdown / SARIF 2.1.0 / JSON) */}
+              {!isRunActive && (
+                <Popover open={exportOpen} onOpenChange={setExportOpen}>
+                  <Tooltip content={t("studio.exportTitle")}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={t("studio.exportBtn")}
+                      >
+                        <Download className="h-4 w-4" />
+                      </Button>
+                    </PopoverTrigger>
+                  </Tooltip>
+                  <PopoverContent align="end" className="w-[240px] p-1.5">
+                    <div className="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">
+                      {t("studio.exportTitle")}
+                    </div>
+                    <div className="space-y-0.5">
+                      <button
+                        type="button"
+                        disabled={exportingFmt !== null}
+                        onClick={() => void handleExportReview("markdown", false)}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{t("studio.exportMd")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportingFmt !== null}
+                        onClick={() => void handleExportReview("sarif", false)}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{t("studio.exportSarif")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportingFmt !== null}
+                        onClick={() => void handleExportReview("json", false)}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
+                      >
+                        <Code2 className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>{t("studio.exportJson")}</span>
+                      </button>
+                      <div className="my-1 border-t border-border" />
+                      <button
+                        type="button"
+                        disabled={exportingFmt !== null}
+                        onClick={() => void handleExportReview("json", true)}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>{t("studio.exportJsonAll")}</span>
+                      </button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              )}
 
               {/* Consolidated Run Meta Popover (Cost + Sandbox TTL + Run History + Refresh) */}
               <Popover open={runMetaOpen} onOpenChange={setRunMetaOpen}>

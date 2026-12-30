@@ -160,6 +160,14 @@ export function SettingsConsole({
     text: string;
   } | null>(null);
   const [expandedPackId, setExpandedPackId] = useState<string | null>(null);
+  const [expandedRepoAdvancedId, setExpandedRepoAdvancedId] = useState<string | null>(null);
+  const [repoQuotaDrafts, setRepoQuotaDrafts] = useState<Record<string, string>>({});
+  const [repoSecretDrafts, setRepoSecretDrafts] = useState<Record<string, string>>({});
+  const [rotatingWebhookRepoId, setRotatingWebhookRepoId] = useState<string | null>(null);
+  const [revealedWebhookSecret, setRevealedWebhookSecret] = useState<{
+    repoId: string;
+    secret: string;
+  } | null>(null);
   const [editingProfileRepo, setEditingProfileRepo] = useState<{
     id: string;
     fullName: string;
@@ -229,6 +237,23 @@ export function SettingsConsole({
       }, 2000);
     } catch {
       toast.error(t("toast.opFail", { err: "Clipboard unavailable" }));
+    }
+  }
+
+  async function handleRotateWebhookSecret(repoId: string) {
+    setRotatingWebhookRepoId(repoId);
+    try {
+      const res = await api.rotateRepoWebhookSecret(repoId, true);
+      setRevealedWebhookSecret({ repoId, secret: res.webhook_secret });
+      toast.success(t("toast.webhookSecretRotated"));
+      if (onUpdateRepo) {
+        // Trigger parent repository list refresh so `has_webhook_secret` & `webhook_enabled` stay in sync
+        await onUpdateRepo(repoId, { webhook_enabled: true });
+      }
+    } catch (err) {
+      toast.error(t("toast.opFail", { err: (err as Error).message }));
+    } finally {
+      setRotatingWebhookRepoId(null);
     }
   }
 
@@ -1058,6 +1083,39 @@ export function SettingsConsole({
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        {onUpdateRepo && (
+                          <Button
+                            type="button"
+                            variant={
+                              expandedRepoAdvancedId === r.id ? "secondary" : "outline"
+                            }
+                            size="xs"
+                            aria-expanded={expandedRepoAdvancedId === r.id}
+                            onClick={() => {
+                              setExpandedRepoAdvancedId((prev) =>
+                                prev === r.id ? null : r.id
+                              );
+                              setRepoQuotaDrafts((prev) => ({
+                                ...prev,
+                                [r.id]:
+                                  prev[r.id] !== undefined
+                                    ? prev[r.id]
+                                    : r.contributor_daily_limit != null
+                                      ? String(r.contributor_daily_limit)
+                                      : "",
+                              }));
+                            }}
+                          >
+                            <Webhook className="h-3.5 w-3.5 text-muted-foreground" />
+                            <span>{t("settings.repoAdvancedBtn")}</span>
+                            {expandedRepoAdvancedId === r.id ? (
+                              <ChevronDown className="h-3 w-3 text-muted-foreground" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                            )}
+                          </Button>
+                        )}
+
                         <Button
                           type="button"
                           variant="secondary"
@@ -1197,6 +1255,262 @@ export function SettingsConsole({
                                 : t("settings.webhookToggleOff")}
                             </span>
                           </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tier 3: Inline Collapsible Webhook & Quota Governance Drawer */}
+                    {onUpdateRepo && expandedRepoAdvancedId === r.id && (
+                      <div className="space-y-3.5 border-t border-border pt-3.5">
+                        {/* Row A: Auto-Review & Contributor Daily Quota */}
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <span className="block text-[11px] font-medium text-muted-foreground">
+                              {t("settings.repoAutoReviewLabel")}
+                            </span>
+                            <Button
+                              type="button"
+                              variant={r.auto_review_enabled !== false ? "secondary" : "outline"}
+                              size="sm"
+                              onClick={() =>
+                                onUpdateRepo(r.id, {
+                                  auto_review_enabled: r.auto_review_enabled === false,
+                                })
+                              }
+                              className="h-8 w-full justify-start text-xs"
+                            >
+                              <Zap className="h-3.5 w-3.5" />
+                              <span>
+                                {r.auto_review_enabled !== false
+                                  ? t("settings.repoAutoReviewOn")
+                                  : t("settings.repoAutoReviewOff")}
+                              </span>
+                            </Button>
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="block text-[11px] font-medium text-muted-foreground">
+                              {t("settings.repoQuotaLabel")}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <Input
+                                type="number"
+                                min={0}
+                                max={500}
+                                aria-label={t("settings.repoQuotaLabel")}
+                                value={
+                                  repoQuotaDrafts[r.id] ??
+                                  (r.contributor_daily_limit != null
+                                    ? String(r.contributor_daily_limit)
+                                    : "")
+                                }
+                                onChange={(e) =>
+                                  setRepoQuotaDrafts((prev) => ({
+                                    ...prev,
+                                    [r.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={t("settings.repoQuotaPlaceholder")}
+                                className="h-8 font-mono-code text-xs"
+                              />
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="xs"
+                                className="h-8 shrink-0"
+                                onClick={() => {
+                                  const raw = (repoQuotaDrafts[r.id] ?? "").trim();
+                                  if (!raw) {
+                                    onUpdateRepo(r.id, {
+                                      clear_contributor_daily_limit: true,
+                                    });
+                                  } else {
+                                    const parsed = Number(raw);
+                                    if (!Number.isNaN(parsed) && parsed >= 0) {
+                                      onUpdateRepo(r.id, {
+                                        contributor_daily_limit: Math.min(500, Math.floor(parsed)),
+                                      });
+                                    }
+                                  }
+                                }}
+                              >
+                                {t("settings.repoQuotaSave")}
+                              </Button>
+                              {r.contributor_daily_limit != null && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  className="h-8 shrink-0 text-muted-foreground"
+                                  onClick={() => {
+                                    setRepoQuotaDrafts((prev) => ({ ...prev, [r.id]: "" }));
+                                    onUpdateRepo(r.id, {
+                                      clear_contributor_daily_limit: true,
+                                    });
+                                  }}
+                                >
+                                  {t("settings.repoQuotaClear")}
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Row B: Inbound Webhook Payload URL & Signing Secret */}
+                        <div className="space-y-2.5 rounded-lg border border-border bg-secondary/20 p-3.5">
+                          <div className="space-y-1">
+                            <span className="block text-[11px] font-medium text-muted-foreground">
+                              {t("settings.webhookUrlLabel")}
+                            </span>
+                            {(() => {
+                              const whPath =
+                                r.webhook_path ||
+                                (r.forge_type === "gitlab"
+                                  ? "/api/webhooks/gitlab"
+                                  : "/api/webhooks/github");
+                              const fullWebhookUrl =
+                                typeof window !== "undefined"
+                                  ? `${window.location.origin}${whPath}`
+                                  : whPath;
+                              return (
+                                <div className="flex items-center gap-2">
+                                  <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-background px-2.5 py-1.5 font-mono-code text-xs text-foreground">
+                                    {fullWebhookUrl}
+                                  </code>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    className="h-8 shrink-0"
+                                    onClick={() =>
+                                      handleCopyText(`wh-url-${r.id}`, fullWebhookUrl)
+                                    }
+                                  >
+                                    {copiedKey === `wh-url-${r.id}` ? (
+                                      <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>{t("common.copy")}</span>
+                                  </Button>
+                                </div>
+                              );
+                            })()}
+                            <p className="text-[11px] text-muted-foreground">
+                              {r.forge_type === "gitlab"
+                                ? t("settings.webhookEventsGitlab")
+                                : t("settings.webhookEventsGithub")}
+                            </p>
+                          </div>
+
+                          <div className="space-y-2 border-t border-border pt-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-medium text-muted-foreground">
+                                  {t("settings.webhookSecretLabel")}
+                                </span>
+                                <QuietBadge tone={r.has_webhook_secret ? "emerald" : "neutral"}>
+                                  {r.has_webhook_secret
+                                    ? t("settings.webhookSecretSet")
+                                    : t("settings.webhookSecretUnset")}
+                                </QuietBadge>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="xs"
+                                  disabled={rotatingWebhookRepoId === r.id}
+                                  onClick={() => void handleRotateWebhookSecret(r.id)}
+                                >
+                                  <KeyRound className="h-3.5 w-3.5" />
+                                  <span>
+                                    {rotatingWebhookRepoId === r.id
+                                      ? t("settings.webhookRotating")
+                                      : t("settings.webhookRotateBtn")}
+                                  </span>
+                                </Button>
+                                {r.has_webhook_secret && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    className="text-muted-foreground hover:text-[var(--tone-rose-fg)]"
+                                    onClick={() => {
+                                      setRevealedWebhookSecret((prev) =>
+                                        prev?.repoId === r.id ? null : prev
+                                      );
+                                      onUpdateRepo(r.id, { clear_webhook_secret: true });
+                                    }}
+                                  >
+                                    {t("settings.webhookClearSecret")}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+
+                            {revealedWebhookSecret?.repoId === r.id && (
+                              <div className="space-y-1.5 rounded-md border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] p-2.5">
+                                <p className="text-[11px] font-medium text-[var(--tone-amber-fg)]">
+                                  {t("settings.webhookRevealHint")}
+                                </p>
+                                <div className="flex items-center gap-2">
+                                  <code className="min-w-0 flex-1 truncate rounded bg-background/80 px-2 py-1 font-mono-code text-xs text-foreground">
+                                    {revealedWebhookSecret.secret}
+                                  </code>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    onClick={() =>
+                                      handleCopyText(
+                                        `wh-sec-${r.id}`,
+                                        revealedWebhookSecret.secret
+                                      )
+                                    }
+                                  >
+                                    {copiedKey === `wh-sec-${r.id}` ? (
+                                      <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )}
+                                    <span>{t("common.copy")}</span>
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-2">
+                              <Input
+                                type="password"
+                                autoComplete="new-password"
+                                value={repoSecretDrafts[r.id] || ""}
+                                onChange={(e) =>
+                                  setRepoSecretDrafts((prev) => ({
+                                    ...prev,
+                                    [r.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder={t("settings.webhookManualPlaceholder")}
+                                className="h-8 font-mono-code text-xs"
+                              />
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="h-8 shrink-0"
+                                disabled={!(repoSecretDrafts[r.id] || "").trim()}
+                                onClick={() => {
+                                  const sec = (repoSecretDrafts[r.id] || "").trim();
+                                  if (!sec) return;
+                                  onUpdateRepo(r.id, { webhook_secret: sec });
+                                  setRepoSecretDrafts((prev) => ({ ...prev, [r.id]: "" }));
+                                }}
+                              >
+                                {t("settings.webhookSaveSecret")}
+                              </Button>
+                            </div>
+                          </div>
                         </div>
                       </div>
                     )}
