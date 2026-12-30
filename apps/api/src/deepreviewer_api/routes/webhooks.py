@@ -12,14 +12,28 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import re
+import time
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from reviewer_core.agent import run_proactive_auto_review_batch
+from reviewer_core.agent import (
+    resolve_best_repo_github_token,
+    run_proactive_auto_review_batch,
+)
 from reviewer_core.forge import derive_forge_web_base
-from reviewer_core.persistence import PullRequestRecord, Repository
-from sqlalchemy import select
+from reviewer_core.forge.dispatch import fetch_forge_pull_full_context
+from reviewer_core.persistence import (
+    InstanceConfig,
+    PullRequestRecord,
+    Repository,
+    ReviewRun,
+    User,
+    UserRole,
+    record_audit_event,
+)
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from deepreviewer_api.deps import AppContainer, get_container, get_db_session
@@ -27,6 +41,221 @@ from deepreviewer_api.deps import AppContainer, get_container, get_db_session
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
 logger = logging.getLogger(__name__)
 _WEBHOOK_BG_TASKS: set[asyncio.Task[Any]] = set()
+_CHATOPS_COOLDOWN_SECONDS = 120.0
+_CHATOPS_LAST_TRIGGER_TS: dict[str, float] = {}
+_CHATOPS_CMD_RE = re.compile(r"^\s*/(?:deepreviewer|dr)\s+(review|refresh)\b", re.IGNORECASE)
+_TRUSTED_GH_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+
+def parse_chatops_command(comment_body: str | None) -> str | None:
+    """Extract `/deepreviewer review` or `/deepreviewer refresh` from non-quoted comment lines."""
+    if not comment_body:
+        return None
+    in_fence = False
+    for raw_line in comment_body.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence or stripped.startswith(">"):
+            continue
+        match = _CHATOPS_CMD_RE.match(stripped)
+        if match:
+            return match.group(1).lower()
+    return None
+
+
+def _schedule_webhook_pr_refresh(
+    container: AppContainer, *, repo_id: str, pr_number: int
+) -> None:
+    async def _runner() -> None:
+        try:
+            async with container.db.session() as sess:
+                repo = await sess.get(Repository, repo_id)
+                if repo is None:
+                    return
+                pr_rec = (
+                    await sess.execute(
+                        select(PullRequestRecord).where(
+                            PullRequestRecord.repository_id == repo.id,
+                            PullRequestRecord.pr_number == pr_number,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if pr_rec is None:
+                    return
+                tok = await resolve_best_repo_github_token(sess, container.cipher, repo)
+                snap, ci_sum, tl_data, raw_diff = await fetch_forge_pull_full_context(
+                    repo,
+                    pr_number,
+                    access_token=tok,
+                    include_diff=True,
+                    default_github_api_base=container.settings.forge_api_base_url,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
+                )
+                if snap.head_sha:
+                    pr_rec.head_sha = snap.head_sha
+                if snap.mergeable is not None:
+                    pr_rec.has_conflict = snap.mergeable is False or snap.mergeable_state == "dirty"
+                pr_rec.ci_status = str(ci_sum.get("overall") or pr_rec.ci_status)
+                pr_rec.ci_summary_json = ci_sum
+                pr_rec.timeline_json = tl_data
+                if raw_diff:
+                    pr_rec.raw_diff_cache = raw_diff
+                await sess.flush()
+        except Exception as exc:
+            logger.warning("ChatOps refresh failed for repo %s#%d: %s", repo_id, pr_number, exc)
+
+    task = asyncio.create_task(_runner())
+    _WEBHOOK_BG_TASKS.add(task)
+    task.add_done_callback(_WEBHOOK_BG_TASKS.discard)
+
+
+async def _authorize_chatops_commenter(
+    session: AsyncSession,
+    *,
+    container: AppContainer,
+    repo: Repository,
+    pr_author_login: str,
+    commenter_login: str,
+    github_author_association: str = "",
+) -> tuple[bool, str]:
+    """Authorize ChatOps commenter: trusted collaborator/maintainer/admin OR PR author within daily quota."""
+    norm_commenter = commenter_login.strip().lower()
+    if not norm_commenter:
+        return False, "empty_commenter"
+
+    if github_author_association.upper() in _TRUSTED_GH_ASSOCIATIONS:
+        return True, f"github_{github_author_association.lower()}"
+
+    db_user = (
+        await session.execute(
+            select(User).where(func.lower(User.github_login) == norm_commenter).limit(1)
+        )
+    ).scalar_one_or_none()
+    if db_user is not None:
+        if db_user.role in {UserRole.ADMIN.value, UserRole.MAINTAINER.value}:
+            return True, f"platform_{db_user.role}"
+        repo_perm = str((db_user.github_repo_permissions_json or {}).get(repo.full_name) or "")
+        if repo_perm in {"admin", "maintain", "write"}:
+            return True, f"repo_{repo_perm}"
+
+    # Allow PR/MR author self-trigger subject to daily contributor review quota
+    if pr_author_login and norm_commenter == pr_author_login.strip().lower():
+        inst = await session.get(InstanceConfig, "default")
+        limit = (
+            int(inst.contributor_daily_review_limit)
+            if inst is not None and inst.contributor_daily_review_limit is not None
+            else int(container.settings.contributor_daily_review_limit)
+        )
+        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        used_today = int(
+            (
+                await session.execute(
+                    select(func.count(ReviewRun.id)).where(
+                        func.lower(ReviewRun.triggered_by_login) == norm_commenter,
+                        ReviewRun.created_at >= day_start,
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        if used_today < max(1, limit):
+            return True, "pr_author_within_quota"
+        return False, "author_daily_quota_exceeded"
+
+    return False, "unauthorized_commenter"
+
+
+async def _handle_chatops_command(
+    session: AsyncSession,
+    *,
+    container: AppContainer,
+    repo: Repository | None,
+    pr_number: int,
+    pr_author_login: str,
+    commenter_login: str,
+    command: str,
+    github_author_association: str = "",
+    skip_bg: bool = False,
+) -> dict[str, Any]:
+    if repo is None or pr_number <= 0:
+        return {"ok": True, "action": "ignored_untracked_repo"}
+
+    allowed, auth_reason = await _authorize_chatops_commenter(
+        session,
+        container=container,
+        repo=repo,
+        pr_author_login=pr_author_login,
+        commenter_login=commenter_login,
+        github_author_association=github_author_association,
+    )
+    if not allowed:
+        return {
+            "ok": True,
+            "action": "ignored_unauthorized_commenter",
+            "reason": auth_reason,
+            "command": command,
+            "repository": repo.full_name,
+            "pr_number": pr_number,
+        }
+
+    cooldown_key = f"{repo.id}:{pr_number}:{command}"
+    now_mono = time.monotonic()
+    last_ts = _CHATOPS_LAST_TRIGGER_TS.get(cooldown_key, 0.0)
+    if last_ts and (now_mono - last_ts) < _CHATOPS_COOLDOWN_SECONDS:
+        return {
+            "ok": True,
+            "action": "ignored_cooldown",
+            "command": command,
+            "repository": repo.full_name,
+            "pr_number": pr_number,
+            "retry_after_seconds": int(_CHATOPS_COOLDOWN_SECONDS - (now_mono - last_ts)),
+        }
+    _CHATOPS_LAST_TRIGGER_TS[cooldown_key] = now_mono
+
+    pr_rec = (
+        await session.execute(
+            select(PullRequestRecord).where(
+                PullRequestRecord.repository_id == repo.id,
+                PullRequestRecord.pr_number == pr_number,
+            )
+        )
+    ).scalar_one_or_none()
+    if pr_rec is not None and command == "review":
+        pr_rec.auto_review_eligible_reason = "chatops_review"
+        await session.flush()
+
+    await record_audit_event(
+        session,
+        action="webhook.chatops",
+        actor_login=commenter_login,
+        resource_type="pull_request",
+        resource_id=f"{repo.full_name}#{pr_number}",
+        summary=f"ChatOps `/deepreviewer {command}` triggered by @{commenter_login} ({auth_reason})",
+        metadata={
+            "command": command,
+            "repository": repo.full_name,
+            "pr_number": pr_number,
+            "auth_reason": auth_reason,
+        },
+    )
+
+    if not skip_bg:
+        if command == "review":
+            _schedule_webhook_auto_review(container, repository_id=repo.id)
+        else:
+            _schedule_webhook_pr_refresh(container, repo_id=repo.id, pr_number=pr_number)
+
+    return {
+        "ok": True,
+        "action": f"chatops_{command}_queued",
+        "command": command,
+        "repository": repo.full_name,
+        "pr_number": pr_number,
+        "auth_reason": auth_reason,
+        "draft_only": True,
+    }
 
 
 def verify_github_signature(secret: str, payload: bytes, signature_header: str | None) -> bool:
@@ -217,6 +446,29 @@ async def github_webhook(
                 "auto_review_queued": queued_auto_review,
             }
 
+    if x_github_event == "issue_comment":
+        action = str(payload.get("action") or "")
+        issue = payload.get("issue") or {}
+        comment = payload.get("comment") or {}
+        sender = payload.get("sender") or {}
+        # Strictly operate on PR comments (not plain issues) and ignore bot accounts
+        if action != "created" or "pull_request" not in issue or sender.get("type") == "Bot":
+            return {"ok": True, "action": "ignored_comment"}
+        cmd = parse_chatops_command(str(comment.get("body") or ""))
+        if not cmd:
+            return {"ok": True, "action": "ignored_no_command"}
+        return await _handle_chatops_command(
+            session,
+            container=container,
+            repo=repo_row,
+            pr_number=int(issue.get("number") or 0),
+            pr_author_login=str((issue.get("user") or {}).get("login") or ""),
+            commenter_login=str((comment.get("user") or sender).get("login") or ""),
+            command=cmd,
+            github_author_association=str(comment.get("author_association") or ""),
+            skip_bg=bool(payload.get("_skip_bg_review")),
+        )
+
     return {"ok": True, "action": "ignored", "event": x_github_event}
 
 
@@ -372,5 +624,30 @@ async def gitlab_webhook(
                 "pr_number": mr_iid,
                 "auto_review_queued": queued_auto_review,
             }
+
+    if event_kind == "note" or (x_gitlab_event or "").lower() == "note hook":
+        attrs = payload.get("object_attributes") or {}
+        if str(attrs.get("noteable_type") or "") != "MergeRequest":
+            return {"ok": True, "action": "ignored_non_mr_note"}
+        cmd = parse_chatops_command(str(attrs.get("note") or ""))
+        if not cmd:
+            return {"ok": True, "action": "ignored_no_command"}
+        mr = payload.get("merge_request") or {}
+        commenter = str((payload.get("user") or {}).get("username") or "")
+        mr_author = str(
+            (mr.get("author") or {}).get("username")
+            or mr.get("author_username")
+            or ""
+        )
+        return await _handle_chatops_command(
+            session,
+            container=container,
+            repo=repo_row,
+            pr_number=int(mr.get("iid") or 0),
+            pr_author_login=mr_author,
+            commenter_login=commenter,
+            command=cmd,
+            skip_bg=bool(payload.get("_skip_bg_review")),
+        )
 
     return {"ok": True, "action": "ignored", "event": x_gitlab_event or event_kind}

@@ -1666,6 +1666,7 @@ export function SettingsConsole({
                       <option value="api_token.create">api_token.create</option>
                       <option value="api_token.revoke">api_token.revoke</option>
                       <option value="auth.sso_login">auth.sso_login</option>
+                      <option value="webhook.chatops">webhook.chatops</option>
                     </select>
                     <Button
                       type="button"
