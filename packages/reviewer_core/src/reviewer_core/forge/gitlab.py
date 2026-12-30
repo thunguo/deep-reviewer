@@ -378,6 +378,137 @@ class GitLabForgeProvider:
             "fallback_folded_inline": bool(folded_sections),
         }
 
+    async def list_merge_request_discussions(
+        self, owner: str, repo: str, pr_number: int
+    ) -> list[dict[str, Any]]:
+        """List human/diff MR discussions normalized to DeepReviewer's `review_threads` schema."""
+        project_id = encode_gitlab_project(owner, repo)
+        resp = await self._client.get(
+            f"/projects/{project_id}/merge_requests/{pr_number}/discussions",
+            params={"per_page": 100},
+        )
+        if resp.status_code in {401, 403, 404}:
+            return []
+        resp.raise_for_status()
+        raw_discussions = resp.json()
+        if not isinstance(raw_discussions, list):
+            return []
+
+        web_base = derive_gitlab_web_base(self.api_base_url)
+        mr_url = f"{web_base}/{owner}/{repo}/-/merge_requests/{pr_number}"
+        threads: list[dict[str, Any]] = []
+        for disc in raw_discussions:
+            if not isinstance(disc, dict):
+                continue
+            disc_id = str(disc.get("id") or "").strip()
+            raw_notes = disc.get("notes") or []
+            if not disc_id or not isinstance(raw_notes, list):
+                continue
+            human_notes = [
+                n for n in raw_notes if isinstance(n, dict) and not bool(n.get("system", False))
+            ]
+            if not human_notes:
+                continue
+
+            first = human_notes[0]
+            raw_pos = first.get("position")
+            pos: dict[str, Any] = raw_pos if isinstance(raw_pos, dict) else {}
+            path = str(pos.get("new_path") or pos.get("old_path") or "")
+            line = pos.get("new_line") or pos.get("old_line")
+            resolvable_notes = [n for n in human_notes if bool(n.get("resolvable", False))]
+            is_resolved = (
+                all(bool(n.get("resolved", False)) for n in resolvable_notes)
+                if resolvable_notes
+                else False
+            )
+
+            comments: list[dict[str, Any]] = []
+            for note in human_notes:
+                note_id = str(note.get("id") or "")
+                raw_author = note.get("author")
+                author_obj: dict[str, Any] = raw_author if isinstance(raw_author, dict) else {}
+                comments.append(
+                    {
+                        "id": note_id,
+                        "author": str(author_obj.get("username") or "unknown"),
+                        "avatar_url": author_obj.get("avatar_url"),
+                        "body": str(note.get("body") or ""),
+                        "created_at": str(note.get("created_at") or ""),
+                        "url": f"{mr_url}#note_{note_id}" if note_id else mr_url,
+                    }
+                )
+            threads.append(
+                {
+                    "id": disc_id,
+                    "is_resolved": is_resolved,
+                    "is_outdated": False,
+                    "path": path,
+                    "line": line,
+                    "comments": comments,
+                }
+            )
+        return threads
+
+    async def reply_to_discussion(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        discussion_id: str,
+        body: str,
+    ) -> dict[str, Any]:
+        """Post a reply note to an existing GitLab MR discussion under the caller's own identity."""
+        project_id = encode_gitlab_project(owner, repo)
+        resp = await self._client.post(
+            f"/projects/{project_id}/merge_requests/{pr_number}/discussions/{discussion_id}/notes",
+            json={"body": body.strip()},
+        )
+        resp.raise_for_status()
+        note = resp.json()
+        raw_author = note.get("author") if isinstance(note, dict) else None
+        author_obj: dict[str, Any] = raw_author if isinstance(raw_author, dict) else {}
+        note_id = str(note.get("id") or "")
+        web_base = derive_gitlab_web_base(self.api_base_url)
+        mr_url = f"{web_base}/{owner}/{repo}/-/merge_requests/{pr_number}"
+        return {
+            "id": note_id,
+            "author": str(author_obj.get("username") or "unknown"),
+            "avatar_url": author_obj.get("avatar_url"),
+            "body": str(note.get("body") or body.strip()),
+            "created_at": str(note.get("created_at") or ""),
+            "url": f"{mr_url}#note_{note_id}" if note_id else mr_url,
+        }
+
+    async def resolve_discussion(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        discussion_id: str,
+        *,
+        resolved: bool = True,
+    ) -> dict[str, Any]:
+        """Resolve or unresolve a GitLab MR discussion thread."""
+        project_id = encode_gitlab_project(owner, repo)
+        resp = await self._client.put(
+            f"/projects/{project_id}/merge_requests/{pr_number}/discussions/{discussion_id}",
+            json={"resolved": bool(resolved)},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        notes = data.get("notes") if isinstance(data, dict) else None
+        is_resolved = bool(resolved)
+        if isinstance(notes, list):
+            resolvable = [
+                n for n in notes if isinstance(n, dict) and bool(n.get("resolvable", False))
+            ]
+            if resolvable:
+                is_resolved = all(bool(n.get("resolved", False)) for n in resolvable)
+        return {
+            "id": str((data.get("id") if isinstance(data, dict) else None) or discussion_id),
+            "is_resolved": is_resolved,
+        }
+
     async def approve_merge_request(
         self, owner: str, repo: str, pr_number: int
     ) -> dict[str, Any]:

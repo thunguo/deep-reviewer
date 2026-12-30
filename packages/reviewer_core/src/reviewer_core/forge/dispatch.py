@@ -191,6 +191,21 @@ async def fetch_forge_pull_full_context(
                         pr_number,
                         exc,
                     )
+            review_threads: list[dict[str, Any]] = []
+            try:
+                review_threads = await gl.list_merge_request_discussions(
+                    repo.owner, repo.name, pr_number
+                )
+            except Exception as exc:
+                logger.debug(
+                    "GitLab discussions fetch skipped for %s!%d: %s",
+                    repo.full_name,
+                    pr_number,
+                    exc,
+                )
+            unresolved_threads_count = sum(
+                1 for th in review_threads if not bool(th.get("is_resolved"))
+            )
             timeline_data: dict[str, Any] = {
                 "merge_gate": {
                     "mergeable": snap.mergeable,
@@ -199,6 +214,8 @@ async def fetch_forge_pull_full_context(
                 },
                 "reviews": [],
                 "comments": [],
+                "review_threads": review_threads,
+                "unresolved_threads_count": unresolved_threads_count,
             }
             return snap, ci_summary, timeline_data, diff_text
 

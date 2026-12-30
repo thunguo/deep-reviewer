@@ -25,6 +25,7 @@ from reviewer_core.agent import (
 )
 from reviewer_core.agent.language import resolve_review_language
 from reviewer_core.forge import (
+    GitLabForgeProvider,
     build_httpx_ssl_verify,
     derive_forge_web_base,
     is_live_forge_pr_url,
@@ -33,6 +34,7 @@ from reviewer_core.forge import (
 from reviewer_core.forge.dispatch import (
     build_forge_client,
     fetch_forge_pull_full_context,
+    is_gitlab_repo,
     resolve_repo_api_base,
     resolve_repo_web_base,
 )
@@ -3962,20 +3964,36 @@ async def reply_to_pr_review_thread(
     if not can_access_pr_for_user(user, repo, pr.author_login):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
-    own_token = await get_user_own_decrypted_github_token(user, container, session, prefer_pat=True)
+    own_token = await get_user_own_decrypted_forge_token(user, repo, container, session)
+    repo_api_base = resolve_repo_api_base(
+        repo, default_github_api_base=container.settings.forge_api_base_url
+    )
     is_live = bool(
         own_token
         and not own_token.startswith("gho_demo_")
         and is_live_forge_pr_url(
-            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+            pr.html_url, api_base_url=repo_api_base, forge_type=repo.forge_type
         )
     )
     now_iso = datetime.now(UTC).isoformat()
 
-    if is_live:
-        repo_api_base = normalize_github_api_base(
-            repo.forge_api_base_url or container.settings.forge_api_base_url
-        )
+    if is_live and is_gitlab_repo(repo):
+        try:
+            async with GitLabForgeProvider(
+                own_token or "",
+                api_base_url=repo_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
+            ) as gl:
+                comment = await gl.reply_to_discussion(
+                    repo.owner, repo.name, pr.pr_number, thread_id, req.body
+                )
+            mode = f"gitlab_live_as_@{user.github_login}"
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to post GitLab discussion reply: {exc}",
+            ) from exc
+    elif is_live:
         try:
             comment = await reply_to_github_review_thread(
                 thread_id,
@@ -4036,19 +4054,40 @@ async def resolve_pr_review_thread(
     if not can_access_pr_for_user(user, repo, pr.author_login):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
-    own_token = await get_user_own_decrypted_github_token(user, container, session, prefer_pat=True)
+    own_token = await get_user_own_decrypted_forge_token(user, repo, container, session)
+    repo_api_base = resolve_repo_api_base(
+        repo, default_github_api_base=container.settings.forge_api_base_url
+    )
     is_live = bool(
         own_token
         and not own_token.startswith("gho_demo_")
         and is_live_forge_pr_url(
-            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+            pr.html_url, api_base_url=repo_api_base, forge_type=repo.forge_type
         )
     )
     resolved_state = bool(req.resolved)
-    if is_live:
-        repo_api_base = normalize_github_api_base(
-            repo.forge_api_base_url or container.settings.forge_api_base_url
-        )
+    if is_live and is_gitlab_repo(repo):
+        try:
+            async with GitLabForgeProvider(
+                own_token or "",
+                api_base_url=repo_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
+            ) as gl:
+                gl_res = await gl.resolve_discussion(
+                    repo.owner,
+                    repo.name,
+                    pr.pr_number,
+                    thread_id,
+                    resolved=resolved_state,
+                )
+            resolved_state = bool(gl_res.get("is_resolved", resolved_state))
+            mode = f"gitlab_live_as_@{user.github_login}"
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to update GitLab discussion resolution: {exc}",
+            ) from exc
+    elif is_live:
         try:
             gh_res = await set_github_review_thread_resolved(
                 thread_id,
