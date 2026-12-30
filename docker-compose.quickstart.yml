@@ -1,10 +1,15 @@
-# DeepReviewer v1.0 — 60-Second Solo Quickstart (Zero .env, Zero OAuth App, Zero Webhook)
+# DeepReviewer v1.14 — 60-Second Solo Quickstart (Zero .env, Zero OAuth App, Zero Webhook)
 #
 # Usage:
 #   curl -O https://raw.githubusercontent.com/thunguo/deep-reviewer/main/docker-compose.quickstart.yml
 #   docker compose -f docker-compose.quickstart.yml up -d
 #   docker compose -f docker-compose.quickstart.yml logs api | grep -A2 "One-Time Setup Token"
 #   Open http://localhost:3000 in your browser!
+#
+# Security Note:
+#   When APP_SECRET_KEY / TOKEN_ENCRYPTION_KEY are unset, the entrypoint automatically generates
+#   unique 256-bit secrets into the shared `deepreviewer_data` volume (mode 0600) on first boot
+#   so zero-.env Quickstart installs never run with default keys and survive container restarts.
 
 services:
   postgres:
@@ -26,6 +31,9 @@ services:
     image: ghcr.io/thunguo/deep-reviewer-api:${DEEPREVIEWER_TAG:-latest}
     restart: unless-stopped
     environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
       DATABASE_URL: postgresql+psycopg://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
       LANGGRAPH_PG_URI: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
       DBOS_DATABASE_URL: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
@@ -35,6 +43,8 @@ services:
       WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
       SANDBOX_DRIVER: ${SANDBOX_DRIVER:-docker_isolated_pod}
       SANDBOX_NETWORK_MODE: ${SANDBOX_NETWORK_MODE:-bridge}
+      ALLOW_PRIVATE_WEBHOOK_TARGETS: ${ALLOW_PRIVATE_WEBHOOK_TARGETS:-false}
+      METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
       RUN_DB_MIGRATIONS: "true"
       INITIAL_SETUP_TOKEN: ${INITIAL_SETUP_TOKEN:-}
     volumes:
@@ -54,6 +64,9 @@ services:
     image: ghcr.io/thunguo/deep-reviewer-worker:${DEEPREVIEWER_TAG:-latest}
     restart: unless-stopped
     environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
       DATABASE_URL: postgresql+psycopg://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
       LANGGRAPH_PG_URI: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
       DBOS_DATABASE_URL: postgresql://deepreviewer:${POSTGRES_PASSWORD:-deepreviewer}@postgres:5432/deepreviewer
@@ -62,6 +75,7 @@ services:
       GIT_MIRROR_ROOT_DIR: /app/.data/mirrors
       WEB_BASE_URL: ${WEB_BASE_URL:-http://localhost:3000}
       SANDBOX_DRIVER: ${SANDBOX_DRIVER:-docker_isolated_pod}
+      ALLOW_PRIVATE_WEBHOOK_TARGETS: ${ALLOW_PRIVATE_WEBHOOK_TARGETS:-false}
       RUN_DB_MIGRATIONS: "false"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -78,6 +92,11 @@ services:
       API_INTERNAL_URL: http://api:8000
     ports:
       - "${DEEPREVIEWER_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000 >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
     depends_on:
       api:
         condition: service_healthy
