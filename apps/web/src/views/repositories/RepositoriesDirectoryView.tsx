@@ -117,6 +117,7 @@ export function RepositoriesDirectoryView({
       {
         key: "full_name",
         header: t("analytics.colRepo"),
+        width: { type: "proportional", value: 3, minWidth: 320 },
         renderCell: (repo) => (
           <button
             type="button"
@@ -130,10 +131,12 @@ export function RepositoriesDirectoryView({
                 <span className="truncate font-mono-code text-[13.5px] font-medium text-foreground">
                   {repo.full_name}
                 </span>
-                <Badge
-                  variant={repo.forge_type === "gitlab" ? "warning" : "neutral"}
-                  label={repo.forge_type === "gitlab" ? "GitLab" : "GitHub"}
-                />
+                <span className="shrink-0">
+                  <Badge
+                    variant={repo.forge_type === "gitlab" ? "warning" : "neutral"}
+                    label={repo.forge_type === "gitlab" ? "GitLab" : "GitHub"}
+                  />
+                </span>
               </div>
               <div className="mt-0.5 flex items-center gap-2 font-mono-code text-[11.5px] text-muted-foreground">
                 <span className="inline-flex items-center gap-1">
@@ -150,6 +153,7 @@ export function RepositoriesDirectoryView({
       {
         key: "prs",
         header: "PRs",
+        width: { type: "proportional", value: 1.5, minWidth: 150 },
         renderCell: (repo) => {
           const st = statsByRepo.get(repo.id) || {
             open: 0,
@@ -220,6 +224,7 @@ export function RepositoriesDirectoryView({
         key: "actions",
         header: "",
         align: "end",
+        width: { type: "pixel", value: 120 },
         renderCell: (repo) => (
           <Button
             size="sm"

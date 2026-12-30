@@ -200,7 +200,7 @@ export function FindingCard({
           : selected
             ? "border-[var(--border-strong)]"
             : "border-border"
-      } ${isResolved ? "opacity-75" : ""} ${compact ? "px-3.5 py-2.5" : "p-4"}`}
+      } ${isResolved ? "opacity-75" : ""} ${compact ? "max-w-[760px] px-3.5 py-2.5" : "p-4"}`}
     >
       {/* Header Row */}
       <div className="flex items-start justify-between gap-2.5">

@@ -784,17 +784,25 @@ export function ZenReviewStudio({
                 onOpenChange={setPublishPopoverOpen}
                 placement="below"
                 alignment="end"
-                width={348}
+                width={412}
                 padding={4}
                 content={
                   <div className="space-y-3.5 text-[13px]">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                       <Text type="label" weight="semibold">
                         {t("v31.studio.publishPopoverTitle")}
                       </Text>
-                      <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-muted-foreground">
+                      <span
+                        title={publishLang}
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-border/80 bg-secondary/50 px-1.5 py-0.5 font-mono-code text-[11px] text-muted-foreground"
+                      >
                         <Globe className="h-3 w-3" />
-                        <span>{publishLang}</span>
+                        <span>
+                          {(detail.review_language_used ||
+                            detail.repo_review_language) === "zh"
+                            ? "ZH"
+                            : "EN"}
+                        </span>
                       </span>
                     </div>
 
@@ -1057,9 +1065,9 @@ export function ZenReviewStudio({
           </div>
         </div>
 
-        {/* Bar 2: Unified Context, Brief Toggle & Diff Controls (replaces 3 stacked legacy bars) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-4 py-1.5 text-xs text-muted-foreground lg:px-5">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {/* Bar 2: Unified Single-Row Context, Brief Toggle & Diff Controls */}
+        <div className="flex items-center justify-between gap-2 border-t border-border/60 px-4 py-1.5 text-xs text-muted-foreground lg:px-5">
+          <div className="flex min-w-0 flex-1 items-center gap-x-2 overflow-hidden">
             {activeLens === "code" && (
               <Button
                 size="sm"
@@ -1072,16 +1080,16 @@ export function ZenReviewStudio({
               />
             )}
 
-            <span className="font-mono-code text-foreground/85">
+            <span className="shrink-0 font-mono-code text-foreground/85">
               @{pr.author_login}
             </span>
-            <span className="opacity-35">·</span>
-            <span className="hidden items-center gap-1 font-mono-code md:inline-flex">
+            <span className="hidden opacity-35 2xl:inline">·</span>
+            <span className="hidden items-center gap-1 font-mono-code 2xl:inline-flex">
               <GitBranch className="h-3 w-3 opacity-65" />
-              <span className="max-w-[180px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
+              <span className="max-w-[160px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
             </span>
-            <span className="hidden opacity-35 md:inline">·</span>
-            <span className="font-mono-code tabular-nums">
+            <span className="opacity-35">·</span>
+            <span className="shrink-0 font-mono-code tabular-nums">
               <span className="text-[var(--tone-emerald-fg)]">
                 +{pr.additions}
               </span>{" "}
@@ -1093,7 +1101,7 @@ export function ZenReviewStudio({
             <button
               type="button"
               onClick={() => onChangeLens("checks", "conflicts")}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 font-mono-code transition-colors hover:bg-accent hover:text-foreground"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 font-mono-code transition-colors hover:bg-accent hover:text-foreground"
             >
               <StatusDot variant={toneToDot(ct)} label={ciLabel} />
               <span>{ciLabel}</span>
@@ -1102,7 +1110,7 @@ export function ZenReviewStudio({
               <button
                 type="button"
                 onClick={() => onChangeLens("checks", "conflicts")}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 font-medium text-[var(--tone-rose-fg)] hover:bg-[var(--tone-rose-bg)]"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 font-medium text-[var(--tone-rose-fg)] hover:bg-[var(--tone-rose-bg)]"
               >
                 <StatusDot
                   variant="error"
@@ -1118,7 +1126,7 @@ export function ZenReviewStudio({
                 <button
                   type="button"
                   onClick={toggleBrief}
-                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 font-medium transition-colors ${
                     briefExpanded
                       ? "bg-accent text-foreground"
                       : "text-foreground/85 hover:bg-accent/60"
@@ -1132,8 +1140,8 @@ export function ZenReviewStudio({
                   ) : (
                     <Sparkles className="h-3 w-3 text-[var(--ai-accent)]" />
                   )}
-                  <span>
-                    {verdict ? verdict.label : t("v31.studio.briefToggle")}
+                  <span className="whitespace-nowrap">
+                    {t("v31.studio.briefToggle")}
                   </span>
                   <ChevronDown
                     className={`h-3 w-3 text-muted-foreground transition-transform ${

@@ -5,10 +5,8 @@ import { ArrowUpRight, CheckCircle2, Scale, Sparkles, XCircle } from "lucide-rea
 import { Badge } from "@astryxdesign/core/Badge";
 import {
   ChatComposer,
-  ChatLayout,
   ChatMessage,
   ChatMessageBubble,
-  ChatMessageList,
   ChatToolCalls,
   type ChatToolCallItem,
 } from "@astryxdesign/core/Chat";
@@ -196,34 +194,19 @@ export function TraceConsole({
       </div>
 
       {tab === "timeline" ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden [&>*]:h-full">
-          <ChatLayout
-            density="compact"
-            composer={
-              <ChatComposer
-                density="compact"
-                value={draft}
-                onChange={setDraft}
-                isDisabled={isBusy}
-                placeholder={t("trace.promptPlaceholder")}
-                onSubmit={(val) => {
-                  const trimmed = val.trim();
-                  if (!trimmed) return;
-                  setDraft("");
-                  onQuickAction("ask", trimmed);
-                }}
-              />
-            }
-            emptyState={
-              <EmptyState
-                title={t("trace.empty")}
-                description={t("trace.liveAnalyzing")}
-              />
-            }
-          >
-            {/* Top-anchored message stream eliminating blank vertical void */}
-            <div className="flex min-h-0 flex-1 flex-col justify-start">
-              <ChatMessageList>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* Top-anchored scrollable transcript (zero empty void above DeepAgents) */}
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
+            {toolCalls.length === 0 && conversation.length === 0 ? (
+              <div className="py-6">
+                <EmptyState
+                  title={t("trace.empty")}
+                  description={t("trace.liveAnalyzing")}
+                  isCompact
+                />
+              </div>
+            ) : (
+              <>
                 {toolCalls.length > 0 && (
                   <ChatMessage sender="assistant" name="DeepAgents">
                     <ChatToolCalls
@@ -262,32 +245,48 @@ export function TraceConsole({
                     </ChatMessage>
                   );
                 })}
-              </ChatMessageList>
+              </>
+            )}
 
-              {/* Contextual Quick Follow-Up Prompts when conversation hasn't started */}
-              {conversation.length === 0 && !isRunning && (
-                <div className="mt-4 space-y-2 border-t border-border/60 px-4 pt-4">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                    {t("v31.studio.copilotStartersTitle")}
-                  </div>
-                  <div className="space-y-1.5">
-                    {starterPrompts.map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => onQuickAction("ask", prompt)}
-                        className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/60 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-[var(--border-strong)] hover:bg-accent/50 disabled:opacity-50"
-                      >
-                        <span className="leading-snug">{prompt}</span>
-                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
-                      </button>
-                    ))}
-                  </div>
+            {/* Contextual Quick Follow-Up Prompts right below trace summary */}
+            {conversation.length === 0 && !isRunning && (
+              <div className="space-y-2 border-t border-border/60 pt-4">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {t("v31.studio.copilotStartersTitle")}
                 </div>
-              )}
-            </div>
-          </ChatLayout>
+                <div className="space-y-1.5">
+                  {starterPrompts.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onQuickAction("ask", prompt)}
+                      className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/60 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-[var(--border-strong)] hover:bg-accent/50 disabled:opacity-50"
+                    >
+                      <span className="leading-snug">{prompt}</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="shrink-0 border-t border-border bg-background p-3">
+            <ChatComposer
+              density="compact"
+              value={draft}
+              onChange={setDraft}
+              isDisabled={isBusy}
+              placeholder={t("trace.promptPlaceholder")}
+              onSubmit={(val) => {
+                const trimmed = val.trim();
+                if (!trimmed) return;
+                setDraft("");
+                onQuickAction("ask", trimmed);
+              }}
+            />
+          </div>
         </div>
       ) : (
         <div className="flex-1 divide-y divide-border/70 overflow-y-auto px-4 py-2">
