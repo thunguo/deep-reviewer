@@ -32,6 +32,7 @@ export interface HealthStatusData {
   langgraph_postgres: boolean;
   dbos_launched: boolean;
   zero_trust_no_merge: boolean;
+  secrets_hardened?: boolean;
 }
 
 export interface LLMProviderPresetItem {
@@ -662,6 +663,19 @@ export interface NotificationChannelItem {
   enabled: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface NotificationDeliveryItem {
+  id: string;
+  channel_id: string;
+  channel_name: string;
+  channel_type: string;
+  event_type: string;
+  idempotency_key: string;
+  status: "SENT" | "FAILED" | string;
+  http_status?: number | null;
+  error_message?: string | null;
+  created_at: string;
 }
 
 export interface AnalyticsDailyPoint {

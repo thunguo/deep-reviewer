@@ -8,6 +8,7 @@ import type {
   HealthStatusData,
   LLMProviderPresetItem,
   NotificationChannelItem,
+  NotificationDeliveryItem,
   PatrolReportItem,
   PersonalApiTokenItem,
   PullRequestDetailResponse,
@@ -625,6 +626,8 @@ export const api = {
 
   listNotificationChannels: () =>
     apiFetch<{ channels: NotificationChannelItem[] }>("/api/notifications/channels"),
+  listNotificationDeliveries: () =>
+    apiFetch<{ deliveries: NotificationDeliveryItem[] }>("/api/notifications/deliveries"),
   createNotificationChannel: (payload: {
     name: string;
     channel_type: "slack" | "discord" | "feishu" | "telegram" | "webhook";

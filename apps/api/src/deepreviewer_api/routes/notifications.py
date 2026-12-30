@@ -211,11 +211,31 @@ async def list_notification_deliveries(
         .scalars()
         .all()
     )
+    channel_ids = list({d.channel_id for d in rows if d.channel_id})
+    channel_map: dict[str, NotificationChannel] = {}
+    if channel_ids:
+        ch_rows = list(
+            (
+                await session.execute(
+                    select(NotificationChannel).where(NotificationChannel.id.in_(channel_ids))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        channel_map = {c.id: c for c in ch_rows}
+
     return {
         "deliveries": [
             {
                 "id": d.id,
                 "channel_id": d.channel_id,
+                "channel_name": channel_map[d.channel_id].name
+                if d.channel_id in channel_map
+                else "Deleted channel",
+                "channel_type": channel_map[d.channel_id].channel_type
+                if d.channel_id in channel_map
+                else "webhook",
                 "event_type": d.event_type,
                 "idempotency_key": d.idempotency_key,
                 "status": d.status,

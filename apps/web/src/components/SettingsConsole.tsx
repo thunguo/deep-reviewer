@@ -34,6 +34,7 @@ import type {
   AuditLogItem,
   LLMProviderPresetItem,
   NotificationChannelItem,
+  NotificationDeliveryItem,
   PersonalApiTokenItem,
   RepositoryItem,
   SkillPackItem,
@@ -109,6 +110,8 @@ export function SettingsConsole({
 
   const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
   const [channels, setChannels] = useState<NotificationChannelItem[]>([]);
+  const [deliveries, setDeliveries] = useState<NotificationDeliveryItem[]>([]);
+  const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [newChName, setNewChName] = useState("");
   const [newChType, setNewChType] = useState<
     "slack" | "discord" | "feishu" | "telegram" | "webhook"
@@ -183,6 +186,18 @@ export function SettingsConsole({
     }
   }, []);
 
+  const loadDeliveries = useCallback(async () => {
+    setDeliveriesLoading(true);
+    try {
+      const res = await api.listNotificationDeliveries();
+      setDeliveries(res.deliveries || []);
+    } catch {
+      // non-fatal
+    } finally {
+      setDeliveriesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     api
       .listLLMPresets()
@@ -195,11 +210,14 @@ export function SettingsConsole({
   }, []);
 
   useEffect(() => {
+    if (currentSection === "notifications") {
+      void loadDeliveries();
+    }
     if (currentSection === "sandboxes") {
       void loadAuditLogs(auditActionFilter);
       void loadApiTokens();
     }
-  }, [currentSection, auditActionFilter, loadAuditLogs, loadApiTokens]);
+  }, [currentSection, auditActionFilter, loadAuditLogs, loadApiTokens, loadDeliveries]);
 
   async function handleCopyText(key: string, text: string) {
     try {
@@ -322,6 +340,7 @@ export function SettingsConsole({
       } else {
         toast.error(res.delivery.error_message || t("settings.channelTestFail"));
       }
+      void loadDeliveries();
     } catch (err) {
       toast.error(t("toast.opFail", { err: (err as Error).message }));
     } finally {
@@ -1278,6 +1297,94 @@ export function SettingsConsole({
                   ))}
                 </div>
               )}
+
+              {/* Recent Notification Deliveries & Failure Diagnostics */}
+              <div className="space-y-3 border-t border-border pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">
+                      {t("settings.deliveriesTitle")}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {t("settings.deliveriesDesc")}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={deliveriesLoading}
+                    onClick={() => void loadDeliveries()}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${deliveriesLoading ? "animate-spin" : ""}`}
+                    />
+                  </Button>
+                </div>
+
+                {deliveries.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
+                    {t("settings.deliveriesEmpty")}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-border">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border bg-rail/60 text-muted-foreground">
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.deliveriesColTime")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.deliveriesColChannel")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.deliveriesColEvent")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.deliveriesColStatus")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.deliveriesColDetail")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {deliveries.map((d) => (
+                          <tr key={d.id} className="hover:bg-accent/30">
+                            <td className="whitespace-nowrap px-3.5 py-2.5 font-mono-code text-[11px] text-muted-foreground">
+                              {new Date(d.created_at).toLocaleString()}
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5">
+                              <span className="font-medium text-foreground">
+                                {d.channel_name}
+                              </span>
+                              <span className="ml-1.5 font-mono-code text-[10px] uppercase text-muted-foreground">
+                                {d.channel_type}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5 font-mono-code text-[11px] text-muted-foreground">
+                              {d.event_type}
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5">
+                              <QuietBadge
+                                tone={d.status === "SENT" ? "emerald" : "scarlet"}
+                                dot
+                              >
+                                {d.http_status
+                                  ? `${d.status} · ${d.http_status}`
+                                  : d.status}
+                              </QuietBadge>
+                            </td>
+                            <td className="max-w-xs truncate px-3.5 py-2.5 font-mono-code text-[11px] text-muted-foreground">
+                              {d.error_message || "OK"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </section>
           )}
 
