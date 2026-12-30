@@ -541,7 +541,17 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/prs/${prId}/conflicts/${conflictId}`, {
       method: "DELETE",
     }),
-  askPullRequestQuestion: (prId: string, question: string, runId?: string | null) =>
+  askPullRequestQuestion: (
+    prId: string,
+    question: string,
+    runId?: string | null,
+    options?: {
+      responseLanguage?: "zh" | "en";
+      contextFindingIds?: string[];
+      contextFiles?: string[];
+      contextCiChecks?: string[];
+    }
+  ) =>
     apiFetch<{
       ok: boolean;
       model: string;
@@ -550,7 +560,14 @@ export const api = {
       reply_event: import("./types").TraceEventItem | null;
     }>(`/api/prs/${prId}/ask`, {
       method: "POST",
-      body: JSON.stringify({ question, run_id: runId || null }),
+      body: JSON.stringify({
+        question,
+        run_id: runId || null,
+        response_language: options?.responseLanguage ?? null,
+        context_finding_ids: options?.contextFindingIds ?? [],
+        context_files: options?.contextFiles ?? [],
+        context_ci_checks: options?.contextCiChecks ?? [],
+      }),
     }),
   simulatePush: (prId: string) =>
     apiFetch<PullRequestDetailResponse>(`/api/prs/${prId}/simulate-push`, {

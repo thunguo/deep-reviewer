@@ -125,6 +125,7 @@ export function ReviewNavigatorRail({
                 <button
                   key={f.id}
                   type="button"
+                  data-finding-nav={f.id}
                   onClick={() => onSelectFinding(f)}
                   className={`flex w-full cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
                     isFocused

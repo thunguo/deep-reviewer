@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   Box,
@@ -38,7 +38,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
-import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import { Drawer } from "@astryxdesign/core/Drawer";
 import type { DropdownMenuOption } from "@astryxdesign/core/DropdownMenu";
 import { Heading } from "@astryxdesign/core/Heading";
 import {
@@ -49,6 +49,7 @@ import {
 } from "@astryxdesign/core/Layout";
 import { MoreMenu } from "@astryxdesign/core/MoreMenu";
 import { Popover } from "@astryxdesign/core/Popover";
+import { ResizeHandle, useResizable } from "@astryxdesign/core/Resizable";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -81,9 +82,10 @@ import { useReviewKeyboard } from "@/hooks/useReviewKeyboard";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { splitMultiFileDiff } from "@/components/DiffReviewPanel";
 import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
-import { TraceConsole } from "@/components/TraceConsole";
 import { ChecksActivityView } from "@/views/studio/ChecksActivityView";
 import { CodeDiffStage } from "@/views/studio/CodeDiffStage";
+import { CopilotSidePanel } from "@/views/studio/copilot/CopilotSidePanel";
+import type { CopilotAskPayload } from "@/views/studio/copilot/copilotUtils";
 import { ReviewNavigatorRail } from "@/views/studio/ReviewNavigatorRail";
 
 interface ZenReviewStudioProps {
@@ -109,7 +111,9 @@ interface ZenReviewStudioProps {
   onRefreshFromGitHub: () => void;
   onStartOrReReview: () => void;
   onCancelReview?: (runId: string) => void;
-  onAskQuestion: (question: string) => void;
+  onAskQuestion: (
+    payload: CopilotAskPayload
+  ) => Promise<{ answer_markdown: string; model?: string } | null>;
   onApproveCI: () => void;
   onOpenPatDialog: () => void;
   onReDiagnoseCI: () => void;
@@ -275,6 +279,23 @@ export function ZenReviewStudio({
     "COMMENT" | "REQUEST_CHANGES" | "APPROVE"
   >("COMMENT");
   const [approveBody, setApproveBody] = useState("");
+  const [isWideDesktop, setIsWideDesktop] = useState(true);
+
+  const copilotPane = useResizable({
+    defaultSize: 430,
+    minSize: 360,
+    maxSize: 580,
+    autoSaveId: "deepreviewer-copilot-width",
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 1200px)");
+    const sync = () => setIsWideDesktop(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   // Queue Stepper (Prev / Next PR in queue)
   const queueIndex = useMemo(
@@ -1051,17 +1072,15 @@ export function ZenReviewStudio({
               alignment="end"
             />
 
-            {detail && (
-              <Button
-                size="sm"
-                variant={traceDrawerOpen ? "secondary" : "ghost"}
-                label={t("studio.aiAssistant")}
-                icon={
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                }
-                onClick={onToggleTraceDrawer}
-              />
-            )}
+            <Button
+              size="sm"
+              variant={traceDrawerOpen ? "secondary" : "ghost"}
+              label={t("studio.aiAssistant")}
+              icon={
+                <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+              }
+              onClick={onToggleTraceDrawer}
+            />
           </div>
         </div>
 
@@ -1382,6 +1401,27 @@ export function ZenReviewStudio({
     </LayoutHeader>
   );
 
+  const copilotElement = (
+    <CopilotSidePanel
+      pr={pr}
+      detail={detail}
+      activeRunNumber={activeRunNumber}
+      ciSummary={effectiveCi}
+      conflicts={prConflicts}
+      sections={allSections}
+      focusedFindingId={focusedFindingId}
+      activeFilePath={activeFilePath}
+      isReviewBusy={isReviewBusy}
+      isAskBusy={isAskBusy}
+      onClose={() => onSetTraceDrawerOpen(false)}
+      onStartOrReReview={onStartOrReReview}
+      onAskQuestion={onAskQuestion}
+      onJumpToFile={scrollToFile}
+      onCreateManualFinding={onCreateManualFinding}
+      onNotify={onNotify}
+    />
+  );
+
   return (
     <>
       <Layout
@@ -1411,6 +1451,29 @@ export function ZenReviewStudio({
                 onSelectFile={scrollToFile}
               />
             </LayoutPanel>
+          ) : undefined
+        }
+        end={
+          traceDrawerOpen && isWideDesktop ? (
+            <>
+              <ResizeHandle
+                direction="horizontal"
+                isReversed
+                hasDivider
+                pillPlacement="end"
+                resizable={copilotPane.props}
+                label={t("v32.copilot.resizeLabel")}
+              />
+              <LayoutPanel
+                resizable={copilotPane.props}
+                isScrollable={false}
+                padding={0}
+                role="complementary"
+                label={t("studio.aiAssistant")}
+              >
+                {copilotElement}
+              </LayoutPanel>
+            </>
           ) : undefined
         }
         content={
@@ -1478,56 +1541,18 @@ export function ZenReviewStudio({
         }
       />
 
-      {/* Slide-Over Astryx AI Copilot Drawer */}
-      {detail && (
+      {/* Narrow-viewport Fallback Astryx Drawer (< 1200px) */}
+      {!isWideDesktop && (
         <Drawer
           isOpen={traceDrawerOpen}
           onOpenChange={onSetTraceDrawerOpen}
           label={t("studio.aiAssistant")}
           side="end"
-          width={460}
-          hasScrim={false}
+          width="min(460px, 92vw)"
+          hasScrim
           padding={0}
         >
-          <div className="flex h-full min-h-0 flex-col bg-background">
-            <div className="shrink-0 border-b border-border px-5 py-3.5">
-              <DrawerHeader
-                title={t("studio.aiAssistant")}
-                subtitle={`${formatPrNumber(pr)} · ${t("studio.roundLabel", { n: activeRunNumber })}`}
-                onOpenChange={onSetTraceDrawerOpen}
-              />
-            </div>
-            <div className="min-h-0 flex-1 overflow-hidden">
-              <TraceConsole
-                reviewRunId={detail.id}
-                initialTraces={detail.traces}
-                rubricEvaluations={detail.rubric_evaluations}
-                status={detail.status}
-                isBusy={isReviewBusy || isAskBusy}
-                onClose={() => onSetTraceDrawerOpen(false)}
-                onQuickAction={(intent, text) => {
-                  if (intent === "re-review") {
-                    if (pr.can_re_review) onStartOrReReview();
-                    else onNotify(pr.re_review_gate_reason);
-                  } else if (intent === "jump-diff") {
-                    const firstP0 = detail.findings.find(
-                      (f) => f.severity === "P0"
-                    );
-                    if (firstP0) handleSelectFinding(firstP0);
-                  } else if (intent === "jump-conflict") {
-                    onChangeLens("checks", "conflicts");
-                  } else if (intent === "ask" && text) {
-                    if (text.toLowerCase().trim() === "/re-review") {
-                      if (pr.can_re_review) onStartOrReReview();
-                      else onNotify(pr.re_review_gate_reason);
-                    } else {
-                      onAskQuestion(text);
-                    }
-                  }
-                }}
-              />
-            </div>
-          </div>
+          {copilotElement}
         </Drawer>
       )}
 

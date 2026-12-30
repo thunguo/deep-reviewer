@@ -34,6 +34,7 @@ import { ReviewOSShell, isViewAllowedForRole } from "@/shell/ReviewOSShell";
 import { CommandPalette } from "@/shell/CommandPalette";
 import { DecisionInboxView } from "@/views/inbox/DecisionInboxView";
 import { ZenReviewStudio } from "@/views/studio/ZenReviewStudio";
+import type { CopilotAskPayload } from "@/views/studio/copilot/copilotUtils";
 import { RepositoriesDirectoryView } from "@/views/repositories/RepositoriesDirectoryView";
 import { RepositoryWorkspaceView } from "@/views/repositories/RepositoryWorkspaceView";
 import { InstanceSettingsView } from "@/views/settings/InstanceSettingsView";
@@ -563,18 +564,28 @@ export function WorkbenchApp() {
     }
   };
 
-  const handleAskQuestion = async (question: string) => {
-    if (!activePr) return;
+  const handleAskQuestion = async (
+    payload: CopilotAskPayload
+  ): Promise<{ answer_markdown: string; model?: string } | null> => {
+    if (!activePr) return null;
     setBusyAction(`ask-pr-${activePr.id}`);
     try {
-      await api.askPullRequestQuestion(
+      const res = await api.askPullRequestQuestion(
         activePr.id,
-        question,
-        activeReview?.id || null
+        payload.question,
+        activeReview?.id || null,
+        {
+          responseLanguage: locale === "zh-CN" ? "zh" : "en",
+          contextFindingIds: payload.contextFindingIds,
+          contextFiles: payload.contextFiles,
+          contextCiChecks: payload.contextCiChecks,
+        }
       );
       await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      return { answer_markdown: res.answer_markdown, model: res.model };
     } catch (e) {
       toast.error(t("toast.askFail", { err: (e as Error).message }));
+      return null;
     } finally {
       setBusyAction(null);
     }
