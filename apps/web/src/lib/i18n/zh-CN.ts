@@ -1065,6 +1065,18 @@ export const zhCN = {
   "nav.repositories": "仓库中心",
   "nav.workspaceSettings": "实例设置",
   "nav.quickSearch": "快速搜索…",
+
+  "diff.clickLineHint": "点击新代码行号可随时添加人工行内评论",
+  "diff.viewed": "已审阅",
+  "diff.requestChanges": "要求修改",
+  "diff.selectedCount": "已选 {count} 条审查意见",
+  "finding.reopen": "重新打开",
+  "trace.toolCallsSummary": "{count} 个工具与子代理步骤",
+  "prs.prevPage": "上一页",
+  "prs.nextPage": "下一页",
+  "prs.noReposTitle": "尚未接入任何代码仓库",
+  "prs.noReposDesc": "连接你的第一个 GitHub 或 GitLab 仓库，即可开始自动拉取并深度审查 PR。",
+  "prs.addFirstRepo": "接入仓库",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

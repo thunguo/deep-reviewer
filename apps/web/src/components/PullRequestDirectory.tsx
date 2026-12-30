@@ -20,14 +20,20 @@ import {
   Sparkles,
   XCircle,
 } from "lucide-react";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Button } from "@astryxdesign/core/Button";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
+import { Selector } from "@astryxdesign/core/Selector";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { Text } from "@astryxdesign/core/Text";
+import { TextInput } from "@astryxdesign/core/TextInput";
 import type { PullRequestItem, RepositoryItem, UserProfile } from "@/lib/types";
 import { formatPrNumber, getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { QuietBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Checkbox, Tooltip } from "@/components/ui/primitives";
-import { Input } from "@/components/ui/input";
-import { SpringTabs } from "@/components/ui/spotlight";
 
 type StageFilter =
   | "ALL"
@@ -57,6 +63,16 @@ interface PullRequestDirectoryProps {
   onAddRepository?: () => void;
 }
 
+function stageBadgeVariant(
+  tone: string
+): "neutral" | "info" | "success" | "warning" | "error" {
+  if (tone === "emerald") return "success";
+  if (tone === "scarlet") return "error";
+  if (tone === "amber") return "warning";
+  if (tone === "cobalt") return "info";
+  return "neutral";
+}
+
 export function PullRequestDirectory({
   prs,
   repositories,
@@ -80,8 +96,8 @@ export function PullRequestDirectory({
   const [onlyConflict, setOnlyConflict] = useState(false);
   const [onlyCiFail, setOnlyCiFail] = useState(false);
   const [onlyDraft, setOnlyDraft] = useState(false);
-  const [labelFilter, setLabelFilter] = useState<string>("");
-  const [authorFilter, setAuthorFilter] = useState<string>("");
+  const [labelFilter, setLabelFilter] = useState<string>("__all__");
+  const [authorFilter, setAuthorFilter] = useState<string>("__all__");
   const [sortMode, setSortMode] = useState<SortMode>("updated");
   const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
   const [page, setPage] = useState(1);
@@ -110,83 +126,72 @@ export function PullRequestDirectory({
     return Array.from(set).sort();
   }, [prs]);
 
-  const hasFacetFilters =
-    onlyConflict || onlyCiFail || onlyDraft || Boolean(labelFilter) || Boolean(authorFilter);
-
   const counts = useMemo(() => {
-    const c = {
-      ALL: prs.length,
-      DRAFT_READY: 0,
-      UNREVIEWED: 0,
-      AWAITING_RESOLUTION: 0,
-      READY_TO_MERGE: 0,
-      MERGED: 0,
+    const isOpen = (p: PullRequestItem) => p.state === "open";
+    return {
+      all: prs.length,
+      draftReady: prs.filter(
+        (p) =>
+          isOpen(p) &&
+          p.has_unpublished_review_draft &&
+          p.review_stage !== "UNREVIEWED"
+      ).length,
+      unreviewed: prs.filter((p) => isOpen(p) && p.review_stage === "UNREVIEWED").length,
+      awaiting: prs.filter(
+        (p) =>
+          isOpen(p) &&
+          (p.review_stage === "AWAITING_RESOLUTION" || p.open_findings_count > 0)
+      ).length,
+      readyToMerge: prs.filter(
+        (p) =>
+          isOpen(p) &&
+          (p.review_stage === "READY_TO_MERGE" || p.can_merge)
+      ).length,
+      merged: prs.filter((p) => p.state === "merged").length,
     };
-    for (const p of prs) {
-      if (p.state === "open" && p.has_unpublished_review_draft) c.DRAFT_READY++;
-      if (p.review_stage === "UNREVIEWED") c.UNREVIEWED++;
-      else if (
-        p.review_stage === "AWAITING_RESOLUTION" ||
-        p.review_stage === "READY_FOR_REREVIEW" ||
-        p.review_stage === "REVIEW_FAILED"
-      ) {
-        c.AWAITING_RESOLUTION++;
-      } else if (p.review_stage === "READY_TO_MERGE") c.READY_TO_MERGE++;
-      else if (p.review_stage === "MERGED" || p.review_stage === "CLOSED") c.MERGED++;
-    }
-    return c;
   }, [prs]);
 
-  const filteredPrs = useMemo(() => {
+  const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return prs.filter((p) => {
-      if (
-        stageFilter === "DRAFT_READY" &&
-        !(p.state === "open" && p.has_unpublished_review_draft)
-      )
-        return false;
-      if (stageFilter === "UNREVIEWED" && p.review_stage !== "UNREVIEWED")
+    const list = prs.filter((p) => {
+      if (stageFilter === "DRAFT_READY" && !p.has_unpublished_review_draft) return false;
+      if (stageFilter === "UNREVIEWED" && (p.state !== "open" || p.review_stage !== "UNREVIEWED"))
         return false;
       if (
         stageFilter === "AWAITING_RESOLUTION" &&
-        p.review_stage !== "AWAITING_RESOLUTION" &&
-        p.review_stage !== "READY_FOR_REREVIEW" &&
-        p.review_stage !== "REVIEW_FAILED"
-      ) {
-        return false;
-      }
-      if (stageFilter === "READY_TO_MERGE" && p.review_stage !== "READY_TO_MERGE")
-        return false;
-      if (
-        stageFilter === "MERGED" &&
-        p.review_stage !== "MERGED" &&
-        p.review_stage !== "CLOSED"
+        !(p.state === "open" && (p.review_stage === "AWAITING_RESOLUTION" || p.open_findings_count > 0))
       )
         return false;
-
+      if (
+        stageFilter === "READY_TO_MERGE" &&
+        !(p.state === "open" && (p.review_stage === "READY_TO_MERGE" || p.can_merge))
+      )
+        return false;
+      if (stageFilter === "MERGED" && p.state !== "merged") return false;
       if (onlyConflict && !p.has_conflict) return false;
-      if (onlyCiFail && p.ci_status !== "failing") return false;
+      if (onlyCiFail && p.ci_status !== "failing" && p.ci_status !== "failure") return false;
       if (onlyDraft && !p.draft) return false;
-      if (labelFilter && !(p.labels || []).includes(labelFilter)) return false;
-      if (authorFilter && p.author_login !== authorFilter) return false;
-
-      if (!q) return true;
-      return (
-        String(p.pr_number).includes(q) ||
-        p.title.toLowerCase().includes(q) ||
-        p.author_login.toLowerCase().includes(q) ||
-        p.head_branch.toLowerCase().includes(q) ||
-        (p.labels || []).some((lbl) => lbl.toLowerCase().includes(q))
-      );
-    }).sort((a, b) => {
-      if (sortMode === "findings") {
-        return (b.open_findings_count || 0) - (a.open_findings_count || 0);
+      if (labelFilter !== "__all__" && !(p.labels || []).includes(labelFilter)) return false;
+      if (authorFilter !== "__all__" && p.author_login !== authorFilter) return false;
+      if (q) {
+        const hay = `${p.pr_number} #${p.pr_number} !${p.pr_number} ${p.title} ${p.author_login} ${p.repository_full_name} ${p.head_branch}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-      if (sortMode === "diff") {
-        return (b.additions + b.deletions) - (a.additions + a.deletions);
-      }
-      return (b.updated_at || "").localeCompare(a.updated_at || "");
+      return true;
     });
+
+    const sorted = [...list];
+    if (sortMode === "findings") {
+      sorted.sort((a, b) => (b.open_findings_count || 0) - (a.open_findings_count || 0));
+    } else if (sortMode === "diff") {
+      sorted.sort(
+        (a, b) =>
+          (b.additions || 0) + (b.deletions || 0) - ((a.additions || 0) + (a.deletions || 0))
+      );
+    } else {
+      sorted.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+    }
+    return sorted;
   }, [
     prs,
     stageFilter,
@@ -199,630 +204,513 @@ export function PullRequestDirectory({
     sortMode,
   ]);
 
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
   useEffect(() => {
     setPage(1);
-  }, [
-    stageFilter,
-    query,
-    selectedRepoId,
-    pageSize,
-    onlyConflict,
-    onlyCiFail,
-    onlyDraft,
-    labelFilter,
-    authorFilter,
-    sortMode,
-  ]);
+  }, [stageFilter, query, onlyConflict, onlyCiFail, onlyDraft, labelFilter, authorFilter, sortMode, selectedRepoId]);
 
-  const toggleBatchSelect = (prId: string) => {
-    setBatchSelectedIds((prev) => {
-      if (prev.includes(prId)) return prev.filter((id) => id !== prId);
-      if (prev.length >= 5) return prev;
-      return [...prev, prId];
-    });
+  const toggleBatchItem = (id: string) => {
+    setBatchSelectedIds((prev) =>
+      prev.includes(id)
+        ? prev.filter((x) => x !== id)
+        : prev.length < 5
+          ? [...prev, id]
+          : prev
+    );
   };
 
-  const totalPages = Math.max(1, Math.ceil(filteredPrs.length / pageSize));
-  const currentPage = Math.min(page, totalPages);
-  const startIndex = (currentPage - 1) * pageSize;
-  const pagedPrs = filteredPrs.slice(startIndex, startIndex + pageSize);
+  const handleRunBatch = async () => {
+    if (!onBatchReview || batchSelectedIds.length === 0) return;
+    await onBatchReview(batchSelectedIds);
+    setBatchSelectedIds([]);
+  };
+
+  const hasActiveFilters =
+    stageFilter !== "ALL" ||
+    Boolean(query.trim()) ||
+    onlyConflict ||
+    onlyCiFail ||
+    onlyDraft ||
+    labelFilter !== "__all__" ||
+    authorFilter !== "__all__";
 
   return (
-    <div className="mx-auto max-w-[1200px] px-7 py-7">
-      {/* Clean Single-Row Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-6">
-        <div className="flex items-center gap-3">
-          <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
-            {role === "contributor"
-              ? t("prs.myPrsTitle")
-              : selectedRepoId
-                ? activeRepo?.full_name || t("prs.title")
-                : t("prs.title")}
-          </h1>
-
-          {repositories.length > 1 && (
-            <select
-              aria-label={t("prs.switchRepo")}
-              value={selectedRepoId || ""}
-              onChange={(e) => onSelectRepoId(e.target.value || null)}
-              className="h-8 rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground outline-none lg:hidden"
-            >
-              <option value="">{t("prs.allRepos")}</option>
-              {repositories.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.full_name}
-                </option>
-              ))}
-            </select>
+    <div className="mx-auto w-full max-w-[1280px] space-y-5 px-6 py-7 lg:px-8">
+      {/* Row 1: Calm Header + Search + Primary Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2.5">
+            <Heading level={2}>
+              {role === "contributor" ? t("nav.myPrs") : t("nav.reviewQueue")}
+            </Heading>
+            <Badge variant="neutral" label={String(filtered.length)} />
+          </div>
+          {activeRepo && selectedRepoId && (
+            <div className="flex items-center gap-2">
+              <Text type="supporting" color="secondary">
+                {activeRepo.full_name}
+              </Text>
+              <button
+                type="button"
+                onClick={() => onSelectRepoId(null)}
+                className="text-xs font-medium text-[var(--ai-accent)] hover:underline cursor-pointer"
+              >
+                {t("nav.allRepos")}
+              </button>
+            </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <div className="relative w-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-64">
+            <TextInput
+              label={t("prs.searchPlaceholder")}
+              isLabelHidden
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(val) => setQuery(val)}
               placeholder={t("prs.searchPlaceholder")}
-              className="h-9 rounded-lg pl-9 text-[13px]"
+              startIcon={<Search className="h-3.5 w-3.5" />}
+              size="sm"
+              hasClear
+              width="100%"
             />
           </div>
 
-          {(role === "admin" || role === "maintainer") && onTriggerAutoReviewScan && (
-            <Tooltip content={t("prs.autoReviewTooltip")}>
-              <Button
-                type="button"
-                variant="outline"
-                size="default"
-                onClick={onTriggerAutoReviewScan}
-                disabled={isScanningAutoReview}
-              >
-                <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>
-                  {isScanningAutoReview
-                    ? t("prs.autoReviewing")
-                    : t("prs.autoReviewBtn")}
-                </span>
-              </Button>
-            </Tooltip>
+          {onTriggerAutoReviewScan && (role === "admin" || role === "maintainer") && (
+            <Button
+              variant="secondary"
+              size="sm"
+              isLoading={isScanningAutoReview}
+              icon={<Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+              label={t("prs.autoReviewBtn")}
+              onClick={onTriggerAutoReviewScan}
+            />
           )}
 
           <Button
-            type="button"
             variant="secondary"
-            size="default"
+            size="sm"
+            isLoading={isSyncing}
+            icon={<RefreshCw className="h-3.5 w-3.5" />}
+            label={t("prs.syncBtn")}
             onClick={onSyncPullRequests}
-            disabled={isSyncing}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`} />
-            <span>{isSyncing ? t("prs.syncing") : t("prs.syncBtn")}</span>
-          </Button>
+          />
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <SpringTabs<StageFilter>
-          layoutId="pr-inbox-filter"
-          value={stageFilter}
-          onChange={setStageFilter}
-          options={[
-            { id: "ALL", label: t("prs.filterAll"), count: counts.ALL },
-            { id: "DRAFT_READY", label: t("prs.filterDraftReady"), count: counts.DRAFT_READY },
-            { id: "UNREVIEWED", label: t("prs.filterUnreviewed"), count: counts.UNREVIEWED },
-            { id: "AWAITING_RESOLUTION", label: t("prs.filterAwaiting"), count: counts.AWAITING_RESOLUTION },
-            { id: "READY_TO_MERGE", label: t("prs.filterReady"), count: counts.READY_TO_MERGE },
-            { id: "MERGED", label: t("prs.filterMerged"), count: counts.MERGED },
-          ]}
+      {/* Row 2: Astryx Stage Tabs */}
+      <TabList
+        value={stageFilter}
+        onChange={(val) => setStageFilter(val as StageFilter)}
+        size="sm"
+        hasDivider
+        edge="bleed"
+      >
+        <Tab
+          value="ALL"
+          label={t("prs.filterAll")}
+          endContent={<Badge variant="neutral" label={String(counts.all)} />}
         />
-      </div>
+        <Tab
+          value="DRAFT_READY"
+          label={t("prs.filterDraftReady")}
+          endContent={
+            counts.draftReady > 0 ? (
+              <Badge variant="info" label={String(counts.draftReady)} />
+            ) : undefined
+          }
+        />
+        <Tab
+          value="UNREVIEWED"
+          label={t("prs.filterUnreviewed")}
+          endContent={
+            counts.unreviewed > 0 ? (
+              <Badge variant="neutral" label={String(counts.unreviewed)} />
+            ) : undefined
+          }
+        />
+        <Tab
+          value="AWAITING_RESOLUTION"
+          label={t("prs.filterAwaiting")}
+          endContent={
+            counts.awaiting > 0 ? (
+              <Badge variant="error" label={String(counts.awaiting)} />
+            ) : undefined
+          }
+        />
+        <Tab
+          value="READY_TO_MERGE"
+          label={t("prs.filterReady")}
+          endContent={
+            counts.readyToMerge > 0 ? (
+              <Badge variant="success" label={String(counts.readyToMerge)} />
+            ) : undefined
+          }
+        />
+        <Tab
+          value="MERGED"
+          label={t("prs.filterMerged")}
+          endContent={
+            counts.merged > 0 ? (
+              <Badge variant="neutral" label={String(counts.merged)} />
+            ) : undefined
+          }
+        />
+      </TabList>
 
-      {/* Multi-Facet Triage Row (Conflict / CI / Draft / Label / Author / Sort) */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
+      {/* Row 3: Refined Astryx Filter Strip (Zero Bare Native Selects) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant={onlyConflict ? "primary" : "ghost"}
+            size="sm"
+            label={t("prs.filterConflict")}
             onClick={() => setOnlyConflict((v) => !v)}
-            className={`rounded-md border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-              onlyConflict
-                ? "border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] text-[var(--tone-rose-fg)]"
-                : "border-border bg-card text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t("prs.filterConflict")}
-          </button>
-          <button
-            type="button"
+          />
+          <Button
+            variant={onlyCiFail ? "primary" : "ghost"}
+            size="sm"
+            label={t("prs.filterCiFail")}
             onClick={() => setOnlyCiFail((v) => !v)}
-            className={`rounded-md border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-              onlyCiFail
-                ? "border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] text-[var(--tone-rose-fg)]"
-                : "border-border bg-card text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t("prs.filterCiFail")}
-          </button>
-          <button
-            type="button"
+          />
+          <Button
+            variant={onlyDraft ? "primary" : "ghost"}
+            size="sm"
+            label={t("prs.filterDraft")}
             onClick={() => setOnlyDraft((v) => !v)}
-            className={`rounded-md border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-              onlyDraft
-                ? "border-[var(--ai-accent-border)] bg-accent text-foreground"
-                : "border-border bg-card text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t("prs.filterDraft")}
-          </button>
+          />
 
           {availableLabels.length > 0 && (
-            <select
-              aria-label={t("prs.filterAllLabels")}
-              value={labelFilter}
-              onChange={(e) => setLabelFilter(e.target.value)}
-              className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground outline-none"
-            >
-              <option value="">{t("prs.filterAllLabels")}</option>
-              {availableLabels.map((lbl) => (
-                <option key={lbl} value={lbl}>
-                  {lbl}
-                </option>
-              ))}
-            </select>
+            <div className="w-40">
+              <Selector
+                label={t("prs.filterAllLabels")}
+                isLabelHidden
+                size="sm"
+                value={labelFilter}
+                onChange={(val) => setLabelFilter(val || "__all__")}
+                options={[
+                  { value: "__all__", label: t("prs.filterAllLabels") },
+                  ...availableLabels.map((lbl) => ({ value: lbl, label: lbl })),
+                ]}
+              />
+            </div>
           )}
 
-          {availableAuthors.length > 1 && (
-            <select
-              aria-label={t("prs.filterAllAuthors")}
-              value={authorFilter}
-              onChange={(e) => setAuthorFilter(e.target.value)}
-              className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground outline-none"
-            >
-              <option value="">{t("prs.filterAllAuthors")}</option>
-              {availableAuthors.map((auth) => (
-                <option key={auth} value={auth}>
-                  @{auth}
-                </option>
-              ))}
-            </select>
+          {availableAuthors.length > 0 && (
+            <div className="w-40">
+              <Selector
+                label={t("prs.filterAllAuthors")}
+                isLabelHidden
+                size="sm"
+                value={authorFilter}
+                onChange={(val) => setAuthorFilter(val || "__all__")}
+                options={[
+                  { value: "__all__", label: t("prs.filterAllAuthors") },
+                  ...availableAuthors.map((a) => ({ value: a, label: `@${a}` })),
+                ]}
+              />
+            </div>
           )}
 
-          {hasFacetFilters && (
-            <button
-              type="button"
+          {hasActiveFilters && (
+            <Button
+              variant="ghost"
+              size="sm"
+              label={t("prs.clearFilters")}
               onClick={() => {
+                setStageFilter("ALL");
+                setQuery("");
                 setOnlyConflict(false);
                 setOnlyCiFail(false);
                 setOnlyDraft(false);
-                setLabelFilter("");
-                setAuthorFilter("");
+                setLabelFilter("__all__");
+                setAuthorFilter("__all__");
               }}
-              className="px-2 py-1 text-muted-foreground hover:text-foreground hover:underline cursor-pointer"
-            >
-              {t("prs.clearFilters")}
-            </button>
+            />
           )}
         </div>
 
-        <select
-          aria-label={t("prs.sortUpdated")}
-          value={sortMode}
-          onChange={(e) => setSortMode(e.target.value as SortMode)}
-          className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground outline-none"
-        >
-          <option value="updated">{t("prs.sortUpdated")}</option>
-          <option value="findings">{t("prs.sortFindings")}</option>
-          <option value="diff">{t("prs.sortDiffSize")}</option>
-        </select>
+        <div className="w-44">
+          <Selector
+            label={t("prs.sortUpdated")}
+            isLabelHidden
+            size="sm"
+            value={sortMode}
+            onChange={(val) => setSortMode((val as SortMode) || "updated")}
+            options={[
+              { value: "updated", label: t("prs.sortUpdated") },
+              { value: "findings", label: t("prs.sortFindings") },
+              { value: "diff", label: t("prs.sortDiffSize") },
+            ]}
+          />
+        </div>
       </div>
 
-      {/* Maintainer Batch Review Action Bar */}
+      {/* Batch Review Action Banner */}
       {canBatchSelect && batchSelectedIds.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ai-accent-border)] bg-accent/40 px-4 py-2.5 text-[13px]">
-          <div className="flex items-center gap-3">
-            <span className="font-medium text-foreground">
-              {t("prs.batchSelected", { count: batchSelectedIds.length })}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {t("prs.batchLimitHint")}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={isBatchReviewing}
-              onClick={() => setBatchSelectedIds([])}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              disabled={isBatchReviewing}
-              onClick={async () => {
-                if (!onBatchReview) return;
-                await onBatchReview(batchSelectedIds);
-                setBatchSelectedIds([]);
-              }}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>
-                {isBatchReviewing
-                  ? t("prs.batchReviewing")
-                  : t("prs.batchReviewBtn", { count: batchSelectedIds.length })}
-              </span>
-            </Button>
-          </div>
-        </div>
+        <Banner
+          status="info"
+          title={t("prs.batchSelected", { count: batchSelectedIds.length })}
+          endContent={
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                label={t("trace.dockClear")}
+                onClick={() => setBatchSelectedIds([])}
+              />
+              <Button
+                variant="primary"
+                size="sm"
+                isLoading={isBatchReviewing}
+                icon={<Sparkles className="h-3.5 w-3.5" />}
+                label={t("prs.batchReviewBtn", { count: batchSelectedIds.length })}
+                onClick={() => void handleRunBatch()}
+              />
+            </div>
+          }
+        />
       )}
 
-      {/* Focused PR Inbox List */}
-      <div className="surface-card divide-y divide-border overflow-hidden rounded-xl">
-        {pagedPrs.length === 0 ? (
-          repositories.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
-                <FolderGit2 className="h-5 w-5" />
-              </div>
-              <h2 className="mt-4 text-base font-semibold text-foreground">
-                {t("empty.prsNoReposTitle")}
-              </h2>
-              <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
-                {t("empty.prsNoReposDesc")}
-              </p>
-              {onAddRepository && (
-                <Button
-                  type="button"
-                  size="sm"
-                  className="mt-5"
-                  onClick={onAddRepository}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{t("empty.prsNoReposCta")}</span>
-                </Button>
-              )}
-            </div>
-          ) : prs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
-                <GitPullRequest className="h-5 w-5" />
-              </div>
-              <h2 className="mt-4 text-base font-semibold text-foreground">
-                {t("empty.prsNoneTitle")}
-              </h2>
-              <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
-                {t("empty.prsNoneDesc")}
-              </p>
+      {/* PR List Surface */}
+      {repositories.length === 0 ? (
+        <EmptyState
+          title={t("prs.noReposTitle")}
+          description={t("prs.noReposDesc")}
+          actions={
+            onAddRepository ? (
               <Button
-                type="button"
-                size="sm"
-                className="mt-5"
-                disabled={isSyncing}
-                onClick={onSyncPullRequests}
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
-                />
-                <span>{t("empty.prsNoneCta")}</span>
-              </Button>
-            </div>
-          ) : (
-            <div className="py-16 text-center text-sm text-muted-foreground">
-              {t("prs.emptyTitle")}
-            </div>
-          )
-        ) : (
-          pagedPrs.map((pr) => {
-            const stageMeta = getStageMeta(pr.review_stage, locale);
+                variant="primary"
+                size="md"
+                icon={<Plus className="h-4 w-4" />}
+                label={t("prs.addFirstRepo")}
+                onClick={onAddRepository}
+              />
+            ) : undefined
+          }
+        />
+      ) : pageItems.length === 0 ? (
+        <EmptyState
+          title={t("prs.emptyTitle")}
+          description={t("prs.emptyDesc")}
+          actions={
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
+              label={t("prs.syncBtn")}
+              onClick={onSyncPullRequests}
+            />
+          }
+        />
+      ) : (
+        <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+          {pageItems.map((pr) => {
+            const sm = getStageMeta(pr.review_stage, locale);
             const isBusy = busyPrId === pr.id;
+            const isSelected = batchSelectedIds.includes(pr.id);
+            const isReviewed = pr.runs_count > 0 || Boolean(pr.latest_run_id);
+            const ciOk = pr.ci_status === "passing" || pr.ci_status === "success";
+            const ciFail = pr.ci_status === "failing" || pr.ci_status === "failure";
+            const costUsd = pr.latest_token_usage?.estimated_cost_usd ?? 0;
 
             return (
               <div
                 key={pr.id}
-                onClick={() => onOpenPullRequest(pr.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onOpenPullRequest(pr.id);
-                  }
-                }}
-                className="group flex items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-accent/40 cursor-pointer"
+                className="group flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 transition-colors hover:bg-accent/55"
               >
-                {/* Left: Batch Checkbox + Icon + Title + Concise Metadata */}
-                <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                {/* Left: Checkbox + State Icon + Title + Clean Metadata */}
+                <div className="flex min-w-0 flex-1 items-start gap-3">
                   {canBatchSelect && (
-                    <div
-                      className="mt-1 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <Checkbox
-                        aria-label={t("prs.batchSelectAria", { number: pr.pr_number })}
-                        checked={batchSelectedIds.includes(pr.id)}
-                        disabled={
-                          pr.state !== "open" ||
-                          pr.draft ||
-                          (!pr.can_start_review && !pr.can_re_review) ||
-                          (!batchSelectedIds.includes(pr.id) && batchSelectedIds.length >= 5)
-                        }
-                        onCheckedChange={() => toggleBatchSelect(pr.id)}
+                    <div className="pt-0.5">
+                      <CheckboxInput
+                        label={`Select ${formatPrNumber(pr)}`}
+                        isLabelHidden
+                        size="sm"
+                        value={isSelected}
+                        isDisabled={pr.state !== "open" || (!isSelected && batchSelectedIds.length >= 5)}
+                        onChange={() => toggleBatchItem(pr.id)}
                       />
                     </div>
                   )}
-                  <div className="mt-1 shrink-0">
+
+                  <span className="mt-0.5 shrink-0">
                     {pr.state === "merged" ? (
-                      <Tooltip content={t("prs.stateMerged")}>
-                        <span className="inline-flex">
-                          <GitMerge className="h-4 w-4 text-[#a371f7]" />
-                        </span>
-                      </Tooltip>
+                      <GitMerge className="h-4 w-4 text-[#a371f7]" />
                     ) : pr.state === "closed" ? (
-                      <Tooltip content={t("prs.stateClosed")}>
-                        <span className="inline-flex">
-                          <GitPullRequestClosed className="h-4 w-4 text-[var(--tone-rose)]" />
-                        </span>
-                      </Tooltip>
+                      <GitPullRequestClosed className="h-4 w-4 text-[var(--tone-rose)]" />
                     ) : pr.draft ? (
-                      <Tooltip content={t("prs.stateDraft")}>
-                        <span className="inline-flex">
-                          <GitPullRequestDraft className="h-4 w-4 text-muted-foreground" />
-                        </span>
-                      </Tooltip>
+                      <GitPullRequestDraft className="h-4 w-4 text-muted-foreground" />
                     ) : (
-                      <Tooltip content={t("prs.stateOpen")}>
-                        <span className="inline-flex">
-                          <GitPullRequest className="h-4 w-4 text-[var(--tone-emerald)]" />
-                        </span>
-                      </Tooltip>
+                      <GitPullRequest className="h-4 w-4 text-[var(--tone-emerald)]" />
                     )}
-                  </div>
+                  </span>
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[15px] font-medium leading-snug text-foreground group-hover:text-[var(--ai-accent)]">
-                        {pr.title}
-                      </span>
-
-                      <QuietBadge
-                        tone={stageMeta.tone}
-                        dot
-                        pulse={pr.review_stage === "REVIEWING"}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenPullRequest(pr.id)}
+                        title={pr.title}
+                        className="min-w-0 truncate text-left text-[14px] font-medium text-foreground transition-colors hover:text-[var(--ai-accent)] cursor-pointer"
                       >
-                        {pr.review_stage === "AWAITING_RESOLUTION"
-                          ? t("prs.awaitingCount", {
-                              open: pr.open_findings_count,
-                              total: pr.total_findings_count,
-                            })
-                          : stageMeta.shortLabel}
-                      </QuietBadge>
+                        {pr.title}
+                      </button>
 
-                      {pr.has_unpublished_review_draft && pr.state === "open" && (
-                        <QuietBadge tone="cobalt">
-                          {pr.latest_trigger_source?.startsWith("auto_")
-                            ? t("prs.autoDraftReady")
-                            : t("prs.draftPendingSubmit")}
-                        </QuietBadge>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Badge
+                          variant={stageBadgeVariant(sm.tone)}
+                          label={
+                            pr.open_findings_count > 0 && pr.total_findings_count > 0
+                              ? `${sm.label} ${pr.open_findings_count}/${pr.total_findings_count}`
+                              : sm.label
+                          }
+                        />
 
-                      {!pr.has_unpublished_review_draft &&
-                        pr.latest_published_by_login &&
-                        pr.state === "open" && (
-                          <span className="text-xs text-muted-foreground">
-                            {t("prs.submittedBy", {
-                              login: pr.latest_published_by_login,
-                            })}
-                          </span>
+                        {pr.has_unpublished_review_draft && pr.state === "open" && (
+                          <Badge variant="info" label={t("prs.draftPendingSubmit")} />
                         )}
 
-                      {pr.has_conflict && pr.state === "open" && (
-                        <QuietBadge tone="scarlet">{t("prs.conflictTag")}</QuietBadge>
-                      )}
+                        {pr.has_conflict && pr.state === "open" && (
+                          <Badge variant="error" label={t("prs.filterConflict")} />
+                        )}
 
-                      {pr.draft && <QuietBadge tone="neutral">Draft</QuietBadge>}
+                        {pr.draft && <Badge variant="neutral" label="Draft" />}
+                      </div>
                     </div>
 
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-                      <span className="font-mono-code font-medium text-foreground/85">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-code text-[12px] text-muted-foreground">
+                      <span className="font-medium text-foreground/85">
                         {formatPrNumber(pr)}
                       </span>
-                      <span>@{pr.author_login}</span>
-                      <span className="inline-flex items-center gap-1 font-mono-code text-xs">
-                        <GitBranch className="h-3.5 w-3.5" />
-                        {pr.head_branch} → {pr.base_branch}
-                      </span>
-                      {pr.state === "merged" && pr.merged_by_login && (
-                        <span className="text-[var(--tone-emerald-fg)]">
-                          {t("prs.mergedBy", { login: pr.merged_by_login })}
+                      {!selectedRepoId && (
+                        <span className="inline-flex items-center gap-1">
+                          <FolderGit2 className="h-3 w-3" />
+                          {pr.repository_full_name}
                         </span>
                       )}
+                      <span>@{pr.author_login}</span>
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <GitBranch className="h-3 w-3" />
+                        {pr.head_branch} → {pr.base_branch}
+                      </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Right: Visual CI Indicator + Diff Stats + Single Action */}
-                <div
-                  className="flex shrink-0 items-center gap-4"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="hidden items-center gap-3 sm:flex">
-                    <CIIcon status={pr.ci_status} />
-
-                    {pr.latest_token_usage && (pr.latest_token_usage.total_tokens || 0) > 0 && (
-                      <Tooltip
-                        content={t("prs.tokenUsageTooltip", {
-                          kTokens: Math.round((pr.latest_token_usage.total_tokens || 0) / 1000),
-                          calls: pr.latest_token_usage.total_calls || 0,
-                          cachePct: Math.round((pr.latest_token_usage.cache_hit_rate || 0) * 100),
-                          usd: (pr.latest_token_usage.estimated_cost_usd || 0).toFixed(3),
-                          cny: (pr.latest_token_usage.estimated_cost_cny || 0).toFixed(2),
-                        })}
-                      >
-                        <span className="rounded-md bg-secondary/70 px-1.5 py-0.5 font-mono-code tabular-nums text-[11px] text-muted-foreground">
-                          {locale === "en-US"
-                            ? `$${(pr.latest_token_usage.estimated_cost_usd || 0).toFixed(3)}`
-                            : `¥${(pr.latest_token_usage.estimated_cost_cny || 0).toFixed(2)}`}
-                        </span>
-                      </Tooltip>
+                {/* Right: CI Indicator + Diff Stats + Cost + Primary Action */}
+                <div className="flex shrink-0 items-center gap-3">
+                  <div className="hidden items-center gap-3 font-mono-code text-xs tabular-nums sm:flex">
+                    {ciOk ? (
+                      <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald)]" />
+                    ) : ciFail ? (
+                      <XCircle className="h-4 w-4 text-[var(--tone-rose)]" />
+                    ) : (
+                      <Clock className="h-4 w-4 text-[var(--tone-amber)]" />
                     )}
 
-                    {(pr.additions > 0 || pr.deletions > 0) && (
-                      <span className="font-mono-code tabular-nums text-xs">
-                        <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>{" "}
-                        <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
+                    {costUsd > 0 && (
+                      <span className="text-muted-foreground">
+                        ${costUsd.toFixed(3)}
                       </span>
                     )}
+
+                    <span className="flex items-center gap-1">
+                      <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
+                      <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
+                    </span>
                   </div>
 
-                  {pr.draft && pr.state === "open" ? (
-                    <Tooltip content={t("prs.draftDisabledTooltip")}>
-                      <span>
-                        <Button type="button" variant="secondary" size="sm" disabled>
-                          <Play className="h-3.5 w-3.5" />
-                          <span>{t("prs.startReview")}</span>
-                        </Button>
-                      </span>
-                    </Tooltip>
-                  ) : pr.can_start_review ? (
+                  {isReviewed ? (
                     <Button
-                      type="button"
-                      variant="default"
+                      variant="primary"
                       size="sm"
-                      disabled={isBusy}
-                      onClick={() => onQuickStartReview(pr.id)}
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      <span>{isBusy ? t("prs.reviewing") : t("prs.startReview")}</span>
-                    </Button>
+                      label={t("prs.reviewAndSubmit")}
+                      onClick={() => onOpenPullRequest(pr.id)}
+                    />
                   ) : (
                     <Button
-                      type="button"
-                      variant={
-                        pr.has_unpublished_review_draft
-                          ? "default"
-                          : pr.can_merge
-                            ? "emerald"
-                            : pr.can_re_review
-                              ? "default"
-                              : "secondary"
-                      }
+                      variant="secondary"
                       size="sm"
-                      onClick={() => onOpenPullRequest(pr.id)}
-                    >
-                      <span>
-                        {pr.review_stage === "REVIEWING"
-                          ? t("prs.viewProgress")
-                          : pr.review_stage === "REVIEW_FAILED"
-                            ? t("prs.reReview")
-                            : pr.has_unpublished_review_draft
-                              ? t("prs.reviewAndSubmit")
-                              : pr.can_merge
-                                ? t("prs.readyToMerge")
-                                : pr.can_re_review
-                                  ? t("prs.reReview")
-                                  : t("prs.viewDetail")}
-                      </span>
-                    </Button>
+                      isLoading={isBusy}
+                      isDisabled={pr.draft || pr.state !== "open"}
+                      icon={<Play className="h-3.5 w-3.5" />}
+                      label={t("prs.startReview")}
+                      onClick={() => onQuickStartReview(pr.id)}
+                    />
                   )}
 
                   {pr.html_url && (
-                    <a
+                    <Button
+                      isIconOnly
+                      variant="ghost"
+                      size="sm"
                       href={pr.html_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      title={t("prs.openOnGithub")}
-                    >
-                      <ExternalLink className="h-4 w-4" />
-                    </a>
+                      label="Open in Forge"
+                      icon={<ExternalLink className="h-3.5 w-3.5" />}
+                    />
                   )}
                 </div>
               </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
 
-      {/* Pagination Bar */}
-      {filteredPrs.length > 0 && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted-foreground">
+      {/* Calm Pagination Footer */}
+      {filtered.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="flex items-center gap-3">
-            <span className="tabular-nums">
+            <Text type="supporting" color="secondary" hasTabularNumbers>
               {t("prs.paginationSummary", {
-                start: startIndex + 1,
-                end: Math.min(startIndex + pageSize, filteredPrs.length),
-                total: filteredPrs.length,
+                start: (safePage - 1) * pageSize + 1,
+                end: Math.min(safePage * pageSize, filtered.length),
+                total: filtered.length,
               })}
-            </span>
-
-            <select
-              aria-label={t("prs.pageSizeLabel")}
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value))}
-              className="h-8 rounded-lg border border-border bg-card px-2 text-xs text-foreground outline-none cursor-pointer"
-            >
-              <option value={10}>{t("prs.perPage", { n: 10 })}</option>
-              <option value={20}>{t("prs.perPage", { n: 20 })}</option>
-              <option value={50}>{t("prs.perPage", { n: 50 })}</option>
-            </select>
+            </Text>
+            <div className="w-28">
+              <Selector
+                label="Page size"
+                isLabelHidden
+                size="sm"
+                value={String(pageSize)}
+                onChange={(val) => {
+                  setPageSize(Number(val) || 10);
+                  setPage(1);
+                }}
+                options={[10, 20, 50].map((n) => ({
+                  value: String(n),
+                  label: t("prs.perPage", { n }),
+                }))}
+              />
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5">
             <Button
-              type="button"
-              variant="outline"
+              variant="secondary"
               size="sm"
-              disabled={currentPage <= 1}
+              isDisabled={safePage <= 1}
+              icon={<ChevronLeft className="h-3.5 w-3.5" />}
+              label={t("prs.prevPage")}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              <span>{t("common.prevPage")}</span>
-            </Button>
-
-            {Array.from({ length: totalPages }, (_, i) => i + 1)
-              .filter(
-                (p) =>
-                  p === 1 ||
-                  p === totalPages ||
-                  Math.abs(p - currentPage) <= 1
-              )
-              .reduce<(number | "ellipsis")[]>((acc, p, idx, arr) => {
-                if (idx > 0 && p - arr[idx - 1] > 1) acc.push("ellipsis");
-                acc.push(p);
-                return acc;
-              }, [])
-              .map((item, idx) =>
-                item === "ellipsis" ? (
-                  <span key={`el-${idx}`} className="px-1.5 text-muted-foreground">
-                    …
-                  </span>
-                ) : (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => setPage(item)}
-                    className={`inline-flex h-8 min-w-8 items-center justify-center rounded-lg px-2.5 font-mono-code tabular-nums text-xs font-medium transition-colors cursor-pointer ${
-                      item === currentPage
-                        ? "bg-primary text-primary-foreground"
-                        : "border border-border bg-card text-foreground hover:bg-accent"
-                    }`}
-                  >
-                    {item}
-                  </button>
-                )
-              )}
-
+            />
+            <span className="px-2 font-mono-code text-xs tabular-nums text-muted-foreground">
+              {safePage} / {totalPages}
+            </span>
             <Button
-              type="button"
-              variant="outline"
+              variant="secondary"
               size="sm"
-              disabled={currentPage >= totalPages}
+              isDisabled={safePage >= totalPages}
+              endContent={<ChevronRight className="h-3.5 w-3.5" />}
+              label={t("prs.nextPage")}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            >
-              <span>{t("common.nextPage")}</span>
-              <ChevronRight className="h-3.5 w-3.5" />
-            </Button>
+            />
           </div>
         </div>
       )}
@@ -830,32 +718,4 @@ export function PullRequestDirectory({
   );
 }
 
-function CIIcon({ status }: { status?: string | null }) {
-  const { t } = useI18n();
-  const s = (status || "").toLowerCase();
-  if (["success", "passing", "passed"].includes(s)) {
-    return (
-      <Tooltip content={t("prs.ciPassed")}>
-        <span className="inline-flex items-center text-[var(--tone-emerald-fg)]">
-          <CheckCircle2 className="h-4 w-4" />
-        </span>
-      </Tooltip>
-    );
-  }
-  if (["failure", "failing", "failed", "error"].includes(s)) {
-    return (
-      <Tooltip content={t("prs.ciFailed")}>
-        <span className="inline-flex items-center text-[var(--tone-rose-fg)]">
-          <XCircle className="h-4 w-4" />
-        </span>
-      </Tooltip>
-    );
-  }
-  return (
-    <Tooltip content={t("prs.ciPending")}>
-      <span className="inline-flex items-center text-[var(--tone-amber-fg)]">
-        <Clock className="h-4 w-4" />
-      </span>
-    </Tooltip>
-  );
-}
+export { StatusDot };

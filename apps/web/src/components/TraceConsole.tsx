@@ -1,19 +1,26 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Scale, Sparkles, X, XCircle } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { CheckCircle2, Scale, Sparkles, XCircle } from "lucide-react";
+import { Badge } from "@astryxdesign/core/Badge";
+import {
+  ChatComposer,
+  ChatLayout,
+  ChatMessage,
+  ChatMessageBubble,
+  ChatMessageList,
+  ChatToolCalls,
+  type ChatToolCallItem,
+} from "@astryxdesign/core/Chat";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { Text } from "@astryxdesign/core/Text";
 import { API_BASE, getStoredToken } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { RubricEvaluationItem, TraceEventItem } from "@/lib/types";
 import { rubricPassed } from "@/lib/format";
-import {
-  AgentPromptBar,
-  AgentThinkingTrace,
-  MatrixLoader,
-} from "@/components/beautifului/primitives";
-import { QuietBadge, StatusDot } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { SpringTabs } from "@/components/ui/spotlight";
+import { RichMarkdown } from "@/components/ui/rich-markdown";
 
 interface TraceConsoleProps {
   reviewRunId: string;
@@ -29,7 +36,6 @@ interface TraceConsoleProps {
 }
 
 type InspectorTab = "timeline" | "rubric";
-type SpanFilter = "all" | "tools" | "thinking" | "terminal";
 
 const ALL_SSE_EVENT_TYPES = [
   "stage",
@@ -87,247 +93,224 @@ export function TraceConsole({
   rubricEvaluations,
   status,
   isBusy = false,
-  onClose,
   onQuickAction,
 }: TraceConsoleProps) {
   const { t } = useI18n();
   const [events, setEvents] = useState<TraceEventItem[]>(initialTraces);
-  const [streamConnected, setStreamConnected] = useState(false);
   const [tab, setTab] = useState<InspectorTab>("timeline");
-  const [filter, setFilter] = useState<SpanFilter>("all");
-  const lastRunIdRef = useRef<string>(reviewRunId);
+  const [draft, setDraft] = useState("");
 
   useEffect(() => {
-    if (lastRunIdRef.current !== reviewRunId) {
-      lastRunIdRef.current = reviewRunId;
-      setEvents(initialTraces);
-    } else {
-      setEvents((prev) => mergeTraceEvents(prev, initialTraces));
-    }
-  }, [initialTraces, reviewRunId]);
+    setEvents((prev) => mergeTraceEvents(prev, initialTraces));
+  }, [initialTraces]);
 
   useEffect(() => {
-    if (!reviewRunId || status === "COMPLETED" || status === "FAILED" || status === "CANCELLED") {
-      setStreamConnected(false);
-      return;
-    }
-    const token = API_BASE ? getStoredToken() : null;
-    const url = `${API_BASE}/api/reviews/${reviewRunId}/stream${token ? `?token=${encodeURIComponent(token)}` : ""}`;
-    const es = new EventSource(url, { withCredentials: true });
-    es.onopen = () => setStreamConnected(true);
-    const handleEvent = (raw: MessageEvent) => {
+    if (!reviewRunId || (status !== "QUEUED" && status !== "RUNNING")) return;
+    const token = getStoredToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+    const es = new EventSource(
+      `${API_BASE}/api/reviews/${encodeURIComponent(reviewRunId)}/stream${qs}`,
+      { withCredentials: true }
+    );
+
+    const onEvent = (ev: MessageEvent) => {
       try {
-        const parsed = JSON.parse(raw.data) as TraceEventItem;
-        if (parsed.event_type === "heartbeat") return;
+        const parsed = JSON.parse(ev.data) as TraceEventItem;
         setEvents((prev) => mergeTraceEvents(prev, [parsed]));
       } catch {
         // ignore malformed heartbeat
       }
     };
-    for (const type of ALL_SSE_EVENT_TYPES) {
-      es.addEventListener(type, handleEvent);
+    for (const evName of ALL_SSE_EVENT_TYPES) {
+      es.addEventListener(evName, onEvent);
     }
-    es.onmessage = handleEvent;
-    es.onerror = () => {
-      setStreamConnected(false);
-    };
     return () => {
       es.close();
-      setStreamConnected(false);
     };
   }, [reviewRunId, status]);
 
-  const filteredEvents = useMemo(() => {
-    if (filter === "all") return events;
-    if (filter === "tools") {
-      return events.filter((e) =>
-        ["tool_call", "tool_result", "subagent_start", "skill_loaded"].includes(
-          e.event_type
-        )
-      );
+  const { toolCalls, conversation } = useMemo(() => {
+    const calls: ChatToolCallItem[] = [];
+    const msgs: TraceEventItem[] = [];
+    for (const ev of events) {
+      if (ev.event_type === "user_question" || ev.event_type === "agent_reply") {
+        msgs.push(ev);
+      } else {
+        calls.push({
+          name: ev.event_type.replace(/_/g, " "),
+          target: ev.title,
+          node: ev.agent_name || undefined,
+          status:
+            ev.event_type === "failed"
+              ? "error"
+              : status === "RUNNING" && ev === events[events.length - 1]
+                ? "running"
+                : "complete",
+        });
+      }
     }
-    if (filter === "terminal") {
-      return events.filter((e) => e.event_type === "terminal_output");
-    }
-    return events.filter((e) =>
-      [
-        "stage",
-        "agent_thinking",
-        "rubric_eval",
-        "finding",
-        "user_question",
-        "agent_reply",
-        "completed",
-        "failed",
-      ].includes(e.event_type)
-    );
-  }, [events, filter]);
+    return { toolCalls: calls, conversation: msgs };
+  }, [events, status]);
 
-  const latestRubric = rubricEvaluations[rubricEvaluations.length - 1];
-  const rubricOk = rubricPassed(latestRubric?.result);
-  const isRunning = streamConnected || (status !== "COMPLETED" && status !== "FAILED");
+  const isRunning = status === "QUEUED" || status === "RUNNING";
 
   return (
-    <aside
-      className="flex h-full flex-col bg-rail"
-      aria-label={t("trace.ariaLabel")}
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <div className="flex items-center gap-2">
-          {isRunning ? (
-            <MatrixLoader variant="orbit" />
-          ) : (
-            <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-          )}
-          <span className="text-[13.5px] font-semibold text-foreground">
-            {t("trace.title")}
-          </span>
-          <QuietBadge
-            tone={isRunning ? "cobalt" : status === "FAILED" ? "scarlet" : "emerald"}
-            dot={isRunning}
-            pulse={isRunning}
-            className="font-mono-code text-[10px]"
-          >
-            {streamConnected ? "SSE LIVE" : status}
-          </QuietBadge>
-        </div>
-
-        {onClose && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={onClose}
-            aria-label={t("trace.closeAria")}
-          >
-            <X className="h-3.5 w-3.5" />
-          </Button>
-        )}
-      </div>
-
-      {/* Mode Switcher */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-2">
-        <SpringTabs<InspectorTab>
-          layoutId="agent-studio-tab"
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      {/* Compact Tab Strip */}
+      <div className="flex items-center justify-between border-b border-border px-4 pt-1">
+        <TabList
           value={tab}
-          onChange={setTab}
-          options={[
-            { id: "timeline", label: t("trace.tabTimeline"), count: events.length },
-            {
-              id: "rubric",
-              label: t("trace.tabRubric"),
-              icon: latestRubric ? (
-                <StatusDot tone={rubricOk ? "emerald" : "amber"} />
-              ) : undefined,
-            },
-          ]}
+          onChange={(v) => setTab(v as InspectorTab)}
+          size="sm"
+          edge="bleed"
+        >
+          <Tab
+            value="timeline"
+            label={t("trace.tabTimeline")}
+            icon={<Sparkles className="h-3.5 w-3.5" />}
+          />
+          <Tab
+            value="rubric"
+            label={t("trace.tabRubric")}
+            icon={<Scale className="h-3.5 w-3.5" />}
+            endContent={
+              rubricEvaluations.length > 0 ? (
+                <Badge variant="neutral" label={String(rubricEvaluations.length)} />
+              ) : undefined
+            }
+          />
+        </TabList>
+
+        <StatusDot
+          variant={isRunning ? "accent" : status === "FAILED" ? "error" : "success"}
+          isPulsing={isRunning}
+          label={status}
         />
       </div>
 
       {tab === "timeline" ? (
-        <>
-          <div className="flex items-center gap-1 border-b border-border px-4 py-2 text-xs">
-            {(
-              [
-                { id: "all", label: t("trace.filterAll") },
-                { id: "tools", label: t("trace.filterTools") },
-                { id: "thinking", label: t("trace.filterThinking") },
-                { id: "terminal", label: t("trace.filterTerminal") },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setFilter(f.id)}
-                className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
-                  filter === f.id
-                    ? "bg-accent font-medium text-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden [&>*]:h-full">
+          <ChatLayout
+            density="compact"
+            composer={
+              <ChatComposer
+                density="compact"
+                value={draft}
+                onChange={setDraft}
+                isDisabled={isBusy}
+                placeholder={t("trace.promptPlaceholder")}
+                onSubmit={(val) => {
+                  const trimmed = val.trim();
+                  if (!trimmed) return;
+                  setDraft("");
+                  onQuickAction("ask", trimmed);
+                }}
+              />
+            }
+            emptyState={
+              <EmptyState
+                title={t("trace.empty")}
+                description={t("trace.liveAnalyzing")}
+              />
+            }
+          >
+            <ChatMessageList>
+              {toolCalls.length > 0 && (
+                <ChatMessage sender="assistant" name="DeepAgents">
+                  <ChatToolCalls
+                    calls={toolCalls}
+                    label={t("trace.toolCallsSummary", { count: toolCalls.length })}
+                    defaultIsExpanded={isRunning}
+                  />
+                </ChatMessage>
+              )}
 
-          <div className="flex-1 overflow-y-auto p-3.5">
-            {filteredEvents.length === 0 ? (
-              <div className="py-12 text-center text-xs text-muted-foreground">
-                {t("trace.empty")}
-              </div>
-            ) : (
-              <AgentThinkingTrace events={filteredEvents} isLive={isRunning} />
-            )}
-          </div>
-        </>
+              {conversation.map((ev, idx) => {
+                const isUser = ev.event_type === "user_question";
+                const body =
+                  typeof ev.payload?.answer === "string"
+                    ? ev.payload.answer
+                    : typeof ev.payload?.question === "string"
+                      ? ev.payload.question
+                      : ev.title;
+                return (
+                  <ChatMessage
+                    key={ev.id ?? `${ev.event_type}-${idx}`}
+                    sender={isUser ? "user" : "assistant"}
+                    name={isUser ? undefined : "DeepReviewer"}
+                  >
+                    <ChatMessageBubble>
+                      {isUser ? (
+                        <Text>{body}</Text>
+                      ) : (
+                        <div className="text-[13px] leading-relaxed">
+                          <RichMarkdown content={body} />
+                        </div>
+                      )}
+                    </ChatMessageBubble>
+                  </ChatMessage>
+                );
+              })}
+            </ChatMessageList>
+          </ChatLayout>
+        </div>
       ) : (
-        <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-              <Scale className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-              <span>{t("trace.rubricHeading")}</span>
-            </span>
-            <span className="font-mono-code text-[10px] text-muted-foreground">
-              Independent Grader
-            </span>
-          </div>
-
+        <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
           {rubricEvaluations.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border p-6 text-center text-muted-foreground">
-              {t("trace.rubricWaiting")}
-            </div>
+            <EmptyState title={t("trace.rubricWaiting")} />
           ) : (
-            rubricEvaluations.map((ev, i) => {
+            rubricEvaluations.map((ev, idx) => {
               const ok = rubricPassed(ev.result);
               return (
                 <div
-                  key={i}
-                  className="surface-card space-y-3 rounded-xl p-4"
+                  key={`${ev.iteration}-${idx}`}
+                  className="rounded-lg border border-border bg-card p-3"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono-code text-[11px] text-muted-foreground">
-                      Iteration #{ev.iteration + 1}
-                    </span>
-                    <QuietBadge
-                      tone={ok ? "emerald" : "amber"}
-                      dot
-                      className="font-mono-code uppercase"
-                    >
-                      {ev.result}
-                    </QuietBadge>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                      {ok ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--tone-emerald)]" />
+                      ) : (
+                        <XCircle className="h-4 w-4 shrink-0 text-[var(--tone-rose)]" />
+                      )}
+                      <span>{`${t("trace.rubricHeading")} #${ev.iteration}`}</span>
+                    </div>
+                    <Badge
+                      variant={ok ? "success" : "error"}
+                      label={ev.result}
+                    />
                   </div>
-
-                  <p className="leading-relaxed text-muted-foreground">{ev.explanation}</p>
-
-                  <ul className="divide-y divide-border border-t border-border">
-                    {ev.criteria?.map((c, ci) => (
-                      <li key={ci} className="flex items-start gap-2.5 py-2.5">
-                        {c.passed ? (
-                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tone-emerald-fg)]" />
-                        ) : (
-                          <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tone-rose-fg)]" />
-                        )}
-                        <div>
-                          <div className="font-medium text-foreground">{c.name}</div>
-                          {c.gap && (
-                            <div className="mt-0.5 text-[11px] text-[var(--tone-rose-fg)]">
-                              {c.gap}
-                            </div>
+                  {ev.explanation && (
+                    <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                      {ev.explanation}
+                    </p>
+                  )}
+                  {ev.criteria && ev.criteria.length > 0 && (
+                    <div className="mt-2 space-y-1 border-t border-border/60 pt-2">
+                      {ev.criteria.map((c, cIdx) => (
+                        <div
+                          key={`${c.name}-${cIdx}`}
+                          className="flex items-start gap-1.5 text-[11.5px] text-muted-foreground"
+                        >
+                          {c.passed ? (
+                            <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-[var(--tone-emerald)]" />
+                          ) : (
+                            <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--tone-rose)]" />
                           )}
+                          <span>
+                            <strong className="font-medium text-foreground">{c.name}</strong>
+                            {c.gap ? ` — ${c.gap}` : ""}
+                          </span>
                         </div>
-                      </li>
-                    ))}
-                  </ul>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })
           )}
         </div>
       )}
-
-      {/* BeautifulUI Interactive Prompt Bar */}
-      <AgentPromptBar isBusy={isBusy} onQuickAction={onQuickAction} />
-    </aside>
+    </div>
   );
 }

@@ -1067,4 +1067,16 @@ export const enUS: Record<I18nKey, string> = {
   "nav.repositories": "Repositories",
   "nav.workspaceSettings": "Workspace Settings",
   "nav.quickSearch": "Quick search…",
+
+  "diff.clickLineHint": "Click any new line number to add an inline review comment",
+  "diff.viewed": "Viewed",
+  "diff.requestChanges": "Request Changes",
+  "diff.selectedCount": "{count} finding(s) selected",
+  "finding.reopen": "Reopen",
+  "trace.toolCallsSummary": "{count} tool / agent step(s)",
+  "prs.prevPage": "Previous",
+  "prs.nextPage": "Next",
+  "prs.noReposTitle": "No repositories connected yet",
+  "prs.noReposDesc": "Connect a GitHub or GitLab repository to start reviewing pull requests.",
+  "prs.addFirstRepo": "Connect Repository",
 };

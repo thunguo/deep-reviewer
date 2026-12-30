@@ -1,23 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { DiffModeEnum, DiffView } from "@git-diff-view/react";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Columns2,
   Eye,
   FileCode2,
   Flag,
   FolderTree,
-  KeyRound,
-  Maximize2,
   MessageSquarePlus,
   MessageSquareReply,
-  Minimize2,
   Pencil,
   RotateCcw,
   Rows3,
@@ -25,20 +19,24 @@ import {
   Send,
   X,
 } from "lucide-react";
-import type { FindingResolutionStatus, ReviewFindingItem } from "@/lib/types";
-import { getResolutionMeta, severityTone } from "@/lib/format";
-import { useI18n } from "@/lib/i18n";
-import { FloatingSelectionDock } from "@/components/beautifului/primitives";
-import { QuietBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Checkbox, Tooltip } from "@/components/ui/primitives";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { CodeDiff, type CodeDiffLineRef } from "@astryxdesign/core/CodeDiff";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
 import {
-  InlineCodeTitle,
-  MorphCopyButton,
-  RichMarkdown,
-} from "@/components/ui/rich-markdown";
-import { SpringTabs } from "@/components/ui/spotlight";
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Text } from "@astryxdesign/core/Text";
+import { TextArea } from "@astryxdesign/core/TextArea";
+import { TextInput } from "@astryxdesign/core/TextInput";
+import type { FindingResolutionStatus, ReviewFindingItem } from "@/lib/types";
+import { getResolutionMeta } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
+import { InlineCodeTitle, RichMarkdown } from "@/components/ui/rich-markdown";
 
 export interface FilePatchSection {
   filePath: string;
@@ -71,8 +69,12 @@ export function splitMultiFileDiff(rawDiff: string): FilePatchSection[] {
       ts: "typescript",
       tsx: "tsx",
       js: "javascript",
+      jsx: "jsx",
+      rs: "rust",
+      java: "java",
       yaml: "yaml",
       yml: "yaml",
+      json: "json",
       md: "markdown",
       sql: "sql",
       sh: "bash",
@@ -97,7 +99,7 @@ export function splitMultiFileDiff(rawDiff: string): FilePatchSection[] {
         filePath,
         dirPath,
         baseName,
-        lang: langMap[ext] || "text",
+        lang: langMap[ext] || "plaintext",
         hunks: [fullChunk.trimEnd() + "\n"],
         additions,
         deletions,
@@ -109,198 +111,273 @@ export function splitMultiFileDiff(rawDiff: string): FilePatchSection[] {
   return sections;
 }
 
-interface ParsedDiffRow {
-  raw: string;
-  oldLine: number | null;
-  newLine: number | null;
+function severityBadgeVariant(
+  severity: string
+): "error" | "warning" | "info" | "neutral" {
+  const s = (severity || "").toUpperCase();
+  if (s === "P0") return "error";
+  if (s === "P1") return "warning";
+  if (s === "P2") return "info";
+  return "neutral";
 }
 
-function parseChunkRows(fullChunk: string): {
-  header: string[];
-  hunks: ParsedDiffRow[][];
-  rightLines: number[];
-  leftLines: number[];
-} {
-  const lines = fullChunk.split("\n");
-  const firstHunkIdx = lines.findIndex((l) => l.startsWith("@@"));
-  if (firstHunkIdx < 0) {
-    return { header: lines, hunks: [], rightLines: [], leftLines: [] };
-  }
-  const header = lines.slice(0, firstHunkIdx);
-  const hunks: ParsedDiffRow[][] = [];
-  const rightLines: number[] = [];
-  const leftLines: number[] = [];
-
-  let currentRows: ParsedDiffRow[] = [];
-  let oldLn = 0;
-  let newLn = 0;
-
-  for (let i = firstHunkIdx; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.startsWith("@@")) {
-      if (currentRows.length > 0) hunks.push(currentRows);
-      currentRows = [];
-      const m = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-      oldLn = m ? Number(m[1]) : 1;
-      newLn = m ? Number(m[2]) : 1;
-      continue;
+interface FindingCardProps {
+  finding: ReviewFindingItem;
+  selected: boolean;
+  focused?: boolean;
+  compact?: boolean;
+  showFileLink?: boolean;
+  canMarkFalsePositive: boolean;
+  onToggleSelect: () => void;
+  onResolveFinding?: (
+    findingId: string,
+    status: FindingResolutionStatus,
+    note?: string
+  ) => void;
+  onEditFinding?: (
+    findingId: string,
+    payload: {
+      title: string;
+      body_markdown: string;
+      suggested_code: string;
+      severity: "P0" | "P1" | "P2";
     }
-    if (line.startsWith("\\ No newline")) continue;
-    if (i === lines.length - 1 && line === "") continue;
+  ) => Promise<void> | void;
+  onJumpToFile?: (filePath: string) => void;
+}
 
-    if (line.startsWith("+")) {
-      currentRows.push({ raw: line, oldLine: null, newLine: newLn });
-      rightLines.push(newLn);
-      newLn++;
-    } else if (line.startsWith("-")) {
-      currentRows.push({ raw: line, oldLine: oldLn, newLine: null });
-      leftLines.push(oldLn);
-      oldLn++;
-    } else {
-      currentRows.push({
-        raw: line.startsWith(" ") ? line : ` ${line}`,
-        oldLine: oldLn,
-        newLine: newLn,
+export function FindingCard({
+  finding,
+  selected,
+  focused = false,
+  compact = false,
+  canMarkFalsePositive,
+  onToggleSelect,
+  onResolveFinding,
+  onEditFinding,
+  onJumpToFile,
+}: FindingCardProps) {
+  const { locale, t } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(finding.title);
+  const [draftBody, setDraftBody] = useState(finding.body_markdown);
+  const [draftCode, setDraftCode] = useState(finding.suggested_code || "");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const isPending = finding.status === "PENDING";
+  const isPublished = finding.status === "PUBLISHED";
+  const resStatus: FindingResolutionStatus =
+    (finding.resolution_status as FindingResolutionStatus) || "OPEN";
+  const resMeta = getResolutionMeta(resStatus, locale);
+  const isResolved = resStatus !== "OPEN";
+
+  const handleSaveEdit = async () => {
+    if (!onEditFinding) return;
+    setSavingEdit(true);
+    try {
+      const sev =
+        finding.severity === "P0" || finding.severity === "P1" || finding.severity === "P2"
+          ? finding.severity
+          : "P1";
+      await onEditFinding(finding.id, {
+        title: draftTitle.trim() || finding.title,
+        body_markdown: draftBody,
+        suggested_code: draftCode,
+        severity: sev,
       });
-      leftLines.push(oldLn);
-      rightLines.push(newLn);
-      oldLn++;
-      newLn++;
+      setEditing(false);
+    } finally {
+      setSavingEdit(false);
     }
-  }
-  if (currentRows.length > 0) hunks.push(currentRows);
-  return { header, hunks, rightLines, leftLines };
-}
-
-/**
- * Slice a file's unified diff chunk down to focused windows around commented lines
- * while preserving exact original line numbers for `@git-diff-view/react`.
- */
-function sliceFocusedDiffChunk(
-  fullChunk: string,
-  fileFindings: ReviewFindingItem[],
-  contextRadius = 6
-): { focusedChunk: string; wasSliced: boolean } {
-  const ranges: [number, number][] = [];
-  for (const f of fileFindings) {
-    if (f.line_start) {
-      const start = Math.max(1, f.line_start - contextRadius);
-      const end = (f.line_end && f.line_end >= f.line_start ? f.line_end : f.line_start) + contextRadius;
-      ranges.push([start, end]);
-    }
-  }
-  if (ranges.length === 0) {
-    return { focusedChunk: fullChunk, wasSliced: false };
-  }
-
-  const { header, hunks } = parseChunkRows(fullChunk);
-  const totalRows = hunks.reduce((sum, h) => sum + h.length, 0);
-  if (totalRows <= 40) {
-    return { focusedChunk: fullChunk, wasSliced: false };
-  }
-
-  const isInRange = (row: ParsedDiffRow) => {
-    const ln = row.newLine ?? row.oldLine;
-    if (ln == null) return false;
-    return ranges.some(([s, e]) => ln >= s && ln <= e);
   };
 
-  const outHunks: string[] = [];
-  let keptRows = 0;
+  return (
+    <div
+      data-finding-id={finding.id}
+      className={`rounded-xl border bg-card transition-colors ${
+        focused
+          ? "border-[var(--ai-accent)] ring-1 ring-[var(--ai-accent-border)]"
+          : selected
+            ? "border-[var(--border-strong)]"
+            : "border-border"
+      } ${isResolved ? "opacity-75" : ""} ${compact ? "p-3.5" : "p-4"}`}
+    >
+      {/* Header Row */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          {isPending && (
+            <div className="pt-0.5">
+              <CheckboxInput
+                label={`Select finding ${finding.rule_id}`}
+                isLabelHidden
+                size="sm"
+                value={selected}
+                onChange={() => onToggleSelect()}
+              />
+            </div>
+          )}
 
-  for (const rows of hunks) {
-    let seg: ParsedDiffRow[] = [];
-    const flushSeg = () => {
-      if (seg.length === 0) return;
-      const oldRows = seg.filter((r) => r.oldLine !== null);
-      const newRows = seg.filter((r) => r.newLine !== null);
-      const oldStart = oldRows.length > 0 ? oldRows[0].oldLine! : 0;
-      const newStart = newRows.length > 0 ? newRows[0].newLine! : 0;
-      outHunks.push(
-        `@@ -${oldStart},${oldRows.length} +${newStart},${newRows.length} @@`
-      );
-      for (const r of seg) outHunks.push(r.raw);
-      keptRows += seg.length;
-      seg = [];
-    };
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={severityBadgeVariant(finding.severity)} label={finding.severity} />
+              <span className="font-mono-code text-[11px] text-muted-foreground">
+                {finding.rule_id}
+              </span>
+              {finding.file_path && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToFile && onJumpToFile(finding.file_path!)}
+                  className="truncate font-mono-code text-[11.5px] text-[var(--ai-accent)] hover:underline cursor-pointer"
+                >
+                  {finding.file_path}
+                  {finding.line_start ? `:L${finding.line_start}` : ""}
+                </button>
+              )}
+              {isPublished && (
+                <Badge variant="success" label={t("finding.published")} />
+              )}
+              {isResolved && (
+                <Badge
+                  variant={resStatus === "ADDRESSED" ? "success" : "neutral"}
+                  label={resMeta.label}
+                />
+              )}
+            </div>
 
-    for (const r of rows) {
-      if (isInRange(r)) {
-        seg.push(r);
-      } else {
-        flushSeg();
-      }
-    }
-    flushSeg();
-  }
+            {!editing && (
+              <div className="text-[13.5px] font-medium leading-snug text-foreground">
+                <InlineCodeTitle text={finding.title} />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
 
-  if (outHunks.length === 0 || keptRows >= totalRows - 4) {
-    return { focusedChunk: fullChunk, wasSliced: false };
-  }
+      {/* Body or Inline Editor */}
+      {editing ? (
+        <div className="mt-3 space-y-3">
+          <TextInput
+            label={t("finding.editTitleLabel")}
+            value={draftTitle}
+            onChange={(val) => setDraftTitle(val)}
+            size="sm"
+            width="100%"
+          />
+          <TextArea
+            label={t("finding.editBodyLabel")}
+            value={draftBody}
+            onChange={(val) => setDraftBody(val)}
+            rows={4}
+            size="sm"
+            width="100%"
+          />
+          <TextArea
+            label={t("finding.editSuggestionLabel")}
+            value={draftCode}
+            onChange={(val) => setDraftCode(val)}
+            rows={3}
+            size="sm"
+            width="100%"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<X className="h-3.5 w-3.5" />}
+              label={t("common.cancel")}
+              onClick={() => setEditing(false)}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              isLoading={savingEdit}
+              icon={<Save className="h-3.5 w-3.5" />}
+              label={t("common.save")}
+              onClick={() => void handleSaveEdit()}
+            />
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="mt-2.5 text-[13px] leading-relaxed text-muted-foreground">
+            <RichMarkdown content={finding.body_markdown} />
+          </div>
 
-  return {
-    focusedChunk: `${header.join("\n")}\n${outHunks.join("\n")}\n`,
-    wasSliced: true,
-  };
+          {finding.suggested_code && finding.suggested_code.trim() && (
+            <div className="mt-3">
+              <CodeBlock
+                title={t("finding.suggestedFixTitle")}
+                code={finding.suggested_code.trim()}
+                hasCopyButton
+                hasLanguageLabel={false}
+              />
+            </div>
+          )}
+
+          {/* Resolution & Edit Actions */}
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+            {onResolveFinding && (
+              <>
+                {resStatus !== "ADDRESSED" ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
+                    label={t("finding.markAddressed")}
+                    onClick={() => onResolveFinding(finding.id, "ADDRESSED")}
+                  />
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<RotateCcw className="h-3.5 w-3.5" />}
+                    label={t("finding.reopen")}
+                    onClick={() => onResolveFinding(finding.id, "OPEN")}
+                  />
+                )}
+
+                {resStatus !== "WONT_FIX" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<MessageSquareReply className="h-3.5 w-3.5" />}
+                    label={t("finding.markWontFix")}
+                    onClick={() => onResolveFinding(finding.id, "WONT_FIX")}
+                  />
+                )}
+
+                {canMarkFalsePositive && resStatus !== "FALSE_POSITIVE" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<Flag className="h-3.5 w-3.5" />}
+                    label={t("finding.markFp")}
+                    onClick={() => onResolveFinding(finding.id, "FALSE_POSITIVE")}
+                  />
+                )}
+              </>
+            )}
+
+            {onEditFinding && isPending && (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<Pencil className="h-3.5 w-3.5" />}
+                label={t("common.edit")}
+                onClick={() => {
+                  setDraftTitle(finding.title);
+                  setDraftBody(finding.body_markdown);
+                  setDraftCode(finding.suggested_code || "");
+                  setEditing(true);
+                }}
+              />
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
 }
-
-function buildInlineExtendData(
-  diffChunk: string,
-  fileFindings: ReviewFindingItem[]
-): {
-  extendData: {
-    oldFile: Record<string, { data: ReviewFindingItem[] }>;
-    newFile: Record<string, { data: ReviewFindingItem[] }>;
-  };
-  unanchored: ReviewFindingItem[];
-} {
-  const { rightLines, leftLines } = parseChunkRows(diffChunk);
-  const rightSet = new Set(rightLines);
-  const leftSet = new Set(leftLines);
-  const oldFile: Record<string, { data: ReviewFindingItem[] }> = {};
-  const newFile: Record<string, { data: ReviewFindingItem[] }> = {};
-  const unanchored: ReviewFindingItem[] = [];
-
-  for (const f of fileFindings) {
-    if (!f.line_start) {
-      unanchored.push(f);
-      continue;
-    }
-    const preferred =
-      f.line_end && f.line_end >= f.line_start ? f.line_end : f.line_start;
-
-    if (f.side === "LEFT" && leftLines.length > 0) {
-      const target = leftSet.has(preferred)
-        ? preferred
-        : leftSet.has(f.line_start)
-          ? f.line_start
-          : leftLines.reduce((best, cur) =>
-              Math.abs(cur - preferred) < Math.abs(best - preferred) ? cur : best
-            );
-      const key = String(target);
-      if (!oldFile[key]) oldFile[key] = { data: [] };
-      oldFile[key].data.push(f);
-    } else if (rightLines.length > 0) {
-      const target = rightSet.has(preferred)
-        ? preferred
-        : rightSet.has(f.line_start)
-          ? f.line_start
-          : rightLines.reduce((best, cur) =>
-              Math.abs(cur - preferred) < Math.abs(best - preferred) ? cur : best
-            );
-      const key = String(target);
-      if (!newFile[key]) newFile[key] = { data: [] };
-      newFile[key].data.push(f);
-    } else {
-      unanchored.push(f);
-    }
-  }
-
-  return { extendData: { oldFile, newFile }, unanchored };
-}
-
-type SeverityFilter = "ALL" | "P0" | "P1" | "P2";
-type DiffScopeMode = "focused" | "all";
 
 interface DiffReviewPanelProps {
   rawDiff: string;
@@ -310,8 +387,11 @@ interface DiffReviewPanelProps {
   hasPersonalPat?: boolean;
   summaryPublished?: boolean;
   publishedByLogin?: string | null;
-  canMarkFalsePositive?: boolean;
+  publishLanguageHint?: string;
+  canMarkFalsePositive: boolean;
   readOnlyPreview?: boolean;
+  focusFile?: string | null;
+  focusedFindingId?: string | null;
   onToggleSelect: (id: string) => void;
   onSelectBatch: (ids: string[]) => void;
   onPublishSelected: (event: "COMMENT" | "REQUEST_CHANGES") => void;
@@ -338,10 +418,9 @@ interface DiffReviewPanelProps {
     title: string;
     body_markdown: string;
     suggested_code?: string;
-  }) => Promise<void> | void;
+  }) => Promise<void>;
   isPublishing: boolean;
   darkTheme: boolean;
-  focusFile?: string | null;
 }
 
 export function DiffReviewPanel({
@@ -349,198 +428,151 @@ export function DiffReviewPanel({
   findings,
   selectedIds,
   viewerLogin,
-  hasPersonalPat = false,
-  summaryPublished = false,
-  publishedByLogin = null,
-  canMarkFalsePositive = false,
+  publishLanguageHint,
+  canMarkFalsePositive,
   readOnlyPreview = false,
+  focusFile,
+  focusedFindingId,
   onToggleSelect,
   onSelectBatch,
   onPublishSelected,
-  onOpenPatDialog,
   onResolveFinding,
   onEditFinding,
   onCreateManualFinding,
   isPublishing,
-  darkTheme,
-  focusFile,
 }: DiffReviewPanelProps) {
   const { t } = useI18n();
-  const [diffMode, setDiffMode] = useState<"split" | "unified">("split");
-  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("ALL");
-  const [scopeMode, setScopeMode] = useState<DiffScopeMode>(() =>
-    !readOnlyPreview && findings.some((f) => Boolean(f.file_path && f.line_start))
-      ? "focused"
-      : "all"
-  );
-  const [expandedFullFiles, setExpandedFullFiles] = useState<Record<string, boolean>>({});
-  const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [diffMode, setDiffMode] = useState<"split" | "unified">("unified");
+  const [scopeMode, setScopeMode] = useState<"focused" | "all">("all");
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
-  const [composerFile, setComposerFile] = useState<string | null>(null);
-  const [manualLineStart, setManualLineStart] = useState("1");
-  const [manualLineEnd, setManualLineEnd] = useState("");
-  const [manualSeverity, setManualSeverity] = useState<"P0" | "P1" | "P2">("P1");
+  const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>({});
+  const [composerAnchor, setComposerAnchor] = useState<{
+    filePath: string;
+    lineNumber: number;
+  } | null>(null);
   const [manualTitle, setManualTitle] = useState("");
   const [manualBody, setManualBody] = useState("");
-  const [manualSuggestion, setManualSuggestion] = useState("");
-  const [manualSaving, setManualSaving] = useState(false);
+  const [manualSeverity, setManualSeverity] = useState<"P0" | "P1" | "P2">("P1");
+  const [submittingManual, setSubmittingManual] = useState(false);
 
-  const hasFileFindings = useMemo(
-    () => !readOnlyPreview && findings.some((f) => Boolean(f.file_path)),
-    [readOnlyPreview, findings]
-  );
+  const fileSections = useMemo(() => splitMultiFileDiff(rawDiff), [rawDiff]);
 
-  // Automatically default to Focused Mode when findings load for a reviewed PR
-  useEffect(() => {
-    if (hasFileFindings) {
-      setScopeMode("focused");
-    } else {
-      setScopeMode("all");
+  const findingsByFile = useMemo(() => {
+    const map = new Map<string, ReviewFindingItem[]>();
+    for (const f of findings) {
+      if (!f.file_path) continue;
+      const list = map.get(f.file_path) || [];
+      list.push(f);
+      map.set(f.file_path, list);
     }
-  }, [hasFileFindings]);
+    return map;
+  }, [findings]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "s") setDiffMode("split");
-      else if (e.key === "u") setDiffMode("unified");
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  const sections = useMemo(() => splitMultiFileDiff(rawDiff), [rawDiff]);
+  const prLevelFindings = useMemo(
+    () => findings.filter((f) => !f.file_path),
+    [findings]
+  );
 
   useEffect(() => {
     if (focusFile) {
       setActiveFilePath(focusFile);
-      setCollapsedFiles((prev) => ({ ...prev, [focusFile]: false }));
-      const id = `file-${encodeURIComponent(focusFile)}`;
-      setTimeout(() => {
-        document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 60);
+      const el = document.querySelector(`[data-diff-file="${CSS.escape(focusFile)}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }, [focusFile]);
 
-  const counts = useMemo(() => {
-    const c = { ALL: findings.length, P0: 0, P1: 0, P2: 0 };
-    for (const f of findings) {
-      if (f.severity === "P0") c.P0++;
-      else if (f.severity === "P1") c.P1++;
-      else if (f.severity === "P2") c.P2++;
+  const displayedSections = useMemo(() => {
+    if (scopeMode === "focused" && findingsByFile.size > 0) {
+      return fileSections.filter((s) => (findingsByFile.get(s.filePath)?.length || 0) > 0);
     }
-    return c;
-  }, [findings]);
+    return fileSections;
+  }, [fileSections, scopeMode, findingsByFile]);
 
-  const visibleFindings = useMemo(() => {
-    if (severityFilter === "ALL") return findings;
-    return findings.filter((f) => f.severity === severityFilter);
-  }, [findings, severityFilter]);
-
-  const findingsByFile = useMemo(() => {
-    const map = new Map<string, ReviewFindingItem[]>();
-    for (const f of visibleFindings) {
-      const key = f.file_path || "__pr_level__";
-      const list = map.get(key) || [];
-      list.push(f);
-      map.set(key, list);
-    }
-    return map;
-  }, [visibleFindings]);
-
-  const prLevelFindings = findingsByFile.get("__pr_level__") || [];
   const pendingIds = useMemo(
-    () =>
-      findings
-        .filter((f) => f.status === "PENDING" && f.resolution_status !== "FALSE_POSITIVE")
-        .map((f) => f.id),
+    () => findings.filter((f) => f.status === "PENDING").map((f) => f.id),
     [findings]
   );
 
-  const displayedSections = useMemo(() => {
-    if (scopeMode === "focused" && hasFileFindings) {
-      const commented = sections.filter(
-        (sec) => (findingsByFile.get(sec.filePath)?.length || 0) > 0
-      );
-      if (commented.length > 0) return commented;
+  const handleSubmitManual = async () => {
+    if (!composerAnchor || !onCreateManualFinding || !manualTitle.trim()) return;
+    setSubmittingManual(true);
+    try {
+      await onCreateManualFinding({
+        file_path: composerAnchor.filePath,
+        line_start: composerAnchor.lineNumber,
+        line_end: composerAnchor.lineNumber,
+        severity: manualSeverity,
+        title: manualTitle.trim(),
+        body_markdown: manualBody.trim() || manualTitle.trim(),
+      });
+      setManualTitle("");
+      setManualBody("");
+      setComposerAnchor(null);
+    } finally {
+      setSubmittingManual(false);
     }
-    return sections;
-  }, [sections, scopeMode, hasFileFindings, findingsByFile]);
-
-  const hiddenUncommentedCount = Math.max(0, sections.length - displayedSections.length);
-
-  const jumpToFile = (filePath: string) => {
-    const isHiddenInFocused =
-      scopeMode === "focused" &&
-      !displayedSections.some((s) => s.filePath === filePath);
-    if (isHiddenInFocused) {
-      setScopeMode("all");
-    }
-    setActiveFilePath(filePath);
-    setCollapsedFiles((prev) => ({ ...prev, [filePath]: false }));
-    const id = `file-${encodeURIComponent(filePath)}`;
-    setTimeout(() => {
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 40);
   };
 
   return (
-    <div className="relative flex min-h-full flex-1 items-start">
-      {/* Left File Tree (xl+) */}
-      {treeOpen && sections.length > 1 && (
-        <aside className="sticky top-0 hidden max-h-[calc(100vh-140px)] w-[228px] shrink-0 flex-col border-r border-border bg-rail/40 xl:flex">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <span className="inline-flex items-center gap-2 text-[13px] font-medium text-foreground">
-              <FolderTree className="h-4 w-4 text-muted-foreground" />
-              <span>{t("diff.changedFiles")}</span>
+    <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      {/* Left Pane: File Tree Navigation */}
+      {fileSections.length > 0 && (
+        <aside className="hidden w-64 shrink-0 flex-col border-r border-border bg-rail/60 lg:flex">
+          <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <FolderTree className="h-3.5 w-3.5" />
+              <span>{t("diff.filesCount", { count: fileSections.length })}</span>
             </span>
-            <span className="font-mono-code tabular-nums text-xs text-muted-foreground">
-              {sections.length}
-            </span>
+            {findingsByFile.size > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setScopeMode((m) => (m === "focused" ? "all" : "focused"))
+                }
+                className="text-[11px] font-medium text-[var(--ai-accent)] hover:underline cursor-pointer"
+              >
+                {scopeMode === "focused" ? t("diff.scopeAll") : t("diff.scopeFocused")}
+              </button>
+            )}
           </div>
 
-          <div className="flex-1 space-y-1 overflow-y-auto p-2">
-            {sections.map((sec) => {
-              const fileFindings = findingsByFile.get(sec.filePath) || [];
-              const hasP0 = fileFindings.some((f) => f.severity === "P0");
-              const isCurrent =
-                (activeFilePath || displayedSections[0]?.filePath) === sec.filePath;
+          <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+            {displayedSections.map((sec) => {
+              const fList = findingsByFile.get(sec.filePath) || [];
+              const hasP0 = fList.some((f) => f.severity === "P0");
+              const isViewed = Boolean(viewedFiles[sec.filePath]);
+              const isActive = activeFilePath === sec.filePath;
+
               return (
                 <button
                   key={sec.filePath}
                   type="button"
-                  onClick={() => jumpToFile(sec.filePath)}
-                  title={sec.filePath}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                    isCurrent ? "bg-accent text-foreground" : "hover:bg-accent/50"
-                  }`}
+                  onClick={() => {
+                    setActiveFilePath(sec.filePath);
+                    const el = document.querySelector(
+                      `[data-diff-file="${CSS.escape(sec.filePath)}"]`
+                    );
+                    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                    isActive
+                      ? "bg-accent text-foreground font-medium"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  } ${isViewed ? "opacity-55" : ""}`}
                 >
-                  <span className="flex min-w-0 items-center gap-2 font-mono-code text-xs font-medium text-foreground">
-                    <FileCode2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{sec.baseName}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate font-mono-code">{sec.baseName}</span>
                   </span>
-                  {fileFindings.length > 0 && (
-                    <span
-                      className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono-code tabular-nums text-[11px] font-medium ${
-                        hasP0
-                          ? "bg-[var(--tone-rose-bg)] text-[var(--tone-rose-fg)]"
-                          : "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                      }`}
-                    >
-                      {fileFindings.length}
-                    </span>
-                  )}
+                  <span className="flex shrink-0 items-center gap-1.5 font-mono-code text-[11px] tabular-nums">
+                    {fList.length > 0 && (
+                      <StatusDot
+                        variant={hasP0 ? "error" : "warning"}
+                        label={`${fList.length} findings`}
+                      />
+                    )}
+                    {isViewed && <CheckCircle2 className="h-3 w-3 text-[var(--tone-emerald)]" />}
+                  </span>
                 </button>
               );
             })}
@@ -548,997 +580,306 @@ export function DiffReviewPanel({
         </aside>
       )}
 
-      {/* Main Diff Stream */}
-      <div className="min-w-0 flex-1 pb-8">
+      {/* Center Pane: Astryx CodeDiff Workspace */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto">
         {/* Sticky Diff Toolbar */}
-        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-background/95 px-6 py-3 backdrop-blur-md">
-          <div className="flex flex-wrap items-center gap-2.5">
-            {sections.length > 1 && (
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-background/95 px-5 py-2.5 backdrop-blur-xs">
+          <div className="flex items-center gap-2.5">
+            {!readOnlyPreview && pendingIds.length > 0 && (
               <Button
-                type="button"
                 variant="ghost"
-                size="xs"
-                onClick={() => setTreeOpen((v) => !v)}
-                className="hidden xl:inline-flex"
-              >
-                <FolderTree className="h-3.5 w-3.5" />
-                <span>{treeOpen ? t("diff.hideTree") : t("diff.showTree")}</span>
-              </Button>
-            )}
-
-            {hasFileFindings && (
-              <SpringTabs<DiffScopeMode>
-                layoutId="diff-scope-mode"
-                value={scopeMode}
-                onChange={setScopeMode}
-                options={[
-                  {
-                    id: "focused",
-                    label: t("diff.scopeFocused"),
-                    count: displayedSections.length,
-                    icon: <Eye className="h-3.5 w-3.5" />,
-                  },
-                  {
-                    id: "all",
-                    label: t("diff.scopeAll"),
-                    count: sections.length,
-                  },
-                ]}
+                size="sm"
+                label={
+                  selectedIds.length === pendingIds.length
+                    ? t("diff.deselectAll")
+                    : t("diff.selectAllInline", { count: pendingIds.length })
+                }
+                onClick={() =>
+                  onSelectBatch(
+                    selectedIds.length === pendingIds.length ? [] : pendingIds
+                  )
+                }
               />
             )}
-
-            {!readOnlyPreview ? (
-              <>
-                <SpringTabs<SeverityFilter>
-                  layoutId="diff-severity-filter"
-                  value={severityFilter}
-                  onChange={setSeverityFilter}
-                  options={[
-                    { id: "ALL", label: t("diff.allFindings"), count: counts.ALL },
-                    { id: "P0", label: "P0", count: counts.P0 },
-                    { id: "P1", label: "P1", count: counts.P1 },
-                    { id: "P2", label: "P2", count: counts.P2 },
-                  ]}
-                />
-
-                {pendingIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSelectBatch(
-                        selectedIds.length === pendingIds.length ? [] : pendingIds
-                      )
-                    }
-                    className="ml-1 text-[13px] text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
-                  >
-                    {selectedIds.length === pendingIds.length
-                      ? t("diff.deselectAll")
-                      : t("diff.selectAllInline", { count: pendingIds.length })}
-                  </button>
-                )}
-              </>
-            ) : (
-              <span className="text-[13px] text-muted-foreground">
-                {t("diff.filesCount", { count: sections.length })}
-              </span>
-            )}
+            <Text type="supporting" color="secondary">
+              {t("diff.clickLineHint")}
+            </Text>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {!readOnlyPreview && (
-              <>
-                {!hasPersonalPat && onOpenPatDialog && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={onOpenPatDialog}
-                    title={t("diff.patHint")}
-                  >
-                    <KeyRound className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
-                    <span>{t("diff.bindPatToSubmit")}</span>
-                  </Button>
-                )}
-
-                <Tooltip
-                  content={
-                    summaryPublished && selectedIds.length === 0
-                      ? t("diff.alreadySubmittedTooltip", {
-                          login: publishedByLogin || viewerLogin || "maintainer",
-                        })
-                      : t("diff.submitTooltip", { login: viewerLogin || "me" })
-                  }
-                >
-                  <span>
-                    <Button
-                      type="button"
-                      variant={
-                        summaryPublished && selectedIds.length === 0
-                          ? "secondary"
-                          : "default"
-                      }
-                      size="sm"
-                      disabled={
-                        isPublishing || (summaryPublished && selectedIds.length === 0)
-                      }
-                      onClick={() => onPublishSelected("COMMENT")}
-                    >
-                      {summaryPublished && selectedIds.length === 0 ? (
-                        <>
-                          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-                          <span>
-                            {publishedByLogin
-                              ? t("diff.submittedBy", { login: publishedByLogin })
-                              : t("diff.submittedToGithub")}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Send className="h-3.5 w-3.5" />
-                          <span>
-                            {summaryPublished && selectedIds.length > 0
-                              ? t("diff.submitAdditional", {
-                                  login: viewerLogin || "me",
-                                  count: selectedIds.length,
-                                })
-                              : selectedIds.length > 0
-                                ? t("diff.submitWithInline", {
-                                    login: viewerLogin || "me",
-                                    count: selectedIds.length,
-                                  })
-                                : t("diff.submitSummaryOnly", {
-                                    login: viewerLogin || "me",
-                                  })}
-                          </span>
-                        </>
-                      )}
-                    </Button>
-                  </span>
-                </Tooltip>
-
-                {selectedIds.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="amber"
-                    size="sm"
-                    disabled={isPublishing}
-                    onClick={() => onPublishSelected("REQUEST_CHANGES")}
-                  >
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>Request Changes</span>
-                  </Button>
-                )}
-              </>
-            )}
-
-            <SpringTabs<"split" | "unified">
-              layoutId="diff-split-mode"
+          <div className="flex items-center gap-2">
+            <SegmentedControl
+              label="Diff View Mode"
               value={diffMode}
-              onChange={setDiffMode}
-              options={[
-                {
-                  id: "split",
-                  label: t("diff.modeSplit"),
-                  icon: <Columns2 className="h-3.5 w-3.5" />,
-                },
-                {
-                  id: "unified",
-                  label: t("diff.modeUnified"),
-                  icon: <Rows3 className="h-3.5 w-3.5" />,
-                },
-              ]}
-            />
+              onChange={(val) => setDiffMode(val as "split" | "unified")}
+              size="sm"
+            >
+              <SegmentedControlItem
+                value="unified"
+                label={t("diff.modeUnified")}
+                icon={<Rows3 className="h-3.5 w-3.5" />}
+              />
+              <SegmentedControlItem
+                value="split"
+                label={t("diff.modeSplit")}
+                icon={<Columns2 className="h-3.5 w-3.5" />}
+              />
+            </SegmentedControl>
           </div>
         </div>
 
         {/* PR-Level Findings */}
         {!readOnlyPreview && prLevelFindings.length > 0 && (
-          <div className="border-b border-border bg-rail/25 px-6 py-5">
-            <div className="mb-3 text-[13px] font-semibold text-foreground">
+          <div className="space-y-3 border-b border-border bg-rail/30 px-6 py-4">
+            <Text type="label" display="block">
               {t("diff.prLevelFindings", { count: prLevelFindings.length })}
-            </div>
-            <div className="space-y-3">
-              {prLevelFindings.map((f) => (
-                <FindingCard
-                  key={f.id}
-                  finding={f}
-                  selected={selectedIds.includes(f.id)}
-                  canMarkFalsePositive={canMarkFalsePositive}
-                  onToggleSelect={() => onToggleSelect(f.id)}
-                  onResolveFinding={onResolveFinding}
-                  onEditFinding={onEditFinding}
-                />
-              ))}
-            </div>
+            </Text>
+            {prLevelFindings.map((f) => (
+              <FindingCard
+                key={f.id}
+                finding={f}
+                selected={selectedIds.includes(f.id)}
+                focused={focusedFindingId === f.id}
+                canMarkFalsePositive={canMarkFalsePositive}
+                onToggleSelect={() => onToggleSelect(f.id)}
+                onResolveFinding={onResolveFinding}
+                onEditFinding={onEditFinding}
+              />
+            ))}
           </div>
         )}
 
-        {/* Per-File Diff Cards with TRUE Inline Line-Anchored Comments */}
+        {/* Native Astryx CodeDiff per file */}
         {displayedSections.length === 0 ? (
-          <div className="px-6 py-20 text-center text-sm text-muted-foreground">
-            {t("diff.empty")}
+          <div className="p-12">
+            <EmptyState title={t("diff.empty")} />
           </div>
         ) : (
-          <div className="space-y-6 p-6">
+          <div className="space-y-5 p-5 pb-28">
             {displayedSections.map((sec) => {
               const fileFindings = findingsByFile.get(sec.filePath) || [];
-              const isCollapsed = Boolean(collapsedFiles[sec.filePath]);
-              const isFullExpanded =
-                scopeMode === "all" || Boolean(expandedFullFiles[sec.filePath]);
+              const patch = sec.hunks[0] || "";
+              const findingsByLine = new Map<number, ReviewFindingItem[]>();
+              const fileTopFindings: ReviewFindingItem[] = [];
 
-              const rawChunk = sec.hunks[0] || "";
-              const { focusedChunk, wasSliced } =
-                !isFullExpanded && fileFindings.length > 0
-                  ? sliceFocusedDiffChunk(rawChunk, fileFindings, 6)
-                  : { focusedChunk: rawChunk, wasSliced: false };
+              for (const f of fileFindings) {
+                if (f.line_start && f.line_start > 0) {
+                  const arr = findingsByLine.get(f.line_start) || [];
+                  arr.push(f);
+                  findingsByLine.set(f.line_start, arr);
+                } else {
+                  fileTopFindings.push(f);
+                }
+              }
 
-              const activeChunk = isFullExpanded ? rawChunk : focusedChunk;
-              const { extendData, unanchored } = !readOnlyPreview
-                ? buildInlineExtendData(activeChunk, fileFindings)
-                : { extendData: { oldFile: {}, newFile: {} }, unanchored: [] };
+              const renderLineAnnotation = (ref: CodeDiffLineRef) => {
+                const lineFindings =
+                  ref.side === "new" ? findingsByLine.get(ref.lineNumber) || [] : [];
+                const isComposerHere =
+                  ref.side === "new" &&
+                  composerAnchor?.filePath === sec.filePath &&
+                  composerAnchor?.lineNumber === ref.lineNumber;
 
-              const openManualComposer = () => {
-                const { rightLines } = parseChunkRows(rawChunk);
-                setManualLineStart(String(rightLines[0] || 1));
-                setManualLineEnd("");
-                setManualSeverity("P1");
-                setManualTitle("");
-                setManualBody("");
-                setManualSuggestion("");
-                setComposerFile(
-                  composerFile === sec.filePath ? null : sec.filePath
+                if (lineFindings.length === 0 && !isComposerHere) return null;
+
+                return (
+                  <div className="space-y-3 bg-shell/60 px-4 py-3">
+                    {lineFindings.map((f) => (
+                      <FindingCard
+                        key={f.id}
+                        finding={f}
+                        compact
+                        selected={selectedIds.includes(f.id)}
+                        focused={focusedFindingId === f.id}
+                        canMarkFalsePositive={canMarkFalsePositive}
+                        onToggleSelect={() => onToggleSelect(f.id)}
+                        onResolveFinding={onResolveFinding}
+                        onEditFinding={onEditFinding}
+                      />
+                    ))}
+
+                    {isComposerHere && onCreateManualFinding && (
+                      <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+                            <span>
+                              {sec.filePath}:L{ref.lineNumber}
+                            </span>
+                          </span>
+                          <SegmentedControl
+                            label="Severity"
+                            value={manualSeverity}
+                            onChange={(v) => setManualSeverity(v as "P0" | "P1" | "P2")}
+                            size="sm"
+                          >
+                            <SegmentedControlItem value="P0" label="P0" />
+                            <SegmentedControlItem value="P1" label="P1" />
+                            <SegmentedControlItem value="P2" label="P2" />
+                          </SegmentedControl>
+                        </div>
+                        <TextInput
+                          label={t("finding.editTitleLabel")}
+                          value={manualTitle}
+                          onChange={(val) => setManualTitle(val)}
+                          placeholder={t("diff.commentTitlePlaceholder")}
+                          size="sm"
+                          width="100%"
+                        />
+                        <TextArea
+                          label={t("finding.editBodyLabel")}
+                          value={manualBody}
+                          onChange={(val) => setManualBody(val)}
+                          placeholder={t("diff.commentBodyPlaceholder")}
+                          rows={3}
+                          size="sm"
+                          width="100%"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            label={t("common.cancel")}
+                            onClick={() => setComposerAnchor(null)}
+                          />
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            isLoading={submittingManual}
+                            isDisabled={!manualTitle.trim()}
+                            label={t("diff.createCommentBtn")}
+                            onClick={() => void handleSubmitManual()}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 );
               };
 
               return (
-                <article
-                  key={`${sec.filePath}-${isFullExpanded ? "full" : "focus"}`}
-                  id={`file-${encodeURIComponent(sec.filePath)}`}
-                  className="surface-card scroll-mt-16 overflow-hidden rounded-xl"
+                <div
+                  key={sec.filePath}
+                  data-diff-file={sec.filePath}
+                  className="space-y-2.5"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-rail/60 px-4 py-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCollapsedFiles((prev) => ({
-                          ...prev,
-                          [sec.filePath]: !prev[sec.filePath],
-                        }))
-                      }
-                      className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      )}
-                      <FileCode2 className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <span className="truncate font-mono-code text-[13px] font-medium text-foreground">
-                        {sec.filePath}
-                      </span>
-                      {sec.isNewFile && (
-                        <QuietBadge tone="emerald">{t("diff.newFile")}</QuietBadge>
-                      )}
-                      {sec.isDeletedFile && (
-                        <QuietBadge tone="scarlet">{t("diff.deletedFile")}</QuietBadge>
-                      )}
-                      <span className="shrink-0 font-mono-code tabular-nums text-xs text-[var(--tone-emerald-fg)]">
-                        +{sec.additions}
-                      </span>
-                      <span className="shrink-0 font-mono-code tabular-nums text-xs text-[var(--tone-rose-fg)]">
-                        -{sec.deletions}
-                      </span>
-                    </button>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      {!readOnlyPreview && fileFindings.length > 0 && (
-                        <QuietBadge
-                          tone={
-                            fileFindings.some((f) => f.severity === "P0")
-                              ? "scarlet"
-                              : "amber"
-                          }
-                          dot
-                        >
-                          {t("diff.inlineCount", { count: fileFindings.length })}
-                        </QuietBadge>
-                      )}
-
-                      {canMarkFalsePositive && onCreateManualFinding && (
-                        <Button
-                          type="button"
-                          variant={composerFile === sec.filePath ? "default" : "outline"}
-                          size="xs"
-                          onClick={openManualComposer}
-                        >
-                          <MessageSquarePlus className="h-3 w-3" />
-                          <span>{t("diff.addManualComment")}</span>
-                        </Button>
-                      )}
-
-                      {!readOnlyPreview &&
-                        fileFindings.length > 0 &&
-                        (wasSliced || Boolean(expandedFullFiles[sec.filePath])) &&
-                        scopeMode === "focused" && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() =>
-                              setExpandedFullFiles((prev) => ({
-                                ...prev,
-                                [sec.filePath]: !prev[sec.filePath],
-                              }))
-                            }
-                          >
-                            {isFullExpanded ? (
-                              <>
-                                <Minimize2 className="h-3 w-3" />
-                                <span>{t("diff.onlyCommentRange")}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Maximize2 className="h-3 w-3" />
-                                <span>{t("diff.expandFullFile")}</span>
-                              </>
-                            )}
-                          </Button>
-                        )}
-
-                      <MorphCopyButton
-                        text={sec.filePath}
-                        label={t("diff.copyPath")}
-                        copiedLabel={t("common.copied")}
-                        className="hidden sm:inline-flex"
-                      />
+                  {fileTopFindings.length > 0 && !readOnlyPreview && (
+                    <div className="space-y-2">
+                      {fileTopFindings.map((f) => (
+                        <FindingCard
+                          key={f.id}
+                          finding={f}
+                          compact
+                          selected={selectedIds.includes(f.id)}
+                          focused={focusedFindingId === f.id}
+                          canMarkFalsePositive={canMarkFalsePositive}
+                          onToggleSelect={() => onToggleSelect(f.id)}
+                          onResolveFinding={onResolveFinding}
+                          onEditFinding={onEditFinding}
+                        />
+                      ))}
                     </div>
-                  </div>
-
-                  {composerFile === sec.filePath && onCreateManualFinding && (
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        const start = Number(manualLineStart);
-                        if (!start || start < 1 || !manualTitle.trim() || !manualBody.trim()) {
-                          return;
-                        }
-                        const endVal = manualLineEnd.trim() ? Number(manualLineEnd) : undefined;
-                        setManualSaving(true);
-                        try {
-                          await onCreateManualFinding({
-                            file_path: sec.filePath,
-                            line_start: start,
-                            line_end: endVal && endVal >= start ? endVal : undefined,
-                            severity: manualSeverity,
-                            title: manualTitle.trim(),
-                            body_markdown: manualBody.trim(),
-                            suggested_code: manualSuggestion.trim() || undefined,
-                          });
-                          setComposerFile(null);
-                        } finally {
-                          setManualSaving(false);
-                        }
-                      }}
-                      className="space-y-3 border-b border-border bg-accent/25 px-4 py-4"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-foreground">
-                          {t("diff.manualTitle", { file: sec.baseName })}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setComposerFile(null)}
-                          className="text-muted-foreground hover:text-foreground cursor-pointer"
-                          aria-label={t("common.close")}
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                        <div className="sm:col-span-2">
-                          <label className="mb-1 block text-[11px] text-muted-foreground">
-                            {t("diff.lineStart")}
-                          </label>
-                          <Input
-                            type="number"
-                            min={1}
-                            value={manualLineStart}
-                            onChange={(e) => setManualLineStart(e.target.value)}
-                            className="h-8 font-mono-code text-xs"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <label className="mb-1 block text-[11px] text-muted-foreground">
-                            {t("diff.lineEnd")}
-                          </label>
-                          <Input
-                            type="number"
-                            min={1}
-                            value={manualLineEnd}
-                            onChange={(e) => setManualLineEnd(e.target.value)}
-                            placeholder="—"
-                            className="h-8 font-mono-code text-xs"
-                          />
-                        </div>
-                        <div className="sm:col-span-2">
-                          <label className="mb-1 block text-[11px] text-muted-foreground">
-                            {t("diff.severity")}
-                          </label>
-                          <select
-                            value={manualSeverity}
-                            onChange={(e) =>
-                              setManualSeverity(e.target.value as "P0" | "P1" | "P2")
-                            }
-                            className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono-code text-xs"
-                          >
-                            <option value="P0">P0</option>
-                            <option value="P1">P1</option>
-                            <option value="P2">P2</option>
-                          </select>
-                        </div>
-                        <div className="sm:col-span-6">
-                          <label className="mb-1 block text-[11px] text-muted-foreground">
-                            {t("finding.editTitleLabel")}
-                          </label>
-                          <Input
-                            value={manualTitle}
-                            onChange={(e) => setManualTitle(e.target.value)}
-                            placeholder={t("diff.commentTitlePlaceholder")}
-                            className="h-8 text-xs"
-                          />
-                        </div>
-                      </div>
-
-                      <textarea
-                        rows={3}
-                        value={manualBody}
-                        onChange={(e) => setManualBody(e.target.value)}
-                        placeholder={t("diff.commentBodyPlaceholder")}
-                        className="w-full rounded-lg border border-border bg-background p-2.5 text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
-                      />
-
-                      <textarea
-                        rows={2}
-                        value={manualSuggestion}
-                        onChange={(e) => setManualSuggestion(e.target.value)}
-                        placeholder={t("diff.suggestionPlaceholder")}
-                        className="w-full rounded-lg border border-border bg-code-bg p-2.5 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
-                      />
-
-                      <div className="flex items-center justify-end gap-2">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => setComposerFile(null)}
-                        >
-                          {t("common.cancel")}
-                        </Button>
-                        <Button
-                          type="submit"
-                          variant="default"
-                          size="xs"
-                          disabled={
-                            manualSaving || !manualTitle.trim() || !manualBody.trim()
-                          }
-                        >
-                          <Save className="h-3 w-3" />
-                          <span>
-                            {manualSaving
-                              ? t("diff.creatingComment")
-                              : t("diff.createCommentBtn")}
-                          </span>
-                        </Button>
-                      </div>
-                    </form>
                   )}
 
-                  {!isCollapsed && (
-                    <>
-                      {!readOnlyPreview && unanchored.length > 0 && (
-                        <div className="space-y-3 border-b border-border bg-rail/35 p-4">
-                          {unanchored.map((f) => (
-                            <FindingCard
-                              key={f.id}
-                              finding={f}
-                              selected={selectedIds.includes(f.id)}
-                              canMarkFalsePositive={canMarkFalsePositive}
-                              onToggleSelect={() => onToggleSelect(f.id)}
-                              onResolveFinding={onResolveFinding}
-                              onEditFinding={onEditFinding}
-                            />
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="dr-diff-host overflow-x-auto text-[13px]">
-                        <DiffView<ReviewFindingItem[]>
-                          data={{
-                            oldFile: { fileName: sec.filePath, fileLang: sec.lang },
-                            newFile: { fileName: sec.filePath, fileLang: sec.lang },
-                            hunks: [activeChunk],
-                          }}
-                          extendData={extendData}
-                          renderExtendLine={({ data }) => {
-                            if (!Array.isArray(data) || data.length === 0) return null;
-                            return (
-                              <div className="space-y-2.5 border-y border-[var(--ai-accent-border)]/55 bg-rail/85 px-4 py-3 font-sans whitespace-normal">
-                                {data.map((f) => (
-                                  <FindingCard
-                                    key={f.id}
-                                    finding={f}
-                                    selected={selectedIds.includes(f.id)}
-                                    canMarkFalsePositive={canMarkFalsePositive}
-                                    onToggleSelect={() => onToggleSelect(f.id)}
-                                    onResolveFinding={onResolveFinding}
-                                    onEditFinding={onEditFinding}
-                                  />
-                                ))}
-                              </div>
-                            );
-                          }}
-                          diffViewMode={
-                            sec.isNewFile || sec.isDeletedFile
-                              ? DiffModeEnum.Unified
-                              : diffMode === "split"
-                                ? DiffModeEnum.Split
-                                : DiffModeEnum.Unified
+                  <CodeDiff
+                    source={{ patch, path: sec.filePath }}
+                    language={sec.lang}
+                    viewMode={diffMode}
+                    changeIndicator="bars"
+                    inlineHighlight="word"
+                    hasChangeBackground
+                    hasLineNumbers
+                    collapsible={{ defaultIsOpen: !viewedFiles[sec.filePath] }}
+                    renderLineAnnotation={!readOnlyPreview ? renderLineAnnotation : undefined}
+                    onLineNumberClick={
+                      !readOnlyPreview && onCreateManualFinding
+                        ? (ref) => {
+                            if (ref.side === "new") {
+                              setComposerAnchor({
+                                filePath: sec.filePath,
+                                lineNumber: ref.lineNumber,
+                              });
+                            }
                           }
-                          diffViewTheme={darkTheme ? "dark" : "light"}
-                          diffViewHighlight={true}
-                          diffViewFontSize={13}
+                        : undefined
+                    }
+                    endContent={
+                      <div className="flex items-center gap-2">
+                        {fileFindings.length > 0 && (
+                          <Badge
+                            variant={
+                              fileFindings.some((f) => f.severity === "P0")
+                                ? "error"
+                                : "warning"
+                            }
+                            label={`${fileFindings.length}`}
+                          />
+                        )}
+                        <Button
+                          variant={viewedFiles[sec.filePath] ? "secondary" : "ghost"}
+                          size="sm"
+                          icon={<Eye className="h-3.5 w-3.5" />}
+                          label={t("diff.viewed")}
+                          onClick={() =>
+                            setViewedFiles((prev) => ({
+                              ...prev,
+                              [sec.filePath]: !prev[sec.filePath],
+                            }))
+                          }
                         />
                       </div>
-
-                      {!isFullExpanded && wasSliced && (
-                        <div className="flex items-center justify-between border-t border-border bg-rail/50 px-4 py-2 text-xs text-muted-foreground">
-                          <span>{t("diff.focusedNotice")}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedFullFiles((prev) => ({
-                                ...prev,
-                                [sec.filePath]: true,
-                              }))
-                            }
-                            className="inline-flex items-center gap-1 font-medium text-[var(--ai-accent)] hover:underline cursor-pointer"
-                          >
-                            <Maximize2 className="h-3 w-3" />
-                            <span>{t("diff.expandThisFile")}</span>
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </article>
-              );
-            })}
-
-            {scopeMode === "focused" && hiddenUncommentedCount > 0 && (
-              <div className="flex items-center justify-center rounded-xl border border-dashed border-border py-4">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setScopeMode("all")}
-                >
-                  <Maximize2 className="h-3.5 w-3.5" />
-                  <span>
-                    {t("diff.expandRemainingFiles", {
-                      count: hiddenUncommentedCount,
-                    })}
-                  </span>
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {!readOnlyPreview && (
-          <FloatingSelectionDock
-            selectedCount={selectedIds.length}
-            viewerLogin={viewerLogin}
-            isPublishing={isPublishing}
-            onPublishComment={() => onPublishSelected("COMMENT")}
-            onRequestChanges={() => onPublishSelected("REQUEST_CHANGES")}
-            onClear={() => onSelectBatch([])}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function FindingCard({
-  finding,
-  selected,
-  canMarkFalsePositive,
-  showFileLink = false,
-  onJumpToFile,
-  onToggleSelect,
-  onResolveFinding,
-  onEditFinding,
-}: {
-  finding: ReviewFindingItem;
-  selected: boolean;
-  canMarkFalsePositive: boolean;
-  showFileLink?: boolean;
-  onJumpToFile?: (filePath?: string | null) => void;
-  onToggleSelect: () => void;
-  onResolveFinding?: (
-    findingId: string,
-    status: FindingResolutionStatus,
-    note?: string
-  ) => void;
-  onEditFinding?: (
-    findingId: string,
-    payload: {
-      title: string;
-      body_markdown: string;
-      suggested_code: string;
-      severity: "P0" | "P1" | "P2";
-    }
-  ) => Promise<void> | void;
-}) {
-  const { locale, t } = useI18n();
-  const [showWontFixInput, setShowWontFixInput] = useState(false);
-  const [noteDraft, setNoteDraft] = useState(finding.resolution_note || "");
-  const [editing, setEditing] = useState(false);
-  const [editSaving, setEditSaving] = useState(false);
-  const [editSeverity, setEditSeverity] = useState<"P0" | "P1" | "P2">(
-    (finding.severity as "P0" | "P1" | "P2") || "P1"
-  );
-  const [editTitle, setEditTitle] = useState(finding.title);
-  const [editBody, setEditBody] = useState(finding.body_markdown);
-  const [editSuggestion, setEditSuggestion] = useState(finding.suggested_code || "");
-
-  const isPublished = finding.status === "PUBLISHED";
-  const isHumanManual =
-    finding.rule_id === "HUMAN-REVIEW" ||
-    Boolean(finding.source_agent?.startsWith("human:"));
-  const resStatus: FindingResolutionStatus = finding.resolution_status || "OPEN";
-  const isFP = finding.status === "FALSE_POSITIVE" || resStatus === "FALSE_POSITIVE";
-  const resMeta = getResolutionMeta(resStatus, locale);
-  const tone = severityTone(finding.severity);
-
-  const openEdit = () => {
-    setEditSeverity((finding.severity as "P0" | "P1" | "P2") || "P1");
-    setEditTitle(finding.title);
-    setEditBody(finding.body_markdown);
-    setEditSuggestion(finding.suggested_code || "");
-    setEditing(true);
-  };
-
-  return (
-    <div
-      className={`rounded-xl border p-4 transition-colors ${
-        isFP
-          ? "border-border bg-card/45 opacity-65"
-          : resStatus !== "OPEN"
-            ? "border-[var(--tone-emerald-border)] bg-card"
-            : selected
-              ? "border-[var(--ai-accent-border)] bg-card"
-              : "border-border bg-card hover:border-[var(--border-strong)]"
-      }`}
-    >
-      <div className="flex items-start gap-3">
-        <div className="mt-1">
-          <Checkbox
-            checked={selected}
-            disabled={isFP || isPublished}
-            onCheckedChange={() => onToggleSelect()}
-          />
-        </div>
-
-        <div className="min-w-0 flex-1">
-          {/* Clean Header Row */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <QuietBadge tone={tone} dot className="font-mono-code font-semibold">
-                {finding.severity}
-              </QuietBadge>
-
-              {isHumanManual && (
-                <QuietBadge tone="cobalt">{t("finding.humanBadge")}</QuietBadge>
-              )}
-
-              {finding.has_existing_github_thread && !isPublished && (
-                <Tooltip content={t("finding.existingThreadTooltip")}>
-                  <span>
-                    <QuietBadge tone="amber">{t("finding.existingThreadBadge")}</QuietBadge>
-                  </span>
-                </Tooltip>
-              )}
-
-              {showFileLink && finding.file_path ? (
-                <button
-                  type="button"
-                  onClick={() => onJumpToFile?.(finding.file_path)}
-                  className="font-mono-code text-[13px] text-[var(--ai-accent)] hover:underline cursor-pointer"
-                >
-                  {finding.file_path}
-                  {finding.line_start
-                    ? `:${finding.line_start}${
-                        finding.line_end && finding.line_end !== finding.line_start
-                          ? `-${finding.line_end}`
-                          : ""
-                      }`
-                    : ""}
-                </button>
-              ) : finding.line_start ? (
-                <span className="rounded bg-secondary px-1.5 py-0.5 font-mono-code text-xs text-foreground">
-                  L{finding.line_start}
-                  {finding.line_end && finding.line_end !== finding.line_start
-                    ? `–L${finding.line_end}`
-                    : ""}
-                </span>
-              ) : null}
-
-              <span className="font-mono-code text-xs text-muted-foreground">
-                {finding.rule_id}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {resStatus !== "OPEN" && (
-                <QuietBadge tone={resMeta.tone} dot>
-                  {resMeta.label}
-                </QuietBadge>
-              )}
-
-              {isPublished && (
-                <QuietBadge tone="emerald">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> {t("finding.published")}
-                </QuietBadge>
-              )}
-            </div>
-          </div>
-
-          {editing && onEditFinding ? (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!editTitle.trim() || !editBody.trim()) return;
-                setEditSaving(true);
-                try {
-                  await onEditFinding(finding.id, {
-                    title: editTitle.trim(),
-                    body_markdown: editBody.trim(),
-                    suggested_code: editSuggestion,
-                    severity: editSeverity,
-                  });
-                  setEditing(false);
-                } finally {
-                  setEditSaving(false);
-                }
-              }}
-              className="mt-3 space-y-2.5 rounded-lg border border-[var(--ai-accent-border)] bg-rail/60 p-3"
-            >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                <div className="sm:col-span-3">
-                  <label className="mb-1 block text-[11px] text-muted-foreground">
-                    {t("diff.severity")}
-                  </label>
-                  <select
-                    value={editSeverity}
-                    onChange={(e) =>
-                      setEditSeverity(e.target.value as "P0" | "P1" | "P2")
                     }
-                    className="h-8 w-full rounded-md border border-border bg-background px-2 font-mono-code text-xs"
-                  >
-                    <option value="P0">P0</option>
-                    <option value="P1">P1</option>
-                    <option value="P2">P2</option>
-                  </select>
-                </div>
-                <div className="sm:col-span-9">
-                  <label className="mb-1 block text-[11px] text-muted-foreground">
-                    {t("finding.editTitleLabel")}
-                  </label>
-                  <Input
-                    value={editTitle}
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    className="h-8 text-xs"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-muted-foreground">
-                  {t("finding.editBodyLabel")}
-                </label>
-                <textarea
-                  rows={4}
-                  value={editBody}
-                  onChange={(e) => setEditBody(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-background p-2.5 text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-muted-foreground">
-                  {t("finding.editSuggestionLabel")}
-                </label>
-                <textarea
-                  rows={3}
-                  value={editSuggestion}
-                  onChange={(e) => setEditSuggestion(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-code-bg p-2.5 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setEditing(false)}
-                >
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  type="submit"
-                  variant="default"
-                  size="xs"
-                  disabled={editSaving || !editTitle.trim() || !editBody.trim()}
-                >
-                  <Save className="h-3 w-3" />
-                  <span>{editSaving ? t("common.saving") : t("common.save")}</span>
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <>
-              {/* Readable Finding Title */}
-              <h4 className="mt-2 text-[14.5px] font-semibold leading-snug text-foreground">
-                <InlineCodeTitle text={finding.title} />
-              </h4>
-
-              {/* Readable Body */}
-              <div className="mt-1.5 text-[13.5px]">
-                <RichMarkdown content={finding.body_markdown} />
-              </div>
-
-              {/* Suggested Code Fix */}
-              {finding.suggested_code && (
-                <div className="mt-3 overflow-hidden rounded-lg border border-[var(--tone-emerald-border)] bg-code-bg">
-                  <div className="flex items-center justify-between border-b border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-3.5 py-1.5">
-                    <span className="text-xs font-medium text-[var(--tone-emerald-fg)]">
-                      {t("finding.suggestedFixTitle")}
-                    </span>
-                    <MorphCopyButton
-                      text={finding.suggested_code}
-                      label={t("finding.copyCode")}
-                      copiedLabel={t("common.copied")}
-                    />
-                  </div>
-                  <pre className="overflow-x-auto p-3 font-mono-code text-[12.5px] leading-relaxed text-foreground">
-                    {finding.suggested_code}
-                  </pre>
-                </div>
-              )}
-            </>
-          )}
-
-          {/* Resolution State or Action Controls */}
-          {resStatus !== "OPEN" ? (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3.5 py-2 text-[13px]">
-              <div className="text-muted-foreground">
-                <strong className="font-mono-code text-foreground">
-                  @{finding.resolved_by_login}
-                </strong>{" "}
-                {t("finding.markedAs")}{" "}
-                <strong className="text-foreground">{resMeta.label}</strong>
-                {finding.resolution_note ? ` · ${finding.resolution_note}` : ""}
-              </div>
-              {onResolveFinding && (
-                <button
-                  type="button"
-                  onClick={() => onResolveFinding(finding.id, "OPEN", "")}
-                  className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" /> {t("common.undo")}
-                </button>
-              )}
-            </div>
-          ) : (
-            (onResolveFinding || (canMarkFalsePositive && onEditFinding && !isPublished)) && (
-              <div className="mt-3 space-y-2.5 border-t border-border pt-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  {onResolveFinding && (
-                    <>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="xs"
-                        onClick={() =>
-                          onResolveFinding(
-                            finding.id,
-                            "ADDRESSED",
-                            t("finding.addressedDefaultNote")
-                          )
-                        }
-                      >
-                        <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-                        <span>{t("finding.markAddressed")}</span>
-                      </Button>
-
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() => setShowWontFixInput((v) => !v)}
-                      >
-                        <MessageSquareReply className="h-3.5 w-3.5" />
-                        <span>{t("finding.markWontFix")}</span>
-                      </Button>
-
-                      {canMarkFalsePositive && (
-                        <Tooltip content={t("finding.fpTooltip")}>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() =>
-                              onResolveFinding(
-                                finding.id,
-                                "FALSE_POSITIVE",
-                                t("finding.fpDefaultNote")
-                              )
-                            }
-                          >
-                            <Flag className="h-3.5 w-3.5" />
-                            <span>{t("finding.markFp")}</span>
-                          </Button>
-                        </Tooltip>
-                      )}
-                    </>
-                  )}
-
-                  {canMarkFalsePositive && onEditFinding && !isPublished && !editing && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      onClick={openEdit}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span>{t("finding.editBtn")}</span>
-                    </Button>
-                  )}
-                </div>
-
-                {showWontFixInput && onResolveFinding && (
-                  <div className="flex items-center gap-2">
-                    <Input
-                      value={noteDraft}
-                      onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder={t("finding.wontFixPlaceholder")}
-                      className="h-8 text-[13px]"
-                    />
-                    <Button
-                      type="button"
-                      variant="default"
-                      size="xs"
-                      onClick={() => {
-                        onResolveFinding(
-                          finding.id,
-                          "WONT_FIX",
-                          noteDraft.trim() || t("finding.wontFixDefaultNote")
-                        );
-                        setShowWontFixInput(false);
-                      }}
-                    >
-                      {t("common.confirm")}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            )
-          )}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
+
+      {/* Floating Bottom Publish Bar */}
+      {!readOnlyPreview && selectedIds.length > 0 && (
+        <div className="surface-floating fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-[var(--border-strong)] px-4 py-2.5">
+          <div className="flex items-center gap-2 text-xs">
+            <Badge variant="info" label={String(selectedIds.length)} />
+            <span className="font-medium text-foreground">
+              {t("diff.selectedCount", { count: selectedIds.length })}
+              {viewerLogin ? ` · @${viewerLogin}` : ""}
+            </span>
+            {publishLanguageHint && (
+              <span className="hidden text-muted-foreground sm:inline">
+                · {publishLanguageHint}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="primary"
+              size="sm"
+              isLoading={isPublishing}
+              icon={<Send className="h-3.5 w-3.5" />}
+              label={t("trace.dockCommentBtn")}
+              onClick={() => onPublishSelected("COMMENT")}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              isDisabled={isPublishing}
+              icon={<AlertTriangle className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />}
+              label={t("diff.requestChanges")}
+              onClick={() => onPublishSelected("REQUEST_CHANGES")}
+            />
+            <Button
+              isIconOnly
+              variant="ghost"
+              size="sm"
+              label={t("trace.dockClear")}
+              icon={<X className="h-3.5 w-3.5" />}
+              onClick={() => onSelectBatch([])}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

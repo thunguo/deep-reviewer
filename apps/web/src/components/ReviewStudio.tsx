@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -34,8 +33,22 @@ import {
   Sparkles,
   Square,
   Trash2,
+  X,
   XCircle,
 } from "lucide-react";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Button } from "@astryxdesign/core/Button";
+import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
+import type { DropdownMenuOption } from "@astryxdesign/core/DropdownMenu";
+import { Heading } from "@astryxdesign/core/Heading";
+import { MoreMenu } from "@astryxdesign/core/MoreMenu";
+import { Selector } from "@astryxdesign/core/Selector";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
+import { Text } from "@astryxdesign/core/Text";
+import { TextArea } from "@astryxdesign/core/TextArea";
+import { Tooltip } from "@astryxdesign/core/Tooltip";
 import type {
   ConflictItem,
   FindingResolutionStatus,
@@ -55,10 +68,6 @@ import {
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useReviewKeyboard } from "@/hooks/useReviewKeyboard";
-import {
-  FloatingSelectionDock,
-  MatrixLoader,
-} from "@/components/beautifului/primitives";
 import { ConflictsStudio, type CIDiagnosisResult } from "@/components/ConflictsStudio";
 import {
   DiffReviewPanel,
@@ -69,16 +78,12 @@ import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { PRSemanticDigestCard } from "@/components/PRSemanticDigestCard";
 import { PRTimelinePanel } from "@/components/PRTimelinePanel";
 import { TraceConsole } from "@/components/TraceConsole";
-import { QuietBadge, StatusDot } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-  Tooltip,
 } from "@/components/ui/primitives";
 import { RichMarkdown } from "@/components/ui/rich-markdown";
-import { SpringTabs } from "@/components/ui/spotlight";
 
 export type StudioLens = "walkthrough" | "diff" | "timeline" | "patch-ci";
 
@@ -94,6 +99,26 @@ function lensToTab(lens: StudioLens): StudioTabId {
   if (lens === "timeline") return "timeline";
   if (lens === "patch-ci") return "conflicts";
   return "overview";
+}
+
+function toneToBadgeVariant(
+  tone: string
+): "success" | "warning" | "error" | "info" | "neutral" {
+  if (tone === "emerald") return "success";
+  if (tone === "amber") return "warning";
+  if (tone === "scarlet" || tone === "rose") return "error";
+  if (tone === "cobalt" || tone === "info") return "info";
+  return "neutral";
+}
+
+function toneToDotStatus(
+  tone: string
+): "success" | "warning" | "error" | "accent" | "neutral" {
+  if (tone === "emerald") return "success";
+  if (tone === "amber") return "warning";
+  if (tone === "scarlet" || tone === "rose") return "error";
+  if (tone === "cobalt" || tone === "info") return "accent";
+  return "neutral";
 }
 
 interface ReviewStudioProps {
@@ -173,8 +198,8 @@ function PRStateIcon({ pr }: { pr: PullRequestItem }) {
   if (pr.state === "merged") {
     return (
       <Tooltip content={t("prs.stateMerged")}>
-        <span className="inline-flex items-center">
-          <GitMerge className="h-4 w-4 text-[#a371f7]" />
+        <span className="inline-flex shrink-0 items-center text-[var(--color-data-categorical-4,#8b5cf6)]">
+          <GitMerge className="h-4 w-4" />
         </span>
       </Tooltip>
     );
@@ -182,8 +207,8 @@ function PRStateIcon({ pr }: { pr: PullRequestItem }) {
   if (pr.state === "closed") {
     return (
       <Tooltip content={t("prs.stateClosed")}>
-        <span className="inline-flex items-center">
-          <GitPullRequestClosed className="h-4 w-4 text-[var(--tone-rose)]" />
+        <span className="inline-flex shrink-0 items-center text-[var(--tone-rose)]">
+          <GitPullRequestClosed className="h-4 w-4" />
         </span>
       </Tooltip>
     );
@@ -191,18 +216,89 @@ function PRStateIcon({ pr }: { pr: PullRequestItem }) {
   if (pr.draft) {
     return (
       <Tooltip content={t("prs.stateDraft")}>
-        <span className="inline-flex items-center">
-          <GitPullRequestDraft className="h-4 w-4 text-muted-foreground" />
+        <span className="inline-flex shrink-0 items-center text-muted-foreground">
+          <GitPullRequestDraft className="h-4 w-4" />
         </span>
       </Tooltip>
     );
   }
   return (
     <Tooltip content={t("prs.stateOpen")}>
-      <span className="inline-flex items-center">
-        <GitPullRequest className="h-4 w-4 text-[var(--tone-emerald)]" />
+      <span className="inline-flex shrink-0 items-center text-[var(--tone-emerald)]">
+        <GitPullRequest className="h-4 w-4" />
       </span>
     </Tooltip>
+  );
+}
+
+function TabCountPill({ count }: { count?: number }) {
+  if (!count || count <= 0) return null;
+  return (
+    <span className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-full bg-secondary px-1.5 font-mono-code text-[10.5px] font-medium tabular-nums text-muted-foreground">
+      {count}
+    </span>
+  );
+}
+
+function OverviewPublishDock({
+  selectedCount,
+  viewerLogin,
+  isPublishing,
+  onPublishComment,
+  onRequestChanges,
+  onClear,
+}: {
+  selectedCount: number;
+  viewerLogin?: string;
+  isPublishing: boolean;
+  onPublishComment: () => void;
+  onRequestChanges: () => void;
+  onClear: () => void;
+}) {
+  const { t } = useI18n();
+  if (selectedCount <= 0) return null;
+  return (
+    <div className="sticky bottom-5 z-20 mx-auto mt-6 flex w-fit max-w-full flex-wrap items-center gap-3 rounded-2xl border border-border bg-card/95 px-4 py-2.5 shadow-xl backdrop-blur-md">
+      <div className="flex items-center gap-2">
+        <Badge variant="info" label={String(selectedCount)} />
+        <Text type="label" size="sm">
+          {t("diff.selectedCount", { count: selectedCount })}
+        </Text>
+        {viewerLogin && (
+          <Text type="code" size="xsm" color="secondary">
+            @{viewerLogin}
+          </Text>
+        )}
+      </div>
+
+      <div className="h-4 w-px bg-border" />
+
+      <div className="flex items-center gap-1.5">
+        <Button
+          size="sm"
+          variant="primary"
+          label={isPublishing ? t("studio.publishing") : t("trace.dockCommentBtn")}
+          icon={<Send className="h-3.5 w-3.5" />}
+          isLoading={isPublishing}
+          onClick={onPublishComment}
+        />
+        <Button
+          size="sm"
+          variant="destructive"
+          label={t("diff.requestChanges")}
+          isDisabled={isPublishing}
+          onClick={onRequestChanges}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          isIconOnly
+          label={t("diff.deselectAll")}
+          icon={<X className="h-3.5 w-3.5" />}
+          onClick={onClear}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -265,9 +361,7 @@ export function ReviewStudio({
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [runMetaOpen, setRunMetaOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState(false);
   const [exportingFmt, setExportingFmt] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
   const [mergePopoverOpen, setMergePopoverOpen] = useState(false);
   const [approvePopoverOpen, setApprovePopoverOpen] = useState(false);
@@ -282,9 +376,7 @@ export function ReviewStudio({
         : `/prs/${encodeURIComponent(pr.id)}?tab=${encodeURIComponent(tabParam)}`;
     const fullUrl = `${window.location.origin}${path}`;
     void navigator.clipboard?.writeText(fullUrl).catch(() => {});
-    setCopiedLink(true);
     onNotify(t("studio.linkCopied"));
-    window.setTimeout(() => setCopiedLink(false), 1800);
   }, [pr.id, lens, onNotify, t]);
 
   const handleExportReview = useCallback(
@@ -299,7 +391,6 @@ export function ReviewStudio({
           includeDismissed
         );
         onNotify(t("studio.exportSuccess", { filename }));
-        setExportOpen(false);
       } catch (err) {
         onNotify(t("studio.exportFailed", { err: (err as Error).message }));
       } finally {
@@ -371,6 +462,7 @@ export function ReviewStudio({
   const isAskBusy = busyAction === `ask-pr-${pr.id}`;
   const isResolvingConflict = busyAction === `resolve-conflict-${pr.id}`;
   const isRefreshingDigest = busyAction === `digest-pr-${pr.id}`;
+
   const effectiveDigest = useMemo(() => {
     const detDig = detail?.pr_digest;
     if (detDig && (detDig.status === "COMPLETED" || detDig.status === "RUNNING")) {
@@ -437,28 +529,82 @@ export function ReviewStudio({
             ? t("studio.ruleSourceInferred")
             : t("studio.ruleSourceDefault");
 
-  const renderApprovalBadge = () => {
+  const isRunActive = detail ? detail.status === "QUEUED" || detail.status === "RUNNING" : false;
+  const isRunFailed = detail ? detail.status === "FAILED" : false;
+  const isRunCancelled = detail ? detail.status === "CANCELLED" : false;
+  const isCancellingReview = detail ? busyAction === `cancel-review-${detail.id}` : false;
+  const verdict = detail ? getVerdictMeta(detail.merge_verdict, locale) : null;
+  const ws = detail?.workspace || pr.workspace;
+  const wsTone = workspaceTone(ws?.status);
+  const ct = ciTone(ciOverall);
+
+  const hasConflict = Boolean(pr.has_conflict || ws?.has_conflict || prConflicts.length > 0);
+  const patchAndCiCount =
+    ciFailingCount +
+    (pr.has_conflict ? Math.max(1, prConflicts.length) : prConflicts.length);
+  const latestTraceTitle =
+    detail && detail.traces.length > 0
+      ? detail.traces[detail.traces.length - 1]?.title
+      : null;
+
+  const handledFindingsCount = pr.total_findings_count - pr.open_findings_count;
+  const pendingPublishIds = useMemo(
+    () =>
+      (detail?.findings || [])
+        .filter((f) => f.status === "PENDING" && f.resolution_status !== "FALSE_POSITIVE")
+        .map((f) => f.id),
+    [detail?.findings]
+  );
+  const summaryPublished = Boolean(
+    detail &&
+      (detail.published_at || detail.findings.some((f) => f.status === "PUBLISHED"))
+  );
+  const publishedByLogin =
+    detail?.published_by_login ||
+    detail?.findings.find((f) => f.published_by_login)?.published_by_login ||
+    null;
+  const isAutoDraft = Boolean(
+    detail &&
+      !isRunActive &&
+      !isRunFailed &&
+      !isRunCancelled &&
+      !summaryPublished &&
+      detail.trigger_source?.startsWith("auto_")
+  );
+
+  const runHistory = pr.run_history || [];
+  const activeRunIdx = detail ? runHistory.findIndex((r) => r.id === detail.id) : -1;
+  const activeRunNumber =
+    activeRunIdx >= 0 ? runHistory.length - activeRunIdx : pr.runs_count || 1;
+
+  const openFileInDiff = (filePath?: string | null) => {
+    setLens("diff");
+    if (filePath) setFocusFile(filePath);
+  };
+
+  /* ── Shared Approval Inspector Pill (quiet StatusDot + Text, zero pill soup) ── */
+  const renderApprovalMeta = () => {
     if (!approval || pr.state !== "open") return null;
     const reqCnt = approval.required_approving_review_count || 0;
     const validCnt = approval.valid_approvals_count || 0;
     const ineligCnt = approval.ineligible_approvals_count || 0;
     const changesCnt = approval.changes_requested_count || 0;
 
-    let tone: "emerald" | "amber" | "scarlet" | "neutral" = "neutral";
+    let dotStatus: "success" | "warning" | "error" | "neutral" = "neutral";
     let label = "";
     if (changesCnt > 0 || approval.review_decision === "CHANGES_REQUESTED") {
-      tone = "scarlet";
+      dotStatus = "error";
       label = t("studio.changesRequested");
     } else if (reqCnt > 0) {
-      tone = approval.approvals_satisfied ? "emerald" : "amber";
+      dotStatus = approval.approvals_satisfied ? "success" : "warning";
       label = approval.approvals_satisfied
         ? t("studio.approvedRatio", { valid: validCnt, req: reqCnt })
         : t("studio.pendingApprovalRatio", { valid: validCnt, req: reqCnt });
     } else if (validCnt > 0) {
-      tone = "emerald";
+      dotStatus = "success";
       label = t("studio.approvedCount", { valid: validCnt });
     } else if (approval.review_decision === "REVIEW_REQUIRED") {
-      tone = "amber";
+      dotStatus = "warning";
       label = t("studio.pendingApproval");
     } else {
       return null;
@@ -469,26 +615,23 @@ export function ReviewStudio({
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="cursor-pointer transition-opacity hover:opacity-85"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             title={t("studio.approvalTooltip")}
           >
-            <QuietBadge tone={tone} dot className="font-mono-code">
-              {label}
-            </QuietBadge>
+            <StatusDot variant={dotStatus} label={label} />
+            <span className="font-mono-code tabular-nums">{label}</span>
           </button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-80">
           <div className="space-y-3 text-[13px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-foreground">
+              <Text type="label" weight="semibold">
                 {t("studio.approvalThresholdTitle")}
-              </span>
-              <span className="rounded bg-secondary px-1.5 py-0.5 font-mono-code text-[11px] text-muted-foreground">
-                {ruleSourceLabel}
-              </span>
+              </Text>
+              <Badge variant="neutral" label={ruleSourceLabel} />
             </div>
 
-            <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            <div className="rounded-lg bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
               {reqCnt > 0 ? (
                 <span>
                   {t("studio.approvalThresholdDesc", {
@@ -516,29 +659,24 @@ export function ReviewStudio({
                 {approval.approvers.map((rv) => (
                   <div
                     key={`${rv.login}-${rv.commit_oid || ""}`}
-                    className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-secondary/30 px-2.5 py-2 text-xs"
+                    className="flex items-start justify-between gap-2 rounded-md bg-secondary/40 px-2.5 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 font-medium text-foreground">
                         <span className="font-mono-code">@{rv.login}</span>
                         {rv.state === "APPROVED" ? (
-                          rv.counts_toward_merge ? (
-                            <span className="rounded bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-emerald-fg)]">
-                              {t("studio.countsTowardMerge")}
-                            </span>
-                          ) : (
-                            <span className="rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-amber-fg)]">
-                              {t("studio.notCounted")}
-                            </span>
-                          )
+                          <Badge
+                            variant={rv.counts_toward_merge ? "success" : "warning"}
+                            label={
+                              rv.counts_toward_merge
+                                ? t("studio.countsTowardMerge")
+                                : t("studio.notCounted")
+                            }
+                          />
                         ) : rv.state === "CHANGES_REQUESTED" ? (
-                          <span className="rounded bg-[var(--tone-rose-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-rose-fg)]">
-                            {t("studio.changesRequested")}
-                          </span>
+                          <Badge variant="error" label={t("studio.changesRequested")} />
                         ) : (
-                          <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            {t("studio.dismissed")}
-                          </span>
+                          <Badge variant="neutral" label={t("studio.dismissed")} />
                         )}
                       </div>
                       {rv.ineligible_reason && (
@@ -551,9 +689,9 @@ export function ReviewStudio({
                 ))}
               </div>
             ) : (
-              <div className="py-1 text-xs text-muted-foreground">
+              <Text type="supporting" color="secondary" size="xsm">
                 {t("studio.noApprovers")}
-              </div>
+              </Text>
             )}
           </div>
         </PopoverContent>
@@ -561,103 +699,98 @@ export function ReviewStudio({
     );
   };
 
+  /* ── Shared Approve Control ── */
   const renderApproveControl = () => {
     if (pr.state !== "open" || !approval) return null;
     if (approval.viewer_has_approved) {
       return (
-        <Tooltip content={approval.viewer_approve_reason}>
-          <span>
-            <Button type="button" variant="outline" size="sm" disabled>
-              <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-              <span className="text-[var(--tone-emerald-fg)]">
-                {t("studio.alreadyApproved")}
-              </span>
-            </Button>
-          </span>
-        </Tooltip>
+        <Button
+          size="sm"
+          variant="secondary"
+          label={t("studio.alreadyApproved")}
+          icon={<ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
+          isDisabled
+          tooltip={approval.viewer_approve_reason}
+        />
       );
     }
-
     if (!approval.viewer_can_approve) {
       return (
-        <Tooltip content={approval.viewer_approve_reason}>
-          <span>
-            <Button type="button" variant="outline" size="sm" disabled>
-              <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Approve</span>
-            </Button>
-          </span>
-        </Tooltip>
+        <Button
+          size="sm"
+          variant="secondary"
+          label="Approve"
+          icon={<ShieldCheck className="h-3.5 w-3.5" />}
+          isDisabled
+          tooltip={approval.viewer_approve_reason}
+        />
       );
     }
-
     return (
       <Popover open={approvePopoverOpen} onOpenChange={setApprovePopoverOpen}>
         <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isApprovingPr}
-            title={approval.viewer_approve_reason}
-          >
-            <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-            <span>{isApprovingPr ? t("studio.submitting") : "Approve"}</span>
-          </Button>
+          <span>
+            <Button
+              size="sm"
+              variant="secondary"
+              label={isApprovingPr ? t("studio.submitting") : "Approve"}
+              icon={<ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
+              isLoading={isApprovingPr}
+              tooltip={approval.viewer_approve_reason}
+            />
+          </span>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-80">
           <div className="space-y-3 text-[13px]">
             <div className="space-y-1">
-              <div className="font-semibold text-foreground">
+              <Text type="label" weight="semibold" display="block">
                 {t("studio.approveTitle")}
-              </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              </Text>
+              <Text type="supporting" size="xsm" color="secondary" display="block">
                 {t("studio.approveDesc", {
                   login: user?.github_login || "self",
                   branch: pr.base_branch,
                 })}
-              </p>
+              </Text>
             </div>
 
-            <textarea
+            <TextArea
+              label={t("studio.approveTitle")}
+              isLabelHidden
               rows={2}
               value={approveBody}
-              onChange={(e) => setApproveBody(e.target.value)}
+              onChange={(val) => setApproveBody(val)}
               placeholder={t("studio.approvePlaceholder")}
-              className="w-full resize-none rounded-lg border border-border bg-code-bg px-3 py-2 text-xs text-foreground outline-none focus:border-ring"
             />
 
             <Button
-              type="button"
-              variant="emerald"
-              size="default"
-              className="w-full"
-              disabled={isApprovingPr}
+              size="sm"
+              variant="primary"
+              label={
+                isApprovingPr
+                  ? t("studio.submitting")
+                  : t("studio.confirmApprove", {
+                      login: user?.github_login || "self",
+                    })
+              }
+              icon={<ShieldCheck className="h-3.5 w-3.5" />}
+              isLoading={isApprovingPr}
               onClick={() => {
                 const msg = approveBody.trim();
                 setApprovePopoverOpen(false);
                 setApproveBody("");
                 onApprovePullRequest(msg);
               }}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>
-                {isApprovingPr
-                  ? t("studio.submitting")
-                  : t("studio.confirmApprove", {
-                      login: user?.github_login || "self",
-                    })}
-              </span>
-            </Button>
+            />
           </div>
         </PopoverContent>
       </Popover>
     );
   };
 
+  /* ── Shared Merge Gate Control (Astryx Selector for merge method) ── */
   const renderMergeControl = () => {
     if (pr.state !== "open") return null;
-
     const methodLabels: Record<"squash" | "merge" | "rebase", string> = {
       squash: "Squash and merge",
       merge: "Create a merge commit",
@@ -667,47 +800,43 @@ export function ReviewStudio({
     return (
       <Popover open={mergePopoverOpen} onOpenChange={setMergePopoverOpen}>
         <PopoverTrigger asChild>
-          {pr.can_merge ? (
-            <Button
-              type="button"
-              variant="emerald"
-              size="sm"
-              disabled={busyAction === `merge-pr-${pr.id}`}
-            >
-              <GitMerge className="h-3.5 w-3.5" />
-              <span>{t("studio.mergePrBtn")}</span>
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              title={pr.merge_gate_reason}
-            >
-              <Lock className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>
-                {totalGateCount > 0
-                  ? t("studio.mergeGated", {
-                      passed: passedGateCount,
-                      total: totalGateCount,
-                    })
-                  : t("studio.mergeBtn")}
-              </span>
-            </Button>
-          )}
+          <span>
+            {pr.can_merge ? (
+              <Button
+                size="sm"
+                variant="primary"
+                label={t("studio.mergePrBtn")}
+                icon={<GitMerge className="h-3.5 w-3.5" />}
+                isLoading={busyAction === `merge-pr-${pr.id}`}
+              />
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                label={
+                  totalGateCount > 0
+                    ? t("studio.mergeGated", {
+                        passed: passedGateCount,
+                        total: totalGateCount,
+                      })
+                    : t("studio.mergeBtn")
+                }
+                icon={<Lock className="h-3.5 w-3.5" />}
+                tooltip={pr.merge_gate_reason}
+              />
+            )}
+          </span>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-88">
           <div className="space-y-3 text-[13px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-foreground">
-                {pr.can_merge
-                  ? t("studio.mergeAllPassed")
-                  : t("studio.mergeNotReady")}
-              </span>
+              <Text type="label" weight="semibold">
+                {pr.can_merge ? t("studio.mergeAllPassed") : t("studio.mergeNotReady")}
+              </Text>
               {totalGateCount > 0 && (
-                <span className="font-mono-code text-xs text-muted-foreground">
+                <Text type="code" size="xsm" color="secondary" hasTabularNumbers>
                   {passedGateCount}/{totalGateCount}
-                </span>
+                </Text>
               )}
             </div>
 
@@ -716,10 +845,10 @@ export function ReviewStudio({
                 {mergeChecks.map((chk) => (
                   <div
                     key={chk.key}
-                    className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                    className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
                       chk.passed
-                        ? "border-border/60 bg-secondary/30"
-                        : "border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)]/60"
+                        ? "bg-secondary/40"
+                        : "bg-[var(--tone-rose-bg)]/70"
                     }`}
                   >
                     {chk.passed ? (
@@ -737,7 +866,7 @@ export function ReviewStudio({
                               setMergePopoverOpen(false);
                               setApprovePopoverOpen(true);
                             }}
-                            className="shrink-0 font-medium text-[var(--tone-emerald-fg)] hover:underline cursor-pointer"
+                            className="shrink-0 cursor-pointer font-medium text-[var(--tone-emerald-fg)] hover:underline"
                           >
                             {t("studio.approveNow")}
                           </button>
@@ -752,7 +881,7 @@ export function ReviewStudio({
                                 setMergePopoverOpen(false);
                                 onApproveCI();
                               }}
-                              className="shrink-0 font-medium text-[var(--tone-amber-fg)] hover:underline cursor-pointer"
+                              className="shrink-0 cursor-pointer font-medium text-[var(--tone-amber-fg)] hover:underline"
                             >
                               {t("studio.approveCiShort")}
                             </button>
@@ -766,50 +895,45 @@ export function ReviewStudio({
             )}
 
             {pr.can_merge ? (
-              <>
-                <div className="space-y-1.5 pt-1">
-                  <select
-                    aria-label={t("studio.mergeMethodAria")}
-                    value={effectiveMergeMethod}
-                    onChange={(e) =>
-                      setMergeMethod(e.target.value as "squash" | "merge" | "rebase")
+              <div className="space-y-2.5 pt-1">
+                <Selector
+                  label={t("studio.mergeMethodAria")}
+                  isLabelHidden
+                  size="sm"
+                  value={effectiveMergeMethod}
+                  onChange={(val) => {
+                    if (val === "squash" || val === "merge" || val === "rebase") {
+                      setMergeMethod(val);
                     }
-                    className="flex h-9 w-full rounded-lg border border-border bg-code-bg px-3 text-[13px] text-foreground outline-none"
-                  >
-                    {allowedMergeMethods.map((m) => (
-                      <option key={m} value={m}>
-                        {methodLabels[m]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <Button
-                  type="button"
-                  variant="emerald"
-                  size="default"
-                  className="w-full"
-                  disabled={busyAction === `merge-pr-${pr.id}`}
-                  onClick={() => {
-                    setMergePopoverOpen(false);
-                    onMergePullRequest(effectiveMergeMethod);
                   }}
-                >
-                  <GitMerge className="h-3.5 w-3.5" />
-                  <span>
-                    {busyAction === `merge-pr-${pr.id}`
+                  options={allowedMergeMethods.map((m) => ({
+                    value: m,
+                    label: methodLabels[m],
+                  }))}
+                />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  label={
+                    busyAction === `merge-pr-${pr.id}`
                       ? t("studio.merging")
                       : t("studio.mergeAsBtn", {
                           login: user?.github_login || "self",
                           method: effectiveMergeMethod,
-                        })}
-                  </span>
-                </Button>
-              </>
+                        })
+                  }
+                  icon={<GitMerge className="h-3.5 w-3.5" />}
+                  isLoading={busyAction === `merge-pr-${pr.id}`}
+                  onClick={() => {
+                    setMergePopoverOpen(false);
+                    onMergePullRequest(effectiveMergeMethod);
+                  }}
+                />
+              </div>
             ) : (
-              <p className="text-[11px] leading-relaxed text-muted-foreground">
+              <Text type="supporting" size="xsm" color="secondary" display="block">
                 {t("studio.mergeUnlockNote")}
-              </p>
+              </Text>
             )}
           </div>
         </PopoverContent>
@@ -817,1491 +941,1108 @@ export function ReviewStudio({
     );
   };
 
-  /* ────────────────────────────────────────────────────────────────────────
-   * CASE A: UNREVIEWED PULL REQUEST (`detail === null`)
-   * ──────────────────────────────────────────────────────────────────────── */
-  if (!detail) {
-    const ct = ciTone(ciOverall);
+  /* ── Consolidated MoreMenu (Sync, Copy Link, Export Submenu, Shortcuts, Open Forge) ── */
+  const moreMenuItems = useMemo<DropdownMenuOption[]>(() => {
+    const items: DropdownMenuOption[] = [
+      {
+        id: "sync",
+        label: t("common.sync"),
+        icon: <RefreshCw className={`h-3.5 w-3.5 ${isRefreshBusy ? "animate-spin" : ""}`} />,
+        isDisabled: isRefreshBusy,
+        onClick: onRefreshFromGitHub,
+      },
+      {
+        id: "copy-link",
+        label: t("studio.copyLink"),
+        icon: <Link2 className="h-3.5 w-3.5" />,
+        onClick: handleCopyShareLink,
+      },
+    ];
+
+    if (detail && !isRunActive) {
+      items.push({ type: "divider" });
+      items.push({
+        id: "export",
+        label: t("studio.exportBtn"),
+        icon: <Download className="h-3.5 w-3.5" />,
+        isDisabled: exportingFmt !== null,
+        items: [
+          {
+            id: "export-md",
+            label: t("studio.exportMd"),
+            icon: <FileText className="h-3.5 w-3.5" />,
+            onClick: () => void handleExportReview("markdown", false),
+          },
+          {
+            id: "export-sarif",
+            label: t("studio.exportSarif"),
+            icon: <ShieldCheck className="h-3.5 w-3.5" />,
+            onClick: () => void handleExportReview("sarif", false),
+          },
+          {
+            id: "export-json",
+            label: t("studio.exportJson"),
+            icon: <Code2 className="h-3.5 w-3.5" />,
+            onClick: () => void handleExportReview("json", false),
+          },
+          { type: "divider" },
+          {
+            id: "export-json-all",
+            label: t("studio.exportJsonAll"),
+            icon: <Download className="h-3.5 w-3.5" />,
+            onClick: () => void handleExportReview("json", true),
+          },
+        ],
+      });
+    }
+
+    items.push({ type: "divider" });
+    items.push({
+      id: "shortcuts",
+      label: t("studio.shortcutsBtn"),
+      icon: <Keyboard className="h-3.5 w-3.5" />,
+      onClick: () => setShortcutsOpen(true),
+    });
+
+    if (pr.html_url) {
+      items.push({
+        id: "open-forge",
+        label: getForgeDisplayName(pr),
+        icon: <ExternalLink className="h-3.5 w-3.5" />,
+        href: pr.html_url,
+        target: "_blank",
+        rel: "noreferrer",
+      });
+    }
+
+    return items;
+  }, [
+    detail,
+    exportingFmt,
+    handleCopyShareLink,
+    handleExportReview,
+    isRefreshBusy,
+    isRunActive,
+    onRefreshFromGitHub,
+    pr,
+    t,
+  ]);
+
+  /* ── Single Primary Verdict Badge ── */
+  const primaryStatusBadge = useMemo(() => {
+    if (!detail) {
+      return <Badge variant="neutral" label={t("studio.pendingReview")} />;
+    }
+    if (pr.state === "merged") {
+      return (
+        <Badge
+          variant="success"
+          label={t("studio.mergedByBadge", {
+            login: pr.merged_by_login || "maintainer",
+          })}
+        />
+      );
+    }
+    if (isRunActive) {
+      return <Badge variant="info" label={t("studio.reviewing")} />;
+    }
+    if (isRunFailed) {
+      return <Badge variant="error" label={t("studio.reviewFailed")} />;
+    }
+    if (isRunCancelled) {
+      return <Badge variant="warning" label={t("studio.statusCancelled")} />;
+    }
+    if (verdict) {
+      return <Badge variant={toneToBadgeVariant(verdict.tone)} label={verdict.label} />;
+    }
+    return null;
+  }, [detail, isRunActive, isRunCancelled, isRunFailed, pr.merged_by_login, pr.state, t, verdict]);
+
+  /* ── Run Meta Popover (Round History + Token Cost + Sandbox TTL) ── */
+  const renderRunMetaButton = () => {
+    if (!detail) return null;
+    const cost =
+      detail.token_usage &&
+      typeof detail.token_usage.estimated_cost_usd === "number" &&
+      detail.token_usage.estimated_cost_usd > 0
+        ? `$${detail.token_usage.estimated_cost_usd.toFixed(3)}`
+        : null;
+
     return (
-      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-        <header className="shrink-0 border-b border-border bg-background px-6 pb-0 pt-3">
-          {/* Row 1: Back + #PR Title + Key Badges + Primary Actions */}
-          <div className="flex items-center justify-between gap-3 pb-2.5">
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-muted-foreground">
-              <Tooltip content="Pull Requests">
-                <button
-                  type="button"
-                  onClick={onBackToDirectory}
-                  aria-label="Pull Requests"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                </button>
-              </Tooltip>
-
-              <PRStateIcon pr={pr} />
-
-              <span className="shrink-0 font-mono-code text-xs font-medium text-muted-foreground">
-                {formatPrNumber(pr)}
+      <Popover open={runMetaOpen} onOpenChange={setRunMetaOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            title={t("studio.runMetaTitle")}
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
+            {cost && (
+              <span className="font-mono-code tabular-nums text-[11px] opacity-85">
+                · {cost}
               </span>
-
-              <h1
-                title={pr.title}
-                className="min-w-0 truncate text-[15.5px] font-semibold tracking-[-0.02em] text-foreground"
-              >
-                {pr.title}
-              </h1>
-
-              <div className="hidden shrink-0 items-center gap-1.5 md:flex">
-                <QuietBadge tone="neutral" dot>
-                  {t("studio.pendingReview")}
-                </QuietBadge>
-                {pr.draft && <QuietBadge tone="neutral">Draft</QuietBadge>}
-                {pr.has_conflict && pr.state === "open" && (
-                  <button
-                    type="button"
-                    onClick={() => setLens("patch-ci")}
-                    className="cursor-pointer transition-opacity hover:opacity-85"
-                    title={t("studio.conflictWorkbenchTip")}
-                  >
-                    <QuietBadge tone="scarlet" dot>
-                      {t("studio.mergeConflict")}
-                    </QuietBadge>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setLens("patch-ci")}
-                  className="cursor-pointer transition-opacity hover:opacity-85"
-                  title={t("studio.ciDetailTip")}
-                >
-                  <QuietBadge tone={ct} dot className="font-mono-code">
-                    {ciPillLabel}
-                  </QuietBadge>
-                </button>
-                {renderApprovalBadge()}
-              </div>
+            )}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="max-h-[75vh] w-[340px] overflow-y-auto">
+          <div className="space-y-4 text-[13px]">
+            <div className="flex items-center justify-between border-b border-border pb-2.5">
+              <Text type="label" weight="semibold">
+                {t("studio.runMetaTitle")}
+              </Text>
+              {pr.state === "open" && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  label={t("common.sync")}
+                  icon={<RefreshCw className={`h-3 w-3 ${isRefreshBusy ? "animate-spin" : ""}`} />}
+                  isDisabled={isRefreshBusy}
+                  onClick={onRefreshFromGitHub}
+                />
+              )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Tooltip content={t("studio.copyLink")}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={handleCopyShareLink}
-                  aria-label={t("studio.copyLink")}
-                >
-                  {copiedLink ? (
-                    <Check className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
-                  ) : (
-                    <Link2 className="h-4 w-4" />
+            {runHistory.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                  <History className="h-3.5 w-3.5" />
+                  <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
+                </div>
+                <div className="max-h-36 space-y-1 overflow-y-auto">
+                  {runHistory.map((rh, idx) => {
+                    const rNum = runHistory.length - idx;
+                    const vm = getVerdictMeta(rh.merge_verdict, locale);
+                    const isCur = rh.id === detail.id;
+                    return (
+                      <button
+                        key={rh.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectRunHistory(rh.id);
+                          setRunMetaOpen(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+                          isCur
+                            ? "bg-accent font-medium text-foreground"
+                            : "bg-secondary/40 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 font-mono-code">
+                          <StatusDot variant={toneToDotStatus(vm.tone)} label={vm.label} />
+                          <span>
+                            {t("studio.roundEntry", {
+                              n: rNum,
+                              sha: (rh.head_sha || "").slice(0, 7),
+                            })}
+                          </span>
+                        </span>
+                        <span className="text-[11px]">
+                          {`@${rh.triggered_by_login || "bot"}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {detail.token_usage && (detail.token_usage.total_tokens || 0) > 0 && (
+              <div className="space-y-2 border-t border-border/70 pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <Coins className="h-3.5 w-3.5 text-muted-foreground" />
+                    {t("studio.tokenCostTitle")}
+                  </span>
+                  <span className="font-mono-code text-xs font-semibold tabular-nums text-foreground">
+                    {typeof detail.token_usage.estimated_cost_usd === "number"
+                      ? `$${detail.token_usage.estimated_cost_usd.toFixed(3)}`
+                      : ""}
+                    {locale !== "en-US" &&
+                    typeof detail.token_usage.estimated_cost_cny === "number"
+                      ? ` (≈ ¥${detail.token_usage.estimated_cost_cny.toFixed(2)})`
+                      : ""}
+                  </span>
+                </div>
+
+                <div className="space-y-1 rounded-lg bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                  <div className="flex justify-between">
+                    <span>{t("studio.llmCalls")}</span>
+                    <span className="font-mono-code tabular-nums text-foreground">
+                      {t("studio.callsUnit", {
+                        n: detail.token_usage.total_calls || 0,
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{t("studio.inputVsCache")}</span>
+                    <span className="font-mono-code tabular-nums text-foreground">
+                      {formatCompactTokens(detail.token_usage.uncached_input_tokens || 0)} /{" "}
+                      {formatCompactTokens(detail.token_usage.cached_input_tokens || 0)} (
+                      {Math.round((detail.token_usage.cache_hit_rate || 0) * 100)}%)
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{t("studio.outputWithReasoning")}</span>
+                    <span className="font-mono-code tabular-nums text-foreground">
+                      {formatCompactTokens(detail.token_usage.output_tokens || 0)} (
+                      {formatCompactTokens(detail.token_usage.reasoning_tokens || 0)})
+                    </span>
+                  </div>
+                </div>
+
+                {detail.token_usage.by_model &&
+                  Object.keys(detail.token_usage.by_model).length > 0 && (
+                    <div className="space-y-1">
+                      {Object.entries(detail.token_usage.by_model).map(([m, stat]) => (
+                        <div
+                          key={m}
+                          className="flex items-center justify-between rounded-md bg-secondary/40 px-2.5 py-1 text-[11px]"
+                        >
+                          <span className="truncate font-mono-code text-foreground">{m}</span>
+                          <span className="shrink-0 font-mono-code tabular-nums text-muted-foreground">
+                            {stat.calls}x · {formatCompactTokens(stat.total_tokens)} · $
+                            {stat.estimated_cost_usd.toFixed(3)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                </Button>
-              </Tooltip>
+              </div>
+            )}
 
-              <Tooltip content={t("studio.refreshPrTip")}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={isRefreshBusy}
-                  onClick={onRefreshFromGitHub}
-                  aria-label={t("studio.refreshPrAria")}
-                >
-                  <RefreshCw className={`h-4 w-4 ${isRefreshBusy ? "animate-spin" : ""}`} />
-                </Button>
-              </Tooltip>
-
-              <Tooltip
-                content={
-                  pr.draft
-                    ? t("prs.draftDisabledTooltip")
-                    : t("studio.startReviewTip")
-                }
-              >
-                <span>
-                  <Button
-                    type="button"
-                    variant={pr.draft ? "secondary" : "default"}
-                    size="sm"
-                    disabled={isReviewBusy || pr.draft || !pr.can_start_review}
-                    onClick={onStartOrReReview}
-                  >
-                    {isReviewBusy ? (
-                      <MatrixLoader label={t("studio.startingReview")} />
-                    ) : (
-                      <>
-                        {pr.draft ? <Lock className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                        <span>{t("studio.startAiReview")}</span>
-                      </>
+            {ws && canManageWorkspace && (
+              <div className="space-y-2 border-t border-border/70 pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <Box className="h-3.5 w-3.5 text-muted-foreground" />
+                    {t("studio.workspaceTitle")}
+                  </span>
+                  <Badge variant={toneToBadgeVariant(wsTone)} label={ws.status} />
+                </div>
+                <div className="space-y-1 rounded-lg bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                  <div className="flex justify-between">
+                    <span>{t("studio.autoCleanupTtl")}</span>
+                    <span className="font-mono-code text-foreground">
+                      {ws.status === "DESTROYED"
+                        ? t("studio.destroyed")
+                        : formatCountdown(ws.remaining_ttl_seconds, locale)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{t("studio.reactivationCount")}</span>
+                    <span className="font-mono-code text-foreground">
+                      {ws.reactivation_count}
+                    </span>
+                  </div>
+                </div>
+                {ws.status !== "DESTROYED" && (
+                  <div className="flex items-center gap-2">
+                    {ws.status === "ACTIVE" && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        label={t("studio.suspend")}
+                        icon={<PauseCircle className="h-3.5 w-3.5" />}
+                        isDisabled={busyAction === "ws-suspend"}
+                        onClick={() => onWorkspaceAction(ws.id, "suspend")}
+                      />
                     )}
-                  </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      label={t("studio.destroy")}
+                      icon={<Trash2 className="h-3.5 w-3.5" />}
+                      isDisabled={busyAction === "ws-destroy"}
+                      onClick={() => onWorkspaceAction(ws.id, "destroy")}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </PopoverContent>
+      </Popover>
+    );
+  };
+
+  /* ── Primary Review Action Button ── */
+  const renderPrimaryAction = () => {
+    if (!detail) {
+      return (
+        <Button
+          size="sm"
+          variant="primary"
+          label={isReviewBusy ? t("studio.startingReview") : t("studio.startAiReview")}
+          icon={pr.draft ? <Lock className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          isLoading={isReviewBusy}
+          isDisabled={pr.draft || !pr.can_start_review}
+          tooltip={pr.draft ? t("prs.draftDisabledTooltip") : t("studio.startReviewTip")}
+          onClick={onStartOrReReview}
+        />
+      );
+    }
+
+    if (isRunActive && onCancelReview) {
+      return (
+        <Button
+          size="sm"
+          variant="destructive"
+          label={isCancellingReview ? t("studio.cancelling") : t("studio.cancelReview")}
+          icon={<Square className="h-3 w-3 fill-current" />}
+          isLoading={isCancellingReview}
+          onClick={() => onCancelReview(detail.id)}
+        />
+      );
+    }
+
+    if (pr.state === "open") {
+      return (
+        <Button
+          size="sm"
+          variant={pr.can_re_review ? "primary" : "secondary"}
+          label={
+            pr.can_re_review
+              ? isReviewBusy
+                ? t("prs.reviewing")
+                : t("prs.reReview")
+              : pr.total_findings_count > 0
+                ? t("studio.reReviewProgress", {
+                    handled: handledFindingsCount,
+                    total: pr.total_findings_count,
+                  })
+                : t("prs.reReview")
+          }
+          icon={
+            pr.can_re_review ? (
+              <RefreshCw className={`h-3.5 w-3.5 ${isReviewBusy ? "animate-spin" : ""}`} />
+            ) : (
+              <Lock className="h-3.5 w-3.5" />
+            )
+          }
+          isLoading={isReviewBusy}
+          isDisabled={!pr.can_re_review}
+          tooltip={pr.re_review_gate_reason}
+          onClick={onStartOrReReview}
+        />
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background">
+      {/* ── Calm Single-Surface Astryx Studio Header ── */}
+      <header className="shrink-0 bg-background px-6 pt-3">
+        {/* Row 1: Back + PR# + Unclipped Title + 1 Verdict Badge | Primary CTA + Approve/Merge + MoreMenu + AI Copilot */}
+        <div className="flex items-center justify-between gap-4 pb-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <Button
+              size="sm"
+              variant="ghost"
+              isIconOnly
+              label="Pull Requests"
+              icon={<ArrowLeft className="h-4 w-4" />}
+              tooltip="Pull Requests"
+              onClick={onBackToDirectory}
+            />
+            <PRStateIcon pr={pr} />
+            <Text type="code" size="xsm" color="secondary" hasTabularNumbers>
+              {formatPrNumber(pr)}
+            </Text>
+            <div className="min-w-0 flex-1">
+              <Heading level={3} weight="semibold" maxLines={1} hasTruncateTooltip>
+                {pr.title}
+              </Heading>
+            </div>
+            <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
+              {primaryStatusBadge}
+              {pr.draft && <Badge variant="neutral" label="Draft" />}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {renderPrimaryAction()}
+            {renderApproveControl()}
+            {renderMergeControl()}
+            <MoreMenu
+              items={moreMenuItems}
+              label={t("studio.runMeta")}
+              variant="ghost"
+              size="sm"
+              alignment="end"
+            />
+            {detail && (
+              <Button
+                size="sm"
+                variant={traceDrawerOpen ? "secondary" : "ghost"}
+                label={t("studio.aiAssistant")}
+                icon={<Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                onClick={onToggleTraceDrawer}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Calm Metadata Strip (subtle inline signals, zero badge soup) */}
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pb-2.5 pl-9 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="font-mono-code">@{pr.author_login}</span>
+            <span className="opacity-40">·</span>
+            <span className="inline-flex items-center gap-1 font-mono-code">
+              <GitBranch className="h-3 w-3 opacity-70" />
+              <span className="max-w-[220px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
+            </span>
+            {(pr.additions > 0 || pr.deletions > 0) && (
+              <>
+                <span className="opacity-40">·</span>
+                <span className="inline-flex items-center gap-1 font-mono-code tabular-nums">
+                  <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
+                  <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
+                </span>
+              </>
+            )}
+            <span className="opacity-40">·</span>
+            <button
+              type="button"
+              onClick={() => setLens("patch-ci")}
+              title={t("studio.ciDetailTip")}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono-code text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <StatusDot variant={toneToDotStatus(ct)} label={ciPillLabel} />
+              <span>{ciPillLabel}</span>
+            </button>
+
+            {pr.has_conflict && pr.state === "open" && (
+              <button
+                type="button"
+                onClick={() => setLens("patch-ci")}
+                title={t("studio.conflictWorkbenchTip")}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs font-medium text-[var(--tone-rose-fg)] transition-colors hover:bg-[var(--tone-rose-bg)]"
+              >
+                <StatusDot variant="error" label={t("studio.mergeConflict")} />
+                <span>{t("studio.mergeConflict")}</span>
+              </button>
+            )}
+
+            {renderApprovalMeta()}
+
+            {detail?.sandbox_mode_used === "readonly_no_sandbox" && (
+              <Tooltip content={t("studio.readonlyTooltip")}>
+                <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--tone-amber-fg)]">
+                  <StatusDot variant="warning" label={t("studio.readonlyBadge")} />
+                  <span>{t("studio.readonlyBadge")}</span>
                 </span>
               </Tooltip>
-
-              {renderApproveControl()}
-              {renderMergeControl()}
-            </div>
+            )}
           </div>
 
-          {/* Row 2: 4 Lens Tabs + Compact Branch Meta & Shortcuts */}
-          <div className="flex items-center justify-between gap-3">
-            <SpringTabs<StudioLens>
-              layoutId="studio-unreviewed-lens"
-              variant="underline"
-              value={lens}
-              onChange={setLens}
-              options={[
-                {
-                  id: "walkthrough",
-                  label: t("studio.tabOverview"),
-                  icon: <FileText className="h-4 w-4" />,
-                },
-                {
-                  id: "diff",
-                  label: t("studio.tabDiff"),
-                  count: diffSections.length || undefined,
-                  icon: <Code2 className="h-4 w-4" />,
-                },
-                {
-                  id: "timeline",
-                  label: t("studio.tabTimeline"),
-                  count: timelineCount || undefined,
-                  icon: <MessageSquare className="h-4 w-4" />,
-                },
-                {
-                  id: "patch-ci",
-                  label: t("studio.tabPatchCi"),
-                  count:
-                    ciFailingCount +
-                      (pr.has_conflict ? Math.max(1, prConflicts.length) : prConflicts.length) ||
-                    undefined,
-                  icon:
-                    ciFailingCount > 0 || pr.has_conflict ? (
-                      <XCircle className="h-4 w-4 text-[var(--tone-rose-fg)]" />
-                    ) : ciOverall === "success" ? (
-                      <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
-                    ) : (
-                      <Clock className="h-4 w-4 text-[var(--tone-amber-fg)]" />
-                    ),
-                },
-              ]}
-            />
-
-            <div className="flex shrink-0 items-center gap-2 pb-1.5">
-              <span className="hidden items-center gap-1.5 font-mono-code text-xs text-muted-foreground xl:inline-flex">
-                <span>@{pr.author_login}</span>
-                <span>·</span>
-                <GitBranch className="h-3 w-3" />
-                <span className="max-w-[200px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
-                {(pr.additions > 0 || pr.deletions > 0) && (
-                  <>
-                    <span>·</span>
-                    <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
-                    <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
-                  </>
-                )}
-              </span>
-
-              {pr.html_url && (
-                <a
-                  href={pr.html_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hidden items-center gap-1 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
-                >
-                  <span>{getForgeDisplayName(pr)}</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-
-              <Tooltip content={`${t("studio.shortcutsBtn")} (?)`}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setShortcutsOpen(true)}
-                  aria-label={t("studio.shortcutsBtn")}
-                >
-                  <Keyboard className="h-4 w-4" />
-                </Button>
-              </Tooltip>
-            </div>
+          <div className="flex items-center gap-2">
+            {renderRunMetaButton()}
           </div>
-        </header>
+        </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {lens === "walkthrough" && (
-            <div className="mx-auto max-w-[1160px] space-y-5 px-7 py-6">
-              {pr.has_conflict && pr.state === "open" && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] px-5 py-3.5">
-                  <div className="flex items-center gap-2.5 text-[13.5px] font-medium text-[var(--tone-rose-fg)]">
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
-                    <span>
-                      {t("studio.conflictBannerPrefix", { branch: pr.base_branch })}
-                      {prConflicts.length > 0
-                        ? t("studio.conflictBannerHasDraft")
-                        : t("studio.conflictBannerNoDraft")}
-                    </span>
-                  </div>
+        {/* Row 3: Native Astryx TabList */}
+        <TabList
+          value={lens}
+          onChange={(val) => setLens(val as StudioLens)}
+          hasDivider
+          size="md"
+          edge="outsetStart"
+        >
+          <Tab
+            value="walkthrough"
+            label={detail ? t("studio.tabReport") : t("studio.tabOverview")}
+            icon={<FileText className="h-3.5 w-3.5" />}
+            endContent={
+              detail && !isRunActive ? (
+                <TabCountPill count={detail.findings.length} />
+              ) : undefined
+            }
+          />
+          <Tab
+            value="diff"
+            label={t("studio.tabDiff")}
+            icon={<Code2 className="h-3.5 w-3.5" />}
+            endContent={<TabCountPill count={diffSections.length} />}
+          />
+          <Tab
+            value="timeline"
+            label={t("studio.tabTimeline")}
+            icon={<MessageSquare className="h-3.5 w-3.5" />}
+            endContent={<TabCountPill count={timelineCount} />}
+          />
+          <Tab
+            value="patch-ci"
+            label={t("studio.tabPatchCi")}
+            icon={
+              ciFailingCount > 0 || pr.has_conflict ? (
+                <XCircle className="h-3.5 w-3.5 text-[var(--tone-rose-fg)]" />
+              ) : ciOverall === "success" ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+              ) : (
+                <Clock className="h-3.5 w-3.5" />
+              )
+            }
+            endContent={<TabCountPill count={patchAndCiCount} />}
+          />
+        </TabList>
+      </header>
+
+      {/* ── Main Scrollable Stage ── */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {lens === "walkthrough" && !detail && (
+          <div className="mx-auto max-w-[1160px] space-y-5 px-7 py-6">
+            {pr.has_conflict && pr.state === "open" && (
+              <Banner
+                status="error"
+                title={t("studio.mergeConflict")}
+                description={
+                  t("studio.conflictBannerPrefix", { branch: pr.base_branch }) +
+                  (prConflicts.length > 0
+                    ? t("studio.conflictBannerHasDraft")
+                    : t("studio.conflictBannerNoDraft"))
+                }
+                endContent={
                   <Button
-                    type="button"
-                    variant="secondary"
                     size="sm"
-                    onClick={() => setLens("patch-ci")}
-                  >
-                    <GitMerge className="h-3.5 w-3.5" />
-                    <span>
-                      {prConflicts.length > 0
+                    variant="secondary"
+                    label={
+                      prConflicts.length > 0
                         ? t("studio.viewDraft")
-                        : t("studio.resolveConflict")}
-                    </span>
-                  </Button>
-                </div>
-              )}
+                        : t("studio.resolveConflict")
+                    }
+                    icon={<GitMerge className="h-3.5 w-3.5" />}
+                    onClick={() => setLens("patch-ci")}
+                  />
+                }
+              />
+            )}
 
-              {ciActionRequiredCount > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-5 py-3.5">
-                  <div className="flex items-center gap-2.5 text-[13.5px] font-medium text-[var(--tone-amber-fg)]">
-                    <Clock className="h-4 w-4 shrink-0" />
-                    <span>
-                      {t("studio.firstTimeCiBanner", { count: ciActionRequiredCount })}
-                    </span>
-                  </div>
+            {ciActionRequiredCount > 0 && (
+              <Banner
+                status="warning"
+                title={t("studio.firstTimeCiBanner", { count: ciActionRequiredCount })}
+                endContent={
                   <div className="flex items-center gap-2">
                     {pr.user_has_github_merge_permission && (
                       <Button
-                        type="button"
-                        variant="default"
                         size="sm"
-                        disabled={isApprovingCI}
-                        onClick={onApproveCI}
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        <span>
-                          {isApprovingCI
+                        variant="primary"
+                        label={
+                          isApprovingCI
                             ? t("studio.approvingShort")
-                            : t("studio.approveAndRunCi")}
-                        </span>
-                      </Button>
+                            : t("studio.approveAndRunCi")
+                        }
+                        icon={<Play className="h-3.5 w-3.5" />}
+                        isLoading={isApprovingCI}
+                        onClick={onApproveCI}
+                      />
                     )}
                     <Button
-                      type="button"
-                      variant="secondary"
                       size="sm"
+                      variant="secondary"
+                      label={t("studio.viewWorkflows")}
                       onClick={() => setLens("patch-ci")}
-                    >
-                      <span>{t("studio.viewWorkflows")}</span>
-                    </Button>
+                    />
                   </div>
-                </div>
-              )}
-
-              {ciFailingCount > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] px-5 py-3.5">
-                  <div className="flex items-center gap-2.5 text-[13.5px] font-medium text-[var(--tone-rose-fg)]">
-                    <XCircle className="h-4 w-4 shrink-0" />
-                    <span>
-                      {t("studio.ciFailBanner", { count: ciFailingCount })}
-                      {effectiveCi?.ai_diagnosis?.status === "COMPLETED"
-                        ? t("studio.ciFailDiagDone")
-                        : t("studio.ciFailDiagRunning")}
-                    </span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setLens("patch-ci")}
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                    <span>{t("studio.viewCiAndDiag")}</span>
-                  </Button>
-                </div>
-              )}
-
-              <PRSemanticDigestCard
-                digest={effectiveDigest}
-                isRefreshing={isRefreshingDigest}
-                onRefresh={onRegenerateDigest}
-                onJumpToFile={(fp) => {
-                  setFocusFile(fp);
-                  setLens("diff");
-                }}
+                }
               />
+            )}
 
-              {pr.body ? (
-                <div className="surface-card rounded-xl p-5">
-                  <div className="mb-3 flex items-center justify-between gap-2 border-b border-border pb-3">
-                    <span className="text-[14px] font-semibold text-foreground">
-                      {t("studio.authorPrDesc")}
-                    </span>
-                    <span className="font-mono-code text-xs text-muted-foreground">
-                      @{pr.author_login}
-                    </span>
-                  </div>
-                  <RichMarkdown content={pr.body} />
-                </div>
-              ) : (
-                <div className="surface-card rounded-xl p-6 text-center text-sm text-muted-foreground">
-                  {t("studio.noPrDescHint")}
-                </div>
-              )}
-            </div>
-          )}
-
-          {lens === "diff" && (
-            <DiffReviewPanel
-              rawDiff={rawDiffToRender}
-              findings={[]}
-              selectedIds={[]}
-              viewerLogin={user?.github_login}
-              canMarkFalsePositive={canMarkFalsePositive}
-              readOnlyPreview
-              onToggleSelect={() => {}}
-              onSelectBatch={() => {}}
-              onPublishSelected={() => {}}
-              onCreateManualFinding={onCreateManualFinding}
-              isPublishing={false}
-              darkTheme={darkTheme}
-              focusFile={focusFile}
-            />
-          )}
-
-          {lens === "timeline" && (
-            <PRTimelinePanel
-              timeline={pr.timeline}
-              prNumber={pr.pr_number}
-              viewerLogin={user?.github_login}
-              busyAction={busyAction}
-              onJumpToFile={(fp) => {
-                setFocusFile(fp);
-                setLens("diff");
-              }}
-              onReplyThread={onReplyThread}
-              onResolveThread={onResolveThread}
-              onDraftThreadReply={onDraftThreadReply}
-            />
-          )}
-
-          {lens === "patch-ci" && (
-            <ConflictsStudio
-              pr={pr}
-              conflicts={prConflicts}
-              activeReview={null}
-              ciSummary={effectiveCi}
-              busyAction={busyAction}
-              darkTheme={darkTheme}
-              viewerLogin={user?.github_login}
-              hasPersonalPat={Boolean(user?.has_personal_pat)}
-              canApproveCI={pr.user_has_github_merge_permission}
-              isApprovingCI={isApprovingCI}
-              isDiagnosingCI={isDiagnosingCI}
-              isResolvingConflict={isResolvingConflict}
-              ciDiagnosis={ciDiagnosis}
-              onApproveCI={onApproveCI}
-              onOpenPatDialog={onOpenPatDialog}
-              onReDiagnoseCI={onReDiagnoseCI}
-              onDiagnoseCI={onDiagnoseCI}
-              onGenerateConflictDraft={onGenerateConflictDraft}
-              onPushConflictDraft={onPushConflictDraft}
-              onDiscardConflictDraft={onDiscardConflictDraft}
-              onPublishConflict={onPublishConflict}
-              onCopy={onNotify}
-              embedded
-            />
-          )}
-        </div>
-        <KeyboardShortcutsModal
-          open={shortcutsOpen}
-          onClose={() => setShortcutsOpen(false)}
-        />
-      </div>
-    );
-  }
-
-  /* ────────────────────────────────────────────────────────────────────────
-   * CASE B: REVIEWED PULL REQUEST (`detail !== null`)
-   * ──────────────────────────────────────────────────────────────────────── */
-  const isRunActive = detail.status === "QUEUED" || detail.status === "RUNNING";
-  const isRunFailed = detail.status === "FAILED";
-  const isRunCancelled = detail.status === "CANCELLED";
-  const isCancellingReview = busyAction === `cancel-review-${detail.id}`;
-  const verdict = getVerdictMeta(detail.merge_verdict, locale);
-  const ws = detail.workspace || pr.workspace;
-  const wsTone = workspaceTone(ws?.status);
-  const ct = ciTone(ciOverall);
-
-  const hasConflict = Boolean(pr.has_conflict || ws?.has_conflict || prConflicts.length > 0);
-  const failingCiCount = ciFailingCount;
-  const patchAndCiCount = prConflicts.length + failingCiCount;
-  const latestTraceTitle =
-    detail.traces.length > 0 ? detail.traces[detail.traces.length - 1]?.title : null;
-
-  const handledFindingsCount = pr.total_findings_count - pr.open_findings_count;
-  const pendingPublishIds = detail.findings
-    .filter((f) => f.status === "PENDING" && f.resolution_status !== "FALSE_POSITIVE")
-    .map((f) => f.id);
-  const summaryPublished = Boolean(
-    detail.published_at || detail.findings.some((f) => f.status === "PUBLISHED")
-  );
-  const publishedByLogin =
-    detail.published_by_login ||
-    detail.findings.find((f) => f.published_by_login)?.published_by_login ||
-    null;
-  const isAutoDraft = Boolean(
-    !isRunActive &&
-      !isRunFailed &&
-      !isRunCancelled &&
-      !summaryPublished &&
-      detail.trigger_source?.startsWith("auto_")
-  );
-
-  const openFileInDiff = (filePath?: string | null) => {
-    setLens("diff");
-    if (filePath) setFocusFile(filePath);
-    if (typeof window !== "undefined" && window.innerWidth < 1640) {
-      onSetTraceDrawerOpen(false);
-    }
-  };
-
-  const runHistory = pr.run_history || [];
-  const activeRunIdx = runHistory.findIndex((r) => r.id === detail.id);
-  const activeRunNumber =
-    activeRunIdx >= 0 ? runHistory.length - activeRunIdx : pr.runs_count || 1;
-
-  return (
-    <div className="flex h-full min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
-      {/* Main PR Canvas */}
-      <div className="flex min-w-0 flex-1 flex-col lg:h-full lg:overflow-hidden">
-        {/* Slimmed 2-Row Operate Header (~40% less vertical chrome) */}
-        <header className="shrink-0 border-b border-border bg-background px-6 pb-0 pt-3">
-          {/* Row 1: Back + #PR Title + Key Status Badges + Copy Link + Run Meta Popover + Primary Actions */}
-          <div className="flex items-center justify-between gap-3 pb-2.5">
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-muted-foreground">
-              <Tooltip content="Pull Requests">
-                <button
-                  type="button"
-                  onClick={onBackToDirectory}
-                  aria-label="Pull Requests"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                </button>
-              </Tooltip>
-
-              <PRStateIcon pr={pr} />
-
-              <span className="shrink-0 font-mono-code text-xs font-medium text-muted-foreground">
-                {formatPrNumber(pr)}
-              </span>
-
-              <h1
-                title={pr.title}
-                className="min-w-0 truncate text-[15.5px] font-semibold tracking-[-0.02em] text-foreground"
-              >
-                {pr.title}
-              </h1>
-
-              <div className="hidden shrink-0 items-center gap-1.5 md:flex">
-                {pr.state === "merged" ? (
-                  <QuietBadge tone="emerald" dot>
-                    {t("studio.mergedByBadge", {
-                      login: pr.merged_by_login || "maintainer",
-                    })}
-                  </QuietBadge>
-                ) : isRunActive ? (
-                  <QuietBadge tone="cobalt" dot pulse>
-                    {t("studio.reviewing")}
-                  </QuietBadge>
-                ) : isRunFailed ? (
-                  <QuietBadge tone="scarlet" dot>
-                    {t("studio.reviewFailed")}
-                  </QuietBadge>
-                ) : isRunCancelled ? (
-                  <QuietBadge tone="amber" dot>
-                    {t("studio.statusCancelled")}
-                  </QuietBadge>
-                ) : (
-                  <QuietBadge tone={verdict.tone} dot>
-                    {verdict.label}
-                  </QuietBadge>
-                )}
-
-                {pr.has_conflict && pr.state === "open" && (
-                  <button
-                    type="button"
-                    onClick={() => setLens("patch-ci")}
-                    className="cursor-pointer transition-opacity hover:opacity-85"
-                    title={t("studio.conflictWorkbenchTip")}
-                  >
-                    <QuietBadge tone="scarlet" dot>
-                      {t("studio.mergeConflict")}
-                    </QuietBadge>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setLens("patch-ci")}
-                  className="cursor-pointer transition-opacity hover:opacity-85"
-                  title={t("studio.ciDetailTip")}
-                >
-                  <QuietBadge tone={ct} dot className="font-mono-code">
-                    {ciPillLabel}
-                  </QuietBadge>
-                </button>
-
-                {renderApprovalBadge()}
-
-                {detail.sandbox_mode_used === "readonly_no_sandbox" && (
-                  <span title={t("studio.readonlyTooltip")}>
-                    <QuietBadge tone="amber">{t("studio.readonlyBadge")}</QuietBadge>
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Right Action Cluster: Copy Link + Consolidated Run Meta Popover + Primary Actions */}
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Tooltip content={`${t("studio.copyLink")} (c)`}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={handleCopyShareLink}
-                  aria-label={t("studio.copyLink")}
-                >
-                  {copiedLink ? (
-                    <Check className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
-                  ) : (
-                    <Link2 className="h-4 w-4" />
-                  )}
-                </Button>
-              </Tooltip>
-
-              {/* Export Review Report Menu (Markdown / SARIF 2.1.0 / JSON) */}
-              {!isRunActive && (
-                <Popover open={exportOpen} onOpenChange={setExportOpen}>
-                  <Tooltip content={t("studio.exportTitle")}>
-                    <PopoverTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label={t("studio.exportBtn")}
-                      >
-                        <Download className="h-4 w-4" />
-                      </Button>
-                    </PopoverTrigger>
-                  </Tooltip>
-                  <PopoverContent align="end" className="w-[240px] p-1.5">
-                    <div className="px-2 py-1.5 text-[11px] font-medium text-muted-foreground">
-                      {t("studio.exportTitle")}
-                    </div>
-                    <div className="space-y-0.5">
-                      <button
-                        type="button"
-                        disabled={exportingFmt !== null}
-                        onClick={() => void handleExportReview("markdown", false)}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>{t("studio.exportMd")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={exportingFmt !== null}
-                        onClick={() => void handleExportReview("sarif", false)}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>{t("studio.exportSarif")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={exportingFmt !== null}
-                        onClick={() => void handleExportReview("json", false)}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-50 cursor-pointer"
-                      >
-                        <Code2 className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>{t("studio.exportJson")}</span>
-                      </button>
-                      <div className="my-1 border-t border-border" />
-                      <button
-                        type="button"
-                        disabled={exportingFmt !== null}
-                        onClick={() => void handleExportReview("json", true)}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>{t("studio.exportJsonAll")}</span>
-                      </button>
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              )}
-
-              {/* Consolidated Run Meta Popover (Cost + Sandbox TTL + Run History + Refresh) */}
-              <Popover open={runMetaOpen} onOpenChange={setRunMetaOpen}>
-                <PopoverTrigger asChild>
+            {ciFailingCount > 0 && (
+              <Banner
+                status="error"
+                title={
+                  t("studio.ciFailBanner", { count: ciFailingCount }) +
+                  (effectiveCi?.ai_diagnosis?.status === "COMPLETED"
+                    ? t("studio.ciFailDiagDone")
+                    : t("studio.ciFailDiagRunning"))
+                }
+                endContent={
                   <Button
-                    type="button"
-                    variant="outline"
                     size="sm"
-                    title={t("studio.runMetaTitle")}
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span className="hidden sm:inline">{t("studio.runMeta")}</span>
-                    {detail.token_usage &&
-                      typeof detail.token_usage.estimated_cost_usd === "number" &&
-                      detail.token_usage.estimated_cost_usd > 0 && (
-                        <span className="hidden font-mono-code tabular-nums text-[11px] text-muted-foreground xl:inline">
-                          · ${detail.token_usage.estimated_cost_usd.toFixed(3)}
-                        </span>
-                      )}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-[340px] max-h-[75vh] overflow-y-auto">
-                  <div className="space-y-4 text-[13px]">
-                    <div className="flex items-center justify-between border-b border-border pb-2.5">
-                      <span className="font-semibold text-foreground">
-                        {t("studio.runMetaTitle")}
-                      </span>
-                      {pr.state === "open" && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          disabled={isRefreshBusy}
-                          onClick={onRefreshFromGitHub}
-                        >
-                          <RefreshCw
-                            className={`h-3 w-3 ${isRefreshBusy ? "animate-spin" : ""}`}
-                          />
-                          <span>{t("common.sync")}</span>
-                        </Button>
-                      )}
-                    </div>
-
-                    {/* Run History */}
-                    {runHistory.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                          <History className="h-3.5 w-3.5" />
-                          <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
-                        </div>
-                        <div className="max-h-36 space-y-1 overflow-y-auto">
-                          {runHistory.map((rh, idx) => {
-                            const rNum = runHistory.length - idx;
-                            const vm = getVerdictMeta(rh.merge_verdict, locale);
-                            const isCur = rh.id === detail.id;
-                            return (
-                              <button
-                                key={rh.id}
-                                type="button"
-                                onClick={() => {
-                                  onSelectRunHistory(rh.id);
-                                  setRunMetaOpen(false);
-                                }}
-                                className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                                  isCur
-                                    ? "bg-accent font-medium text-foreground"
-                                    : "bg-secondary/40 text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                                }`}
-                              >
-                                <span className="flex items-center gap-2 font-mono-code">
-                                  <StatusDot tone={vm.tone} />
-                                  <span>
-                                    {t("studio.roundEntry", {
-                                      n: rNum,
-                                      sha: (rh.head_sha || "").slice(0, 7),
-                                    })}
-                                  </span>
-                                </span>
-                                <span className="text-[11px]">
-                                  {`@${rh.triggered_by_login || "bot"}`}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Token & Cost Breakdown */}
-                    {detail.token_usage && (detail.token_usage.total_tokens || 0) > 0 && (
-                      <div className="space-y-2 border-t border-border/70 pt-3">
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
-                            <Coins className="h-3.5 w-3.5 text-muted-foreground" />
-                            {t("studio.tokenCostTitle")}
-                          </span>
-                          <span className="font-mono-code tabular-nums text-xs font-semibold text-foreground">
-                            {typeof detail.token_usage.estimated_cost_usd === "number"
-                              ? `$${detail.token_usage.estimated_cost_usd.toFixed(3)}`
-                              : ""}
-                            {locale !== "en-US" &&
-                            typeof detail.token_usage.estimated_cost_cny === "number"
-                              ? ` (≈ ¥${detail.token_usage.estimated_cost_cny.toFixed(2)})`
-                              : ""}
-                          </span>
-                        </div>
-
-                        <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
-                          <div className="flex justify-between">
-                            <span>{t("studio.llmCalls")}</span>
-                            <span className="font-mono-code tabular-nums text-foreground">
-                              {t("studio.callsUnit", {
-                                n: detail.token_usage.total_calls || 0,
-                              })}
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>{t("studio.inputVsCache")}</span>
-                            <span className="font-mono-code tabular-nums text-foreground">
-                              {formatCompactTokens(
-                                detail.token_usage.uncached_input_tokens || 0
-                              )}{" "}
-                              /{" "}
-                              {formatCompactTokens(
-                                detail.token_usage.cached_input_tokens || 0
-                              )}{" "}
-                              ({Math.round((detail.token_usage.cache_hit_rate || 0) * 100)}%)
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>{t("studio.outputWithReasoning")}</span>
-                            <span className="font-mono-code tabular-nums text-foreground">
-                              {formatCompactTokens(detail.token_usage.output_tokens || 0)} (
-                              {formatCompactTokens(
-                                detail.token_usage.reasoning_tokens || 0
-                              )}
-                              )
-                            </span>
-                          </div>
-                        </div>
-
-                        {detail.token_usage.by_model &&
-                          Object.keys(detail.token_usage.by_model).length > 0 && (
-                            <div className="space-y-1">
-                              {Object.entries(detail.token_usage.by_model).map(
-                                ([m, stat]) => (
-                                  <div
-                                    key={m}
-                                    className="flex items-center justify-between rounded-md bg-secondary/50 px-2.5 py-1 text-[11px]"
-                                  >
-                                    <span className="truncate font-mono-code text-foreground">
-                                      {m}
-                                    </span>
-                                    <span className="shrink-0 font-mono-code tabular-nums text-muted-foreground">
-                                      {stat.calls}x ·{" "}
-                                      {formatCompactTokens(stat.total_tokens)} · $
-                                      {stat.estimated_cost_usd.toFixed(3)}
-                                    </span>
-                                  </div>
-                                )
-                              )}
-                            </div>
-                          )}
-                      </div>
-                    )}
-
-                    {/* Sandbox Workspace TTL & Controls */}
-                    {ws && canManageWorkspace && (
-                      <div className="space-y-2 border-t border-border/70 pt-3">
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
-                            <Box className="h-3.5 w-3.5 text-muted-foreground" />
-                            {t("studio.workspaceTitle")}
-                          </span>
-                          <QuietBadge tone={wsTone} dot>
-                            {ws.status}
-                          </QuietBadge>
-                        </div>
-                        <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-2.5 text-xs text-muted-foreground">
-                          <div className="flex justify-between">
-                            <span>{t("studio.autoCleanupTtl")}</span>
-                            <span className="font-mono-code text-foreground">
-                              {ws.status === "DESTROYED"
-                                ? t("studio.destroyed")
-                                : formatCountdown(ws.remaining_ttl_seconds, locale)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>{t("studio.reactivationCount")}</span>
-                            <span className="font-mono-code text-foreground">
-                              {ws.reactivation_count}
-                            </span>
-                          </div>
-                        </div>
-                        {ws.status !== "DESTROYED" && (
-                          <div className="flex items-center gap-2">
-                            {ws.status === "ACTIVE" && (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="xs"
-                                className="flex-1"
-                                disabled={busyAction === "ws-suspend"}
-                                onClick={() => onWorkspaceAction(ws.id, "suspend")}
-                              >
-                                <PauseCircle className="h-3 w-3" /> {t("studio.suspend")}
-                              </Button>
-                            )}
-                            <Button
-                              type="button"
-                              variant="destructive"
-                              size="xs"
-                              className="flex-1"
-                              disabled={busyAction === "ws-destroy"}
-                              onClick={() => onWorkspaceAction(ws.id, "destroy")}
-                            >
-                              <Trash2 className="h-3 w-3" /> {t("studio.destroy")}
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </PopoverContent>
-              </Popover>
-
-              {/* Cancel Active Review OR Re-Review Button */}
-              {isRunActive && onCancelReview ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isCancellingReview}
-                  onClick={() => onCancelReview(detail.id)}
-                  className="border-[var(--tone-rose-border)] text-[var(--tone-rose-fg)] hover:bg-[var(--tone-rose-bg)]"
-                >
-                  <Square className="h-3 w-3 fill-current" />
-                  <span>
-                    {isCancellingReview
-                      ? t("studio.cancelling")
-                      : t("studio.cancelReview")}
-                  </span>
-                </Button>
-              ) : (
-                pr.state === "open" && (
-                  <Tooltip content={pr.re_review_gate_reason}>
-                    <span>
-                      <Button
-                        type="button"
-                        variant={pr.can_re_review ? "default" : "secondary"}
-                        size="sm"
-                        disabled={!pr.can_re_review || isReviewBusy}
-                        onClick={onStartOrReReview}
-                      >
-                        {pr.can_re_review ? (
-                          <>
-                            <RefreshCw
-                              className={`h-3.5 w-3.5 ${isReviewBusy ? "animate-spin" : ""}`}
-                            />
-                            <span>
-                              {isReviewBusy ? t("prs.reviewing") : t("prs.reReview")}
-                            </span>
-                          </>
-                        ) : (
-                          <>
-                            <Lock className="h-3.5 w-3.5 text-muted-foreground" />
-                            <span>
-                              {pr.total_findings_count > 0
-                                ? t("studio.reReviewProgress", {
-                                    handled: handledFindingsCount,
-                                    total: pr.total_findings_count,
-                                  })
-                                : t("prs.reReview")}
-                            </span>
-                          </>
-                        )}
-                      </Button>
-                    </span>
-                  </Tooltip>
-                )
-              )}
-
-              {/* Human PR Approve & Strictly Gated Merge Controls */}
-              {renderApproveControl()}
-              {renderMergeControl()}
-            </div>
-          </div>
-
-          {/* Row 2: 4 Focused Tabs + Compact Branch Meta + Shortcuts + AI Assistant */}
-          <div className="flex items-center justify-between gap-3">
-            <SpringTabs<StudioLens>
-              layoutId="studio-lens-underline"
-              variant="underline"
-              value={lens}
-              onChange={(next) => {
-                setLens(next);
-                if (next === "diff" && typeof window !== "undefined" && window.innerWidth < 1640) {
-                  onSetTraceDrawerOpen(false);
+                    variant="secondary"
+                    label={t("studio.viewCiAndDiag")}
+                    icon={<Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                    onClick={() => setLens("patch-ci")}
+                  />
                 }
-              }}
-              options={[
-                {
-                  id: "walkthrough",
-                  label: t("studio.tabReport"),
-                  count:
-                    !isRunActive && detail.findings.length
-                      ? detail.findings.length
-                      : undefined,
-                  icon: <FileText className="h-4 w-4" />,
-                },
-                {
-                  id: "diff",
-                  label: t("studio.tabDiff"),
-                  count: diffSections.length || undefined,
-                  icon: <Code2 className="h-4 w-4" />,
-                },
-                {
-                  id: "timeline",
-                  label: t("studio.tabTimeline"),
-                  count: timelineCount || undefined,
-                  icon: <MessageSquare className="h-4 w-4" />,
-                },
-                {
-                  id: "patch-ci",
-                  label: t("studio.tabPatchCi"),
-                  count: patchAndCiCount || undefined,
-                  icon:
-                    failingCiCount > 0 ? (
-                      <XCircle className="h-4 w-4 text-[var(--tone-rose-fg)]" />
-                    ) : (
-                      <GitMerge className="h-4 w-4" />
-                    ),
-                },
-              ]}
+              />
+            )}
+
+            <PRSemanticDigestCard
+              digest={effectiveDigest}
+              isRefreshing={isRefreshingDigest}
+              onRefresh={onRegenerateDigest}
+              onJumpToFile={openFileInDiff}
             />
 
-            <div className="flex shrink-0 items-center gap-2 pb-1.5">
-              <span className="hidden items-center gap-1.5 font-mono-code text-xs text-muted-foreground xl:inline-flex">
-                <span>@{pr.author_login}</span>
-                <span>·</span>
-                <span className="max-w-[190px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
-                <span>·</span>
-                <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>
-                <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
-              </span>
-
-              {pr.html_url && (
-                <a
-                  href={pr.html_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hidden items-center gap-1 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
-                >
-                  <span>{getForgeDisplayName(pr)}</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-
-              <Tooltip content={`${t("studio.shortcutsBtn")} (?)`}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setShortcutsOpen(true)}
-                  aria-label={t("studio.shortcutsBtn")}
-                >
-                  <Keyboard className="h-4 w-4" />
-                </Button>
-              </Tooltip>
-
-              <Button
-                type="button"
-                variant={traceDrawerOpen ? "secondary" : "outline"}
-                size="sm"
-                onClick={onToggleTraceDrawer}
-              >
-                <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                <span>{t("studio.aiAssistant")}</span>
-              </Button>
-            </div>
+            {pr.body ? (
+              <section className="rounded-xl bg-card p-5 ring-1 ring-border/60">
+                <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/60 pb-3">
+                  <Heading level={5} weight="semibold">
+                    {t("studio.authorPrDesc")}
+                  </Heading>
+                  <Text type="code" size="xsm" color="secondary">
+                    @{pr.author_login}
+                  </Text>
+                </div>
+                <RichMarkdown content={pr.body} />
+              </section>
+            ) : (
+              <div className="rounded-xl bg-card/60 p-6 text-center ring-1 ring-border/50">
+                <Text type="supporting" color="secondary" size="sm">
+                  {t("studio.noPrDescHint")}
+                </Text>
+              </div>
+            )}
           </div>
-        </header>
+        )}
 
-        {/* Scrollable Content */}
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {lens === "walkthrough" && (
-            <div className="mx-auto max-w-[1440px] px-7 py-6">
-              <div
-                className={
-                  traceDrawerOpen
-                    ? "grid grid-cols-1 gap-6"
-                    : "grid grid-cols-1 items-start gap-6 xl:grid-cols-12"
-                }
-              >
-                {/* Left Column: Semantic PR Comprehension (AI Digest + Author's PR Description) */}
-                <aside
-                  className={
-                    traceDrawerOpen
-                      ? "min-w-0 space-y-5"
-                      : "min-w-0 space-y-5 xl:sticky xl:top-6 xl:col-span-5 xl:max-h-[calc(100vh-195px)] xl:overflow-y-auto"
-                  }
-                >
-                  <PRSemanticDigestCard
-                    digest={effectiveDigest}
-                    isRefreshing={isRefreshingDigest}
-                    onRefresh={onRegenerateDigest}
-                    onJumpToFile={openFileInDiff}
-                  />
+        {lens === "walkthrough" && detail && (
+          <div className="mx-auto max-w-[1440px] px-7 py-6">
+            <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-12">
+              {/* Left Column: Semantic PR Comprehension */}
+              <aside className="min-w-0 space-y-5 xl:sticky xl:top-6 xl:col-span-5 xl:max-h-[calc(100vh-195px)] xl:overflow-y-auto">
+                <PRSemanticDigestCard
+                  digest={effectiveDigest}
+                  isRefreshing={isRefreshingDigest}
+                  onRefresh={onRegenerateDigest}
+                  onJumpToFile={openFileInDiff}
+                />
 
-                  <section className="surface-card rounded-xl p-5">
-                    <div className="mb-3 flex items-center justify-between gap-2 border-b border-border pb-3">
-                      <h2 className="text-[14px] font-semibold text-foreground">
-                        {t("studio.authorPrDesc")}
-                      </h2>
-                      <span className="font-mono-code text-xs text-muted-foreground">
-                        @{pr.author_login}
-                      </span>
+                <section className="rounded-xl bg-card p-5 ring-1 ring-border/60">
+                  <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/60 pb-3">
+                    <Heading level={5} weight="semibold">
+                      {t("studio.authorPrDesc")}
+                    </Heading>
+                    <Text type="code" size="xsm" color="secondary">
+                      @{pr.author_login}
+                    </Text>
+                  </div>
+                  {pr.body || detail.pr_body ? (
+                    <div className="text-sm leading-relaxed">
+                      <RichMarkdown content={pr.body || detail.pr_body} />
                     </div>
-                    {pr.body || detail.pr_body ? (
-                      <div className="text-sm leading-relaxed">
-                        <RichMarkdown content={pr.body || detail.pr_body} />
-                      </div>
-                    ) : (
-                      <p className="py-4 text-sm text-muted-foreground">
-                        {t("studio.noPrDesc")}
-                      </p>
-                    )}
-                  </section>
-                </aside>
-
-                {/* Right Column: AI Review Status, Verdict, Issues & Full Report */}
-                <div
-                  className={
-                    traceDrawerOpen
-                      ? "min-w-0 space-y-6"
-                      : "min-w-0 space-y-6 xl:col-span-7"
-                  }
-                >
-                  {isRunActive && (
-                    <div className="surface-card space-y-3 rounded-xl border-[var(--ai-accent-border)] bg-[var(--ai-accent-soft)]/35 px-5 py-5">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <MatrixLoader
-                          label={t("studio.runningMessage")}
-                          showElapsed
-                        />
-                        <div className="flex items-center gap-2">
-                          {!traceDrawerOpen && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => onSetTraceDrawerOpen(true)}
-                            >
-                              {t("studio.viewLiveTrace")}
-                            </Button>
-                          )}
-                          {onCancelReview && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              disabled={isCancellingReview}
-                              onClick={() => onCancelReview(detail.id)}
-                              className="border-[var(--tone-rose-border)] text-[var(--tone-rose-fg)] hover:bg-[var(--tone-rose-bg)]"
-                            >
-                              <Square className="h-3 w-3 fill-current" />
-                              <span>
-                                {isCancellingReview
-                                  ? t("studio.cancelling")
-                                  : t("studio.cancelReview")}
-                              </span>
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                      {latestTraceTitle && (
-                        <div className="rounded-lg border border-border/70 bg-background/70 px-3.5 py-2 font-mono-code text-xs text-muted-foreground">
-                          {t("studio.currentProgress", { title: latestTraceTitle })}
-                        </div>
-                      )}
-                    </div>
+                  ) : (
+                    <Text type="supporting" color="secondary" size="sm">
+                      {t("studio.noPrDesc")}
+                    </Text>
                   )}
+                </section>
+              </aside>
 
-                  {isRunFailed && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] px-5 py-4 text-[13px] text-[var(--tone-rose-fg)]">
-                      <div>
-                        <div className="font-semibold">{t("studio.runFailedTitle")}</div>
-                        {detail.error_message && (
-                          <p className="mt-1 font-mono-code text-xs opacity-90">
-                            {detail.error_message}
-                          </p>
+              {/* Right Column: Verdict, Findings & Chief Summary */}
+              <div className="min-w-0 space-y-6 xl:col-span-7">
+                {isRunActive && (
+                  <Banner
+                    status="info"
+                    title={t("studio.runningMessage")}
+                    description={
+                      latestTraceTitle
+                        ? t("studio.currentProgress", { title: latestTraceTitle })
+                        : undefined
+                    }
+                    endContent={
+                      <div className="flex items-center gap-2">
+                        {!traceDrawerOpen && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            label={t("studio.viewLiveTrace")}
+                            onClick={() => onSetTraceDrawerOpen(true)}
+                          />
+                        )}
+                        {onCancelReview && (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            label={
+                              isCancellingReview
+                                ? t("studio.cancelling")
+                                : t("studio.cancelReview")
+                            }
+                            icon={<Square className="h-3 w-3 fill-current" />}
+                            isLoading={isCancellingReview}
+                            onClick={() => onCancelReview(detail.id)}
+                          />
                         )}
                       </div>
+                    }
+                  />
+                )}
+
+                {isRunFailed && (
+                  <Banner
+                    status="error"
+                    title={t("studio.runFailedTitle")}
+                    description={detail.error_message || undefined}
+                    endContent={
                       <Button
-                        type="button"
-                        variant="secondary"
                         size="sm"
-                        disabled={isReviewBusy || pr.draft}
+                        variant="secondary"
+                        label={t("studio.retryReview")}
+                        icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        isDisabled={isReviewBusy || pr.draft}
                         onClick={onStartOrReReview}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        <span>{t("studio.retryReview")}</span>
-                      </Button>
-                    </div>
-                  )}
+                      />
+                    }
+                  />
+                )}
 
-                  {isRunCancelled && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-5 py-4 text-[13px] text-[var(--tone-amber-fg)]">
-                      <div>
-                        <div className="font-semibold">{t("studio.cancelledTitle")}</div>
-                        <p className="mt-1 text-xs opacity-90">
-                          {detail.error_message || t("studio.cancelledDesc")}
-                        </p>
-                      </div>
-                      {pr.state === "open" && (
+                {isRunCancelled && (
+                  <Banner
+                    status="warning"
+                    title={t("studio.cancelledTitle")}
+                    description={detail.error_message || t("studio.cancelledDesc")}
+                    endContent={
+                      pr.state === "open" ? (
                         <Button
-                          type="button"
-                          variant="secondary"
                           size="sm"
-                          disabled={isReviewBusy || pr.draft}
+                          variant="secondary"
+                          label={t("studio.retryReview")}
+                          icon={<RefreshCw className="h-3.5 w-3.5" />}
+                          isDisabled={isReviewBusy || pr.draft}
                           onClick={onStartOrReReview}
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                          <span>{t("studio.retryReview")}</span>
-                        </Button>
-                      )}
-                    </div>
-                  )}
+                        />
+                      ) : undefined
+                    }
+                  />
+                )}
 
-                  {/* Single Concise Verdict & Action Banner — ONLY shown once review actually completed! */}
-                  {!isRunActive && !isRunFailed && !isRunCancelled && (
-                    <div className="surface-card flex flex-col gap-3 rounded-xl px-5 py-4">
-                      <div className="flex min-w-0 items-start gap-3.5">
-                        <div className="mt-0.5 shrink-0">
-                          {verdict.tone === "emerald" || pr.state === "merged" ? (
-                            <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-fg)]" />
-                          ) : (
-                            <AlertTriangle
-                              className={`h-5 w-5 ${
-                                verdict.tone === "scarlet"
-                                  ? "text-[var(--tone-rose-fg)]"
-                                  : "text-[var(--tone-amber-fg)]"
-                              }`}
+                {/* Concise Completed Verdict Surface */}
+                {!isRunActive && !isRunFailed && !isRunCancelled && verdict && (
+                  <section className="space-y-4 rounded-xl bg-card p-5 ring-1 ring-border/60">
+                    <div className="flex min-w-0 items-start gap-3.5">
+                      <div className="mt-0.5 shrink-0">
+                        {verdict.tone === "emerald" || pr.state === "merged" ? (
+                          <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-fg)]" />
+                        ) : (
+                          <AlertTriangle
+                            className={`h-5 w-5 ${
+                              verdict.tone === "scarlet"
+                                ? "text-[var(--tone-rose-fg)]"
+                                : "text-[var(--tone-amber-fg)]"
+                            }`}
+                          />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Heading level={4} weight="semibold">
+                            {pr.state === "merged"
+                              ? t("studio.mergedHeadline", {
+                                  login: pr.merged_by_login || "maintainer",
+                                })
+                              : verdict.label}
+                          </Heading>
+
+                          {pr.total_findings_count > 0 && (
+                            <Text type="supporting" size="sm" color="secondary" hasTabularNumbers>
+                              {t("studio.handledFindings", {
+                                handled: handledFindingsCount,
+                                total: pr.total_findings_count,
+                              })}
+                            </Text>
+                          )}
+
+                          {isAutoDraft && (
+                            <Badge variant="info" label={t("studio.autoDraftBadge")} />
+                          )}
+
+                          {summaryPublished && publishedByLogin && (
+                            <Badge
+                              variant="success"
+                              label={t("studio.submittedForgeBadge", {
+                                login: publishedByLogin,
+                                forge: getForgeDisplayName(pr),
+                              })}
                             />
                           )}
+
+                          {hasConflict && pr.state === "open" && (
+                            <Badge variant="error" label={t("studio.hasConflictBadge")} />
+                          )}
+
+                          {ciFailingCount > 0 && pr.state === "open" && (
+                            <button
+                              type="button"
+                              onClick={() => setLens("patch-ci")}
+                              className="cursor-pointer"
+                            >
+                              <Badge
+                                variant="error"
+                                label={t("studio.ciFailedBadge", { count: ciFailingCount })}
+                              />
+                            </button>
+                          )}
                         </div>
 
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <span className="text-base font-semibold text-foreground">
-                              {pr.state === "merged"
-                                ? t("studio.mergedHeadline", {
-                                    login: pr.merged_by_login || "maintainer",
-                                  })
-                                : verdict.label}
-                            </span>
-
-                            {pr.total_findings_count > 0 && (
-                              <span className="text-[13px] text-muted-foreground">
-                                {t("studio.handledFindings", {
-                                  handled: handledFindingsCount,
-                                  total: pr.total_findings_count,
-                                })}
-                              </span>
-                            )}
-
-                            {isAutoDraft && (
-                              <QuietBadge tone="cobalt">
-                                {t("studio.autoDraftBadge")}
-                              </QuietBadge>
-                            )}
-
-                            {summaryPublished && publishedByLogin && (
-                              <QuietBadge tone="emerald" dot>
-                                {t("studio.submittedForgeBadge", {
-                                  login: publishedByLogin,
-                                  forge: getForgeDisplayName(pr),
-                                })}
-                              </QuietBadge>
-                            )}
-
-                            {hasConflict && pr.state === "open" && (
-                              <QuietBadge tone="scarlet">
-                                {t("studio.hasConflictBadge")}
-                              </QuietBadge>
-                            )}
-
-                            {failingCiCount > 0 && pr.state === "open" && (
-                              <button
-                                type="button"
-                                onClick={() => setLens("patch-ci")}
-                                className="cursor-pointer"
-                              >
-                                <QuietBadge tone="scarlet">
-                                  {t("studio.ciFailedBadge", { count: failingCiCount })}
-                                </QuietBadge>
-                              </button>
-                            )}
-                          </div>
-
-                          <p className="text-[13.5px] text-muted-foreground">
-                            {pr.state === "merged"
-                              ? t("studio.mergedArchiveDesc")
-                              : pr.can_merge
-                                ? pr.merge_gate_reason
-                                : pr.total_findings_count > 0 && !pr.can_re_review
-                                  ? pr.re_review_gate_reason
-                                  : verdict.desc}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-                        {pr.state === "open" && !summaryPublished && (
-                          <>
-                            <Tooltip
-                              content={t("studio.publishLangTooltip", {
-                                lang:
-                                  (detail.review_language_used ||
-                                    detail.repo_review_language) === "zh"
-                                    ? "ZH"
-                                    : "EN",
-                              })}
-                            >
-                              <span className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/70 px-2 py-1 font-mono-code text-[11px] text-muted-foreground">
-                                <Globe className="h-3 w-3" />
-                                <span>
-                                  {(detail.review_language_used ||
-                                    detail.repo_review_language) === "zh"
-                                    ? t("studio.publishLangZh")
-                                    : t("studio.publishLangEn")}
-                                </span>
-                              </span>
-                            </Tooltip>
-                            <Tooltip
-                              content={t("studio.publishTooltip", {
-                                login: user?.github_login || "me",
-                              })}
-                            >
-                              <Button
-                                type="button"
-                                variant="default"
-                                size="sm"
-                                disabled={busyAction === "publish"}
-                                onClick={() => onPublishSelected("COMMENT")}
-                              >
-                                <Send className="h-3.5 w-3.5" />
-                                <span>
-                                  {busyAction === "publish"
-                                    ? t("studio.publishing")
-                                    : t("studio.publishBtn", {
-                                        login: user?.github_login || "me",
-                                      })}
-                                </span>
-                              </Button>
-                            </Tooltip>
-                          </>
-                        )}
-
-                        {(hasConflict || failingCiCount > 0) && (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => setLens("patch-ci")}
-                          >
-                            <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
-                            <span>
-                              {failingCiCount > 0
-                                ? t("studio.diagnoseCi")
-                                : t("studio.viewConflictPatch")}
-                            </span>
-                          </Button>
-                        )}
-
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setLens("diff")}
-                        >
-                          <Code2 className="h-3.5 w-3.5" />
-                          <span>{t("studio.viewDiff")}</span>
-                        </Button>
+                        <Text type="body" size="sm" color="secondary" display="block">
+                          {pr.state === "merged"
+                            ? t("studio.mergedArchiveDesc")
+                            : pr.can_merge
+                              ? pr.merge_gate_reason
+                              : pr.total_findings_count > 0 && !pr.can_re_review
+                                ? pr.re_review_gate_reason
+                                : verdict.desc}
+                        </Text>
                       </div>
                     </div>
-                  )}
 
-                  {/* Immediately Visible Issues List */}
-                  {detail.findings.length > 0 && (
-                    <section className="space-y-3.5">
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-[15px] font-semibold text-foreground">
-                          {t("studio.findingsSectionTitle", {
-                            count: detail.findings.length,
-                          })}
-                        </h2>
-
-                        {pendingPublishIds.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSelectFindingBatch(
-                                selectedFindingIds.length === pendingPublishIds.length
-                                  ? []
-                                  : pendingPublishIds
-                              )
-                            }
-                            className="text-[13px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3.5">
+                      {pr.state === "open" && !summaryPublished && (
+                        <>
+                          <Tooltip
+                            content={t("studio.publishLangTooltip", {
+                              lang:
+                                (detail.review_language_used ||
+                                  detail.repo_review_language) === "zh"
+                                  ? "ZH"
+                                  : "EN",
+                            })}
                           >
-                            {selectedFindingIds.length === pendingPublishIds.length
+                            <span className="inline-flex items-center gap-1 rounded-md bg-secondary/70 px-2 py-1 font-mono-code text-[11px] text-muted-foreground">
+                              <Globe className="h-3 w-3" />
+                              <span>
+                                {(detail.review_language_used ||
+                                  detail.repo_review_language) === "zh"
+                                  ? t("studio.publishLangZh")
+                                  : t("studio.publishLangEn")}
+                              </span>
+                            </span>
+                          </Tooltip>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            label={
+                              busyAction === "publish"
+                                ? t("studio.publishing")
+                                : t("studio.publishBtn", {
+                                    login: user?.github_login || "me",
+                                  })
+                            }
+                            icon={<Send className="h-3.5 w-3.5" />}
+                            isLoading={busyAction === "publish"}
+                            tooltip={t("studio.publishTooltip", {
+                              login: user?.github_login || "me",
+                            })}
+                            onClick={() => onPublishSelected("COMMENT")}
+                          />
+                        </>
+                      )}
+
+                      {(hasConflict || ciFailingCount > 0) && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          label={
+                            ciFailingCount > 0
+                              ? t("studio.diagnoseCi")
+                              : t("studio.viewConflictPatch")
+                          }
+                          icon={<Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                          onClick={() => setLens("patch-ci")}
+                        />
+                      )}
+
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        label={t("studio.viewDiff")}
+                        icon={<Code2 className="h-3.5 w-3.5" />}
+                        onClick={() => setLens("diff")}
+                      />
+                    </div>
+                  </section>
+                )}
+
+                {/* Findings List */}
+                {detail.findings.length > 0 && (
+                  <section className="space-y-3.5">
+                    <div className="flex items-center justify-between">
+                      <Heading level={4} weight="semibold">
+                        {t("studio.findingsSectionTitle", {
+                          count: detail.findings.length,
+                        })}
+                      </Heading>
+
+                      {pendingPublishIds.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          label={
+                            selectedFindingIds.length === pendingPublishIds.length
                               ? t("diff.deselectAll")
                               : t("studio.selectAllPending", {
                                   count: pendingPublishIds.length,
-                                })}
-                          </button>
-                        )}
-                      </div>
+                                })
+                          }
+                          onClick={() =>
+                            onSelectFindingBatch(
+                              selectedFindingIds.length === pendingPublishIds.length
+                                ? []
+                                : pendingPublishIds
+                            )
+                          }
+                        />
+                      )}
+                    </div>
 
-                      <div className="space-y-3.5">
-                        {detail.findings.map((f) => {
-                          const isFocused = focusedFindingId === f.id;
-                          return (
-                            <div
-                              key={f.id}
-                              data-finding-id={f.id}
-                              onClick={() => setFocusedFindingId(f.id)}
-                              className={
-                                isFocused
-                                  ? "rounded-xl ring-2 ring-[var(--ai-accent)]/60 ring-offset-2 ring-offset-background transition-shadow"
-                                  : "rounded-xl transition-shadow"
-                              }
-                            >
-                              <FindingCard
-                                finding={f}
-                                selected={selectedFindingIds.includes(f.id)}
-                                canMarkFalsePositive={canMarkFalsePositive}
-                                showFileLink
-                                onJumpToFile={openFileInDiff}
-                                onToggleSelect={() => onToggleSelectFinding(f.id)}
-                                onResolveFinding={onResolveFinding}
-                                onEditFinding={onEditFinding}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  )}
+                    <div className="space-y-3.5">
+                      {detail.findings.map((f) => {
+                        const isFocused = focusedFindingId === f.id;
+                        return (
+                          <div
+                            key={f.id}
+                            data-finding-id={f.id}
+                            onClick={() => setFocusedFindingId(f.id)}
+                            className={
+                              isFocused
+                                ? "rounded-xl ring-2 ring-[var(--ai-accent)]/60 ring-offset-2 ring-offset-background transition-shadow"
+                                : "rounded-xl transition-shadow"
+                            }
+                          >
+                            <FindingCard
+                              finding={f}
+                              selected={selectedFindingIds.includes(f.id)}
+                              canMarkFalsePositive={canMarkFalsePositive}
+                              showFileLink
+                              onJumpToFile={openFileInDiff}
+                              onToggleSelect={() => onToggleSelectFinding(f.id)}
+                              onResolveFinding={onResolveFinding}
+                              onEditFinding={onEditFinding}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
 
-                  {/* Chief Reviewer Summary */}
-                  {detail.summary_markdown && (
-                    <section className="surface-card rounded-xl p-6">
-                      <h2 className="mb-3 border-b border-border pb-3 text-[15px] font-semibold text-foreground">
+                {/* Chief Reviewer Summary */}
+                {detail.summary_markdown && (
+                  <section className="rounded-xl bg-card p-6 ring-1 ring-border/60">
+                    <div className="mb-3 border-b border-border/60 pb-3">
+                      <Heading level={4} weight="semibold">
                         {t("studio.summaryTitle")}
-                      </h2>
-                      <div className="text-sm leading-relaxed">
-                        <RichMarkdown content={detail.summary_markdown} />
-                      </div>
-                    </section>
-                  )}
+                      </Heading>
+                    </div>
+                    <div className="text-sm leading-relaxed">
+                      <RichMarkdown content={detail.summary_markdown} />
+                    </div>
+                  </section>
+                )}
 
-                  {/* Batch Publish Dock right inside Overview too! */}
-                  <FloatingSelectionDock
-                    selectedCount={selectedFindingIds.length}
-                    viewerLogin={user?.github_login}
-                    isPublishing={busyAction === "publish"}
-                    onPublishComment={() => onPublishSelected("COMMENT")}
-                    onRequestChanges={() => onPublishSelected("REQUEST_CHANGES")}
-                    onClear={() => onSelectFindingBatch([])}
-                  />
-                </div>
+                <OverviewPublishDock
+                  selectedCount={selectedFindingIds.length}
+                  viewerLogin={user?.github_login}
+                  isPublishing={busyAction === "publish"}
+                  onPublishComment={() => onPublishSelected("COMMENT")}
+                  onRequestChanges={() => onPublishSelected("REQUEST_CHANGES")}
+                  onClear={() => onSelectFindingBatch([])}
+                />
               </div>
             </div>
-          )}
+          </div>
+        )}
 
-          {lens === "diff" && (
-            <DiffReviewPanel
-              rawDiff={rawDiffToRender}
-              findings={detail.findings}
-              selectedIds={selectedFindingIds}
-              viewerLogin={user?.github_login}
-              hasPersonalPat={Boolean(user?.has_personal_pat)}
-              summaryPublished={summaryPublished}
-              publishedByLogin={publishedByLogin}
-              canMarkFalsePositive={canMarkFalsePositive}
-              onToggleSelect={onToggleSelectFinding}
-              onSelectBatch={onSelectFindingBatch}
-              onPublishSelected={onPublishSelected}
-              onOpenPatDialog={onOpenPatDialog}
-              onResolveFinding={onResolveFinding}
-              onEditFinding={onEditFinding}
-              onCreateManualFinding={onCreateManualFinding}
-              isPublishing={busyAction === "publish"}
-              darkTheme={darkTheme}
-              focusFile={focusFile}
-            />
-          )}
+        {lens === "diff" && (
+          <DiffReviewPanel
+            rawDiff={rawDiffToRender}
+            findings={detail?.findings || []}
+            selectedIds={detail ? selectedFindingIds : []}
+            viewerLogin={user?.github_login}
+            hasPersonalPat={Boolean(user?.has_personal_pat)}
+            summaryPublished={summaryPublished}
+            publishedByLogin={publishedByLogin}
+            canMarkFalsePositive={canMarkFalsePositive}
+            readOnlyPreview={!detail}
+            onToggleSelect={detail ? onToggleSelectFinding : () => {}}
+            onSelectBatch={detail ? onSelectFindingBatch : () => {}}
+            onPublishSelected={detail ? onPublishSelected : () => {}}
+            onOpenPatDialog={onOpenPatDialog}
+            onResolveFinding={detail ? onResolveFinding : undefined}
+            onEditFinding={detail ? onEditFinding : undefined}
+            onCreateManualFinding={onCreateManualFinding}
+            isPublishing={busyAction === "publish"}
+            darkTheme={darkTheme}
+            focusFile={focusFile}
+          />
+        )}
 
-          {lens === "timeline" && (
-            <PRTimelinePanel
-              timeline={pr.timeline}
-              prNumber={pr.pr_number}
-              viewerLogin={user?.github_login}
-              busyAction={busyAction}
-              onJumpToFile={openFileInDiff}
-              onReplyThread={onReplyThread}
-              onResolveThread={onResolveThread}
-              onDraftThreadReply={onDraftThreadReply}
-            />
-          )}
+        {lens === "timeline" && (
+          <PRTimelinePanel
+            timeline={pr.timeline}
+            prNumber={pr.pr_number}
+            viewerLogin={user?.github_login}
+            busyAction={busyAction}
+            onJumpToFile={openFileInDiff}
+            onReplyThread={onReplyThread}
+            onResolveThread={onResolveThread}
+            onDraftThreadReply={onDraftThreadReply}
+          />
+        )}
 
-          {lens === "patch-ci" && (
-            <ConflictsStudio
-              pr={pr}
-              conflicts={prConflicts}
-              activeReview={detail}
-              ciSummary={effectiveCi}
-              busyAction={busyAction}
-              darkTheme={darkTheme}
-              viewerLogin={user?.github_login}
-              hasPersonalPat={Boolean(user?.has_personal_pat)}
-              canApproveCI={pr.user_has_github_merge_permission}
-              isApprovingCI={isApprovingCI}
-              isDiagnosingCI={isDiagnosingCI}
-              isResolvingConflict={isResolvingConflict}
-              ciDiagnosis={ciDiagnosis}
-              onApproveCI={onApproveCI}
-              onOpenPatDialog={onOpenPatDialog}
-              onReDiagnoseCI={onReDiagnoseCI}
-              onDiagnoseCI={onDiagnoseCI}
-              onGenerateConflictDraft={onGenerateConflictDraft}
-              onPushConflictDraft={onPushConflictDraft}
-              onDiscardConflictDraft={onDiscardConflictDraft}
-              onPublishConflict={onPublishConflict}
-              onCopy={onNotify}
-              embedded
-            />
-          )}
-        </div>
+        {lens === "patch-ci" && (
+          <ConflictsStudio
+            pr={pr}
+            conflicts={prConflicts}
+            activeReview={detail}
+            ciSummary={effectiveCi}
+            busyAction={busyAction}
+            darkTheme={darkTheme}
+            viewerLogin={user?.github_login}
+            hasPersonalPat={Boolean(user?.has_personal_pat)}
+            canApproveCI={pr.user_has_github_merge_permission}
+            isApprovingCI={isApprovingCI}
+            isDiagnosingCI={isDiagnosingCI}
+            isResolvingConflict={isResolvingConflict}
+            ciDiagnosis={ciDiagnosis}
+            onApproveCI={onApproveCI}
+            onOpenPatDialog={onOpenPatDialog}
+            onReDiagnoseCI={onReDiagnoseCI}
+            onDiagnoseCI={onDiagnoseCI}
+            onGenerateConflictDraft={onGenerateConflictDraft}
+            onPushConflictDraft={onPushConflictDraft}
+            onDiscardConflictDraft={onDiscardConflictDraft}
+            onPublishConflict={onPublishConflict}
+            onCopy={onNotify}
+            embedded
+          />
+        )}
       </div>
 
-      {/* Collapsible Right AI Assistant & Trace Drawer */}
-      <AnimatePresence initial={false}>
-        {traceDrawerOpen && (
-          <motion.div
-            initial={{ width: 0, opacity: 0 }}
-            animate={{ width: 372, opacity: 1 }}
-            exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="w-full shrink-0 overflow-hidden border-t border-border lg:h-full lg:border-l lg:border-t-0"
-          >
-            <div className="h-full lg:w-[372px]">
+      {/* ── Native Astryx Slide-Over AI Copilot & Trace Drawer ── */}
+      {detail && (
+        <Drawer
+          isOpen={traceDrawerOpen}
+          onOpenChange={onSetTraceDrawerOpen}
+          label={t("studio.aiAssistant")}
+          side="end"
+          width={460}
+          hasScrim={false}
+          padding={0}
+        >
+          <div className="flex h-full min-h-0 flex-col bg-background">
+            <div className="shrink-0 border-b border-border px-5 py-3.5">
+              <DrawerHeader
+                title={t("studio.aiAssistant")}
+                subtitle={`${formatPrNumber(pr)} · ${t("studio.roundLabel", { n: activeRunNumber })}`}
+                onOpenChange={onSetTraceDrawerOpen}
+              />
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">
               <TraceConsole
                 reviewRunId={detail.id}
                 initialTraces={detail.traces}
                 rubricEvaluations={detail.rubric_evaluations}
                 status={detail.status}
                 isBusy={isReviewBusy || isAskBusy}
-                onClose={onToggleTraceDrawer}
+                onClose={() => onSetTraceDrawerOpen(false)}
                 onQuickAction={(intent, text) => {
                   if (intent === "re-review") {
                     if (pr.can_re_review) onStartOrReReview();
@@ -2322,9 +2063,10 @@ export function ReviewStudio({
                 }}
               />
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </Drawer>
+      )}
+
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
