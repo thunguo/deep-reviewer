@@ -64,6 +64,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers,
+    credentials: "include",
     cache: "no-store",
   });
   if (!res.ok) {
@@ -120,6 +121,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ password }),
     }),
+  logout: () =>
+    apiFetch<{ ok: boolean }>("/api/auth/logout", {
+      method: "POST",
+    }),
+  getSession: () =>
+    apiFetch<{ authenticated: boolean; user: UserProfile | null }>("/api/auth/session"),
 
   listLLMPresets: () =>
     apiFetch<{ presets: LLMProviderPresetItem[] }>("/api/llm/presets"),
@@ -263,6 +270,7 @@ export const api = {
     const token = getStoredToken();
     const res = await fetch(`${API_BASE}/api/repos/${repoId}/profile/export`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: "include",
     });
     if (!res.ok) {
       throw new Error(`Export failed (HTTP ${res.status})`);

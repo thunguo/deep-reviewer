@@ -71,6 +71,7 @@ from deepreviewer_api.deps import (
     get_container,
     get_current_user,
     get_db_session,
+    get_optional_current_user,
     is_https_web_origin,
     require_interactive_human_session,
 )
@@ -1120,7 +1121,7 @@ async def github_oauth_callback(
     jwt_token = create_session_token(
         user_id=user.id, github_login=user.github_login, secret_key=cfg.app_secret_key
     )
-    redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
+    redirect_url = f"{cfg.web_base_url.rstrip('/')}/prs"
     resp = RedirectResponse(url=redirect_url)
     resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
     resp.set_cookie(
@@ -1392,7 +1393,7 @@ async def gitlab_oauth_callback(
     jwt_token = create_session_token(
         user_id=user.id, github_login=user.github_login, secret_key=cfg.app_secret_key
     )
-    redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
+    redirect_url = f"{cfg.web_base_url.rstrip('/')}/prs"
     resp = RedirectResponse(url=redirect_url)
     resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
     resp.set_cookie(
@@ -1617,7 +1618,7 @@ async def oidc_sso_callback(
     jwt_token = create_session_token(
         user_id=user.id, github_login=user.github_login, secret_key=cfg.app_secret_key
     )
-    redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
+    redirect_url = f"{cfg.web_base_url.rstrip('/')}/prs"
     resp = RedirectResponse(url=redirect_url)
     resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
     resp.set_cookie(
@@ -1691,6 +1692,39 @@ async def dev_login(
     return {
         "access_token": jwt_token,
         "token_type": "bearer",
+        "user": _serialize_user_profile(user, cred),
+    }
+
+
+@router.post("/logout")
+async def logout(
+    response: Response,
+    container: Annotated[AppContainer, Depends(get_container)],
+) -> dict[str, Any]:
+    """Clear the HttpOnly `dr_session` cookie on the server so sign-out persists across reloads."""
+    response.delete_cookie(
+        "dr_session",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(container.settings),
+    )
+    return {"ok": True}
+
+
+@router.get("/session")
+async def get_session_status(
+    user: Annotated[User | None, Depends(get_optional_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Non-401 cookie-first session probe for the Web UI (eliminates 401 console noise on login screen)."""
+    if user is None:
+        return {"authenticated": False, "user": None}
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    return {
+        "authenticated": True,
         "user": _serialize_user_profile(user, cred),
     }
 

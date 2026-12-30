@@ -107,13 +107,13 @@ export function TraceConsole({
   }, [initialTraces, reviewRunId]);
 
   useEffect(() => {
-    if (!reviewRunId || status === "COMPLETED" || status === "FAILED") {
+    if (!reviewRunId || status === "COMPLETED" || status === "FAILED" || status === "CANCELLED") {
       setStreamConnected(false);
       return;
     }
-    const token = getStoredToken();
+    const token = API_BASE ? getStoredToken() : null;
     const url = `${API_BASE}/api/reviews/${reviewRunId}/stream${token ? `?token=${encodeURIComponent(token)}` : ""}`;
-    const es = new EventSource(url);
+    const es = new EventSource(url, { withCredentials: true });
     es.onopen = () => setStreamConnected(true);
     const handleEvent = (raw: MessageEvent) => {
       try {

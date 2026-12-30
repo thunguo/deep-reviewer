@@ -130,26 +130,18 @@ export function WorkbenchApp() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get("token");
-    if (urlToken) {
-      setStoredToken(urlToken);
-      setToken(urlToken);
-      window.history.replaceState({}, "", "/prs");
-      setActiveView("prs");
-    } else {
-      setToken(getStoredToken());
-      const parsed = parseAppLocation(window.location.pathname, window.location.search);
-      setActiveView(parsed.view);
-      if (parsed.prId) setSelectedPrId(parsed.prId);
-      setStudioTab(parsed.studioTab);
-      setSettingsSection(parsed.settingsSection);
-      if (parsed.repoId) setSelectedRepoId(parsed.repoId);
-      // Normalize legacy `/?pr=<id>` or `/` to canonical path cleanly without adding history entry
-      const canonical = buildAppUrl(parsed);
-      const current = `${window.location.pathname}${window.location.search}`;
-      if (params.get("pr") || current === "/") {
-        window.history.replaceState({}, "", canonical);
-      }
+    setToken(getStoredToken());
+    const parsed = parseAppLocation(window.location.pathname, window.location.search);
+    setActiveView(parsed.view);
+    if (parsed.prId) setSelectedPrId(parsed.prId);
+    setStudioTab(parsed.studioTab);
+    setSettingsSection(parsed.settingsSection);
+    if (parsed.repoId) setSelectedRepoId(parsed.repoId);
+    // Normalize legacy `/?pr=<id>` or `/` to canonical path cleanly without adding history entry
+    const canonical = buildAppUrl(parsed);
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (params.get("pr") || current === "/") {
+      window.history.replaceState({}, "", canonical);
     }
     setAuthHydrated(true);
   }, []);
@@ -194,7 +186,7 @@ export function WorkbenchApp() {
 
   // Global keyboard shortcuts: Cmd/Ctrl+K, T (AI drawer), [ (sidebar)
   useEffect(() => {
-    if (!token) return;
+    if (!authHydrated) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -220,7 +212,7 @@ export function WorkbenchApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [token]);
+  }, [authHydrated]);
 
   const authConfigQuery = useQuery({
     queryKey: ["auth-config"],
@@ -232,21 +224,25 @@ export function WorkbenchApp() {
     queryFn: () => api.getSetupStatus(),
   });
 
+  const meQuery = useQuery({
+    queryKey: ["me", token ?? "cookie"],
+    queryFn: async () => {
+      const sess = await api.getSession();
+      return sess.authenticated ? sess.user : null;
+    },
+    enabled: authHydrated,
+    retry: false,
+  });
+
+  const user = meQuery.data || undefined;
+  const isAuthed = Boolean(meQuery.isSuccess && user);
+
   const healthQuery = useQuery({
     queryKey: ["health"],
     queryFn: () => api.getHealth(),
     refetchInterval: 30_000,
-    enabled: Boolean(token),
+    enabled: isAuthed,
   });
-
-  const meQuery = useQuery({
-    queryKey: ["me", token],
-    queryFn: () => api.getMe(),
-    enabled: Boolean(token),
-  });
-
-  const user = meQuery.data;
-  const isAuthed = Boolean(token && meQuery.isSuccess && user);
   const userRole: UserRole = user?.role || "contributor";
   const isAdmin = isAuthed && userRole === "admin";
   const isMaintainerOrAdmin =
@@ -1131,7 +1127,7 @@ export function WorkbenchApp() {
     }
   };
 
-  if (!authHydrated || (token && meQuery.isLoading)) {
+  if (!authHydrated || meQuery.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-shell text-foreground">
         <MatrixLoader label={t("brand.loading")} />
@@ -1139,7 +1135,7 @@ export function WorkbenchApp() {
     );
   }
 
-  if (!token || !user) {
+  if (!isAuthed || !user) {
     const setupStatus = setupStatusQuery.data;
     if (
       setupStatus &&
@@ -1230,10 +1226,16 @@ export function WorkbenchApp() {
         onOpenCommandPalette={() => setCommandOpen(true)}
         onOpenPatDialog={() => setPatDialogOpen(true)}
         onSwitchPersona={handlePersonaLogin}
-        onSignOut={() => {
+        onSignOut={async () => {
+          try {
+            await api.logout();
+          } catch {
+            // Best-effort cookie clear; continue clearing client state.
+          }
           setStoredToken(null);
           setToken(null);
           qc.clear();
+          qc.setQueryData(["me", "cookie"], undefined);
         }}
       />
 

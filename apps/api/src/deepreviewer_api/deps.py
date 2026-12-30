@@ -213,6 +213,21 @@ async def get_current_user(
     return user
 
 
+async def get_optional_current_user(
+    request: Request,
+    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> User | None:
+    """Return the authenticated User if a valid cookie/Bearer credential is present, else None."""
+    try:
+        return await get_current_user(request, creds, container, session)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            return None
+        raise
+
+
 async def require_interactive_human_session(
     request: Request,
     user: Annotated[User, Depends(get_current_user)],

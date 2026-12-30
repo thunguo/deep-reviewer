@@ -63,12 +63,20 @@ async function proxyRequest(
     if (
       lower === "transfer-encoding" ||
       lower === "connection" ||
-      lower === "content-encoding"
+      lower === "content-encoding" ||
+      lower === "set-cookie"
     ) {
       return;
     }
     responseHeaders.set(key, value);
   });
+  const setCookies =
+    typeof upstream.headers.getSetCookie === "function"
+      ? upstream.headers.getSetCookie()
+      : [];
+  for (const cookie of setCookies) {
+    responseHeaders.append("set-cookie", cookie);
+  }
 
   return new NextResponse(upstream.body, {
     status: upstream.status,
