@@ -6,7 +6,9 @@ import {
   BarChart3,
   FolderGit2,
   GitPullRequest,
+  Globe,
   Inbox,
+  Keyboard,
   Moon,
   RefreshCw,
   Settings,
@@ -48,6 +50,8 @@ interface CommandPaletteProps {
   onReReview?: () => void;
   onToggleTrace: () => void;
   onToggleTheme: () => void;
+  onToggleLocale: () => void;
+  onOpenShortcuts: () => void;
 }
 
 function renderPaletteIcon(key: string) {
@@ -70,6 +74,10 @@ function renderPaletteIcon(key: string) {
       return <Sun className="h-4 w-4 text-muted-foreground" />;
     case "moon":
       return <Moon className="h-4 w-4 text-muted-foreground" />;
+    case "globe":
+      return <Globe className="h-4 w-4 text-muted-foreground" />;
+    case "keyboard":
+      return <Keyboard className="h-4 w-4 text-muted-foreground" />;
     default:
       return <GitPullRequest className="h-4 w-4 text-muted-foreground" />;
   }
@@ -89,6 +97,8 @@ export function CommandPalette({
   onReReview,
   onToggleTrace,
   onToggleTheme,
+  onToggleLocale,
+  onOpenShortcuts,
 }: CommandPaletteProps) {
   const { locale, t } = useI18n();
 
@@ -239,6 +249,27 @@ export function CommandPalette({
         action: onToggleTheme,
       },
     });
+    out.push({
+      id: "act:locale",
+      label: `${t("v31.shell.switchLanguage")}: ${locale === "zh-CN" ? "English" : "中文"}`,
+      auxiliaryData: {
+        group: t("cmd.navAndActions"),
+        kind: "action",
+        iconKey: "globe",
+        action: onToggleLocale,
+      },
+    });
+    out.push({
+      id: "act:shortcuts",
+      label: t("v31.shell.shortcuts"),
+      auxiliaryData: {
+        group: t("cmd.navAndActions"),
+        kind: "action",
+        iconKey: "keyboard",
+        badge: "?",
+        action: onOpenShortcuts,
+      },
+    });
 
     return out;
   }, [
@@ -255,6 +286,8 @@ export function CommandPalette({
     onReReview,
     onToggleTrace,
     onToggleTheme,
+    onToggleLocale,
+    onOpenShortcuts,
   ]);
 
   const itemMap = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);

@@ -8,14 +8,18 @@ import {
   Globe,
   Inbox,
   KeyRound,
+  Keyboard,
   LogOut,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Settings,
   Sun,
   UserCheck,
 } from "lucide-react";
 import { AppShell as AstryxAppShell } from "@astryxdesign/core/AppShell";
+import { Avatar } from "@astryxdesign/core/Avatar";
 import { Button } from "@astryxdesign/core/Button";
 import {
   DropdownMenu,
@@ -85,6 +89,7 @@ export interface ReviewOSShellProps {
   darkTheme: boolean;
   onToggleTheme: () => void;
   onOpenCommandPalette: () => void;
+  onOpenShortcuts: () => void;
   onOpenPatDialog: () => void;
   onSwitchPersona: (login: string, name: string) => void;
   onSignOut: () => void;
@@ -107,6 +112,7 @@ export function ReviewOSShell({
   darkTheme,
   onToggleTheme,
   onOpenCommandPalette,
+  onOpenShortcuts,
   onOpenPatDialog,
   onSwitchPersona,
   onSignOut,
@@ -136,13 +142,123 @@ export function ReviewOSShell({
   const primaryRepo = repositories[0]?.full_name || prs[0]?.repository_full_name || "";
   const repoPerm = (primaryRepo && user?.github_repo_permissions?.[primaryRepo]) || "read";
 
+  const renderUserMenu = (isCompact: boolean) => {
+    if (!user) return null;
+    return (
+      <DropdownMenu
+        placement="above"
+        alignment="start"
+        menuWidth={248}
+        renderTrigger={(triggerProps) =>
+          isCompact ? (
+            <button
+              {...triggerProps}
+              type="button"
+              aria-label={`@${user.github_login}`}
+              title={`@${user.github_login} · ${roleMeta.label}`}
+              className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-accent"
+            >
+              <Avatar name={user.github_login} size={24} />
+              <span className="absolute -bottom-0.5 -right-0.5">
+                <StatusDot
+                  variant={isHealthy ? "success" : "error"}
+                  label={isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")}
+                />
+              </span>
+            </button>
+          ) : (
+            <button
+              {...triggerProps}
+              type="button"
+              className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-accent"
+            >
+              <Avatar name={user.github_login} size={24} />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="truncate font-mono-code text-xs font-medium text-foreground">
+                    @{user.github_login}
+                  </span>
+                  <StatusDot
+                    variant={isHealthy ? "success" : "error"}
+                    label={isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")}
+                  />
+                </span>
+                <span className="block truncate text-[11px] text-muted-foreground tabular-nums">
+                  {roleMeta.label} · {repoPerm}
+                  {dailyBudgetPct !== null ? ` · ${dailyBudgetPct}%` : ""}
+                </span>
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            </button>
+          )
+        }
+      >
+        <DropdownMenuItem
+          label={isHealthy ? `${t("nav.healthOk")} · v3.1` : `${t("nav.healthDegraded")} · v3.1`}
+          description={
+            dailyBudgetPct !== null ? `Budget ${dailyBudgetPct}%` : undefined
+          }
+          icon={
+            <StatusDot
+              variant={isHealthy ? "success" : "error"}
+              label={isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")}
+            />
+          }
+          isDisabled
+        />
+        <DropdownMenuDivider />
+        <DropdownMenuItem
+          label={darkTheme ? t("cmd.switchLight") : t("cmd.switchDark")}
+          icon={darkTheme ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          onClick={onToggleTheme}
+        />
+        <DropdownMenuItem
+          label={`${t("v31.shell.switchLanguage")}: ${locale === "zh-CN" ? "English" : "中文"}`}
+          icon={<Globe className="h-3.5 w-3.5" />}
+          onClick={toggleLocale}
+        />
+        <DropdownMenuItem
+          label={t("v31.shell.shortcuts")}
+          icon={<Keyboard className="h-3.5 w-3.5" />}
+          onClick={onOpenShortcuts}
+        />
+        <DropdownMenuItem
+          label={`${t("nav.patMenu")} (${user.has_personal_pat ? t("nav.patBound") : t("nav.patUnbound")})`}
+          icon={<KeyRound className="h-3.5 w-3.5" />}
+          onClick={onOpenPatDialog}
+        />
+        {devAccounts.length > 0 && (
+          <>
+            <DropdownMenuDivider />
+            {devAccounts.map((acc) => (
+              <DropdownMenuItem
+                key={acc.github_login}
+                label={`@${acc.github_login}`}
+                description={getRoleMeta(acc.role, locale).label}
+                icon={<UserCheck className="h-3.5 w-3.5" />}
+                isDisabled={acc.github_login === user.github_login}
+                onClick={() => onSwitchPersona(acc.github_login, acc.name)}
+              />
+            ))}
+          </>
+        )}
+        <DropdownMenuDivider />
+        <DropdownMenuItem
+          label={t("common.signOut")}
+          icon={<LogOut className="h-3.5 w-3.5" />}
+          variant="destructive"
+          onClick={onSignOut}
+        />
+      </DropdownMenu>
+    );
+  };
+
   const sideNavElement = (
     <SideNav
       collapsible={{
         isCollapsed: collapsed,
         onCollapsedChange: () => onToggleCollapse(),
-        hasButton: true,
-        buttonLabel: t("nav.collapseSidebarLabel"),
+        hasButton: false,
       }}
       header={
         <SideNavHeading
@@ -151,6 +267,19 @@ export function ReviewOSShell({
             <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-card text-foreground">
               <DeepReviewerLogoMark size={15} />
             </span>
+          }
+          headerEndContent={
+            !collapsed ? (
+              <Button
+                isIconOnly
+                variant="ghost"
+                size="sm"
+                label={t("v31.shell.collapseSidebar")}
+                tooltip={t("v31.shell.collapseSidebar")}
+                icon={<PanelLeftClose className="h-3.5 w-3.5 text-muted-foreground" />}
+                onClick={onToggleCollapse}
+              />
+            ) : undefined
           }
         />
       }
@@ -161,7 +290,7 @@ export function ReviewOSShell({
               type="button"
               onClick={onOpenCommandPalette}
               aria-label={t("nav.searchShortcut")}
-              className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border/80 bg-background/60 px-2.5 text-xs text-muted-foreground transition-colors hover:border-[var(--border-strong)] hover:text-foreground"
+              className="flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border/80 bg-background/70 px-2.5 text-xs text-muted-foreground transition-colors hover:border-[var(--border-strong)] hover:text-foreground"
             >
               <span className="flex items-center gap-2 truncate">
                 <Search className="h-3.5 w-3.5 shrink-0" />
@@ -171,7 +300,16 @@ export function ReviewOSShell({
             </button>
           </div>
         ) : (
-          <div className="flex justify-center">
+          <div className="flex flex-col items-center gap-1">
+            <Button
+              isIconOnly
+              variant="ghost"
+              size="sm"
+              label={t("v31.shell.expandSidebar")}
+              tooltip={t("v31.shell.expandSidebar")}
+              icon={<PanelLeftOpen className="h-4 w-4 text-muted-foreground" />}
+              onClick={onToggleCollapse}
+            />
             <Button
               isIconOnly
               variant="ghost"
@@ -186,8 +324,7 @@ export function ReviewOSShell({
       }
       footer={
         !collapsed ? (
-          <div className="space-y-1.5 border-t border-border/60 pt-2">
-            {/* Instance Settings lives cleanly in the footer (Linear / Raycast pattern) */}
+          <div className="space-y-1.5 border-t border-border/70 pt-2">
             {isViewAllowedForRole("settings", role) && (
               <SideNavItem
                 label={t("v3.nav.settings")}
@@ -196,107 +333,10 @@ export function ReviewOSShell({
                 onClick={() => onSelectView("settings")}
               />
             )}
-
-            {/* Quiet Health + Budget Hairline */}
-            <div className="flex items-center justify-between px-2.5 py-1 text-[11px] text-muted-foreground">
-              <span className="flex items-center gap-2">
-                <StatusDot
-                  variant={isHealthy ? "success" : "error"}
-                  label={isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")}
-                />
-                <span>{isHealthy ? t("nav.healthOk") : t("nav.healthDegraded")}</span>
-              </span>
-              <span className="font-mono-code tabular-nums opacity-75">
-                {dailyBudgetPct !== null ? `${dailyBudgetPct}%` : "v3.0"}
-              </span>
-            </div>
-
-            {/* User Profile + Locale / Theme Controls */}
-            <div className="flex items-center justify-between gap-1 px-1">
-              {user && (
-                <DropdownMenu
-                  placement="above"
-                  alignment="start"
-                  menuWidth={240}
-                  renderTrigger={(triggerProps) => (
-                    <button
-                      {...triggerProps}
-                      type="button"
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-accent"
-                    >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-secondary font-mono-code text-[11px] font-semibold uppercase text-foreground">
-                        {user.github_login.slice(0, 1)}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-mono-code text-xs font-medium text-foreground">
-                          @{user.github_login}
-                        </span>
-                        <span className="block truncate text-[10.5px] text-muted-foreground">
-                          {roleMeta.label} · {repoPerm}
-                        </span>
-                      </span>
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    </button>
-                  )}
-                >
-                  <DropdownMenuItem
-                    label={`${t("nav.patMenu")} (${user.has_personal_pat ? t("nav.patBound") : t("nav.patUnbound")})`}
-                    icon={<KeyRound className="h-3.5 w-3.5" />}
-                    onClick={onOpenPatDialog}
-                  />
-                  {devAccounts.length > 0 && (
-                    <>
-                      <DropdownMenuDivider />
-                      {devAccounts.map((acc) => (
-                        <DropdownMenuItem
-                          key={acc.github_login}
-                          label={`@${acc.github_login}`}
-                          description={getRoleMeta(acc.role, locale).label}
-                          icon={<UserCheck className="h-3.5 w-3.5" />}
-                          isDisabled={acc.github_login === user.github_login}
-                          onClick={() => onSwitchPersona(acc.github_login, acc.name)}
-                        />
-                      ))}
-                    </>
-                  )}
-                  <DropdownMenuDivider />
-                  <DropdownMenuItem
-                    label={t("common.signOut")}
-                    icon={<LogOut className="h-3.5 w-3.5" />}
-                    variant="destructive"
-                    onClick={onSignOut}
-                  />
-                </DropdownMenu>
-              )}
-
-              <Button
-                isIconOnly
-                variant="ghost"
-                size="sm"
-                label={t("common.language")}
-                tooltip={locale === "zh-CN" ? "Switch to English" : "切换为中文"}
-                icon={<Globe className="h-3.5 w-3.5" />}
-                onClick={toggleLocale}
-              />
-              <Button
-                isIconOnly
-                variant="ghost"
-                size="sm"
-                label={t("common.toggleTheme")}
-                tooltip={darkTheme ? t("cmd.switchLight") : t("cmd.switchDark")}
-                icon={
-                  darkTheme ? (
-                    <Sun className="h-3.5 w-3.5" />
-                  ) : (
-                    <Moon className="h-3.5 w-3.5" />
-                  )
-                }
-                onClick={onToggleTheme}
-              />
-            </div>
+            <div className="px-0.5 pt-0.5">{renderUserMenu(false)}</div>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-1 border-t border-border/60 pt-2">
+          <div className="flex flex-col items-center gap-1.5 border-t border-border/70 pt-2">
             {isViewAllowedForRole("settings", role) && (
               <Button
                 isIconOnly
@@ -308,17 +348,7 @@ export function ReviewOSShell({
                 onClick={() => onSelectView("settings")}
               />
             )}
-            <Button
-              isIconOnly
-              variant="ghost"
-              size="sm"
-              label={t("common.toggleTheme")}
-              tooltip={darkTheme ? t("cmd.switchLight") : t("cmd.switchDark")}
-              icon={
-                darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />
-              }
-              onClick={onToggleTheme}
-            />
+            {renderUserMenu(true)}
           </div>
         )
       }
@@ -365,10 +395,10 @@ export function ReviewOSShell({
         )}
       </SideNavSection>
 
-      {/* Active PR Quick-Jump (only when expanded) */}
+      {/* Active PR Quick-Jump (capped to 4 compact entries when expanded) */}
       {!collapsed && prs.length > 0 && (
         <SideNavSection title={t("nav.recentPrs")}>
-          {prs.slice(0, 5).map((pr) => {
+          {prs.slice(0, 4).map((pr) => {
             const sm = getStageMeta(pr.review_stage, locale);
             const dotVariant: "success" | "warning" | "error" | "accent" | "neutral" =
               sm.tone === "emerald"

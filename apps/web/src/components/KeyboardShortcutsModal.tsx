@@ -1,12 +1,19 @@
 "use client";
 
-import { Keyboard, X } from "lucide-react";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
+import { Kbd } from "@astryxdesign/core/Kbd";
+import { List, ListItem } from "@astryxdesign/core/List";
+import { Text } from "@astryxdesign/core/Text";
 import { useI18n } from "@/lib/i18n";
-import { Button } from "@/components/ui/button";
 
 interface KeyboardShortcutsModalProps {
   open: boolean;
   onClose: () => void;
+}
+
+interface ShortcutGroup {
+  title: string;
+  items: { keys: string; label: string }[];
 }
 
 export function KeyboardShortcutsModal({
@@ -14,74 +21,81 @@ export function KeyboardShortcutsModal({
   onClose,
 }: KeyboardShortcutsModalProps) {
   const { t } = useI18n();
-  if (!open) return null;
 
-  const rows: { keys: string[]; label: string }[] = [
-    { keys: ["j"], label: t("studio.shortcutNext") },
-    { keys: ["k"], label: t("studio.shortcutPrev") },
-    { keys: ["x"], label: t("studio.shortcutSelect") },
-    { keys: ["a"], label: t("studio.shortcutAddress") },
-    { keys: ["1", "2", "3", "4"], label: t("studio.shortcutTabs") },
-    { keys: ["c"], label: t("studio.shortcutCopy") },
-    { keys: ["t"], label: t("studio.shortcutTrace") },
-    { keys: ["⌘", "K"], label: t("studio.shortcutCmd") },
-    { keys: ["?"], label: t("studio.shortcutHelp") },
-    { keys: ["Esc"], label: t("studio.shortcutEsc") },
+  const groups: ShortcutGroup[] = [
+    {
+      title: t("v31.shortcuts.groupGlobal"),
+      items: [
+        { keys: "⌘K", label: t("studio.shortcutCmd") },
+        { keys: "[", label: t("v31.shortcuts.toggleSidebar") },
+        { keys: "t", label: t("studio.shortcutTrace") },
+        { keys: "?", label: t("studio.shortcutHelp") },
+        { keys: "Esc", label: t("studio.shortcutEsc") },
+      ],
+    },
+    {
+      title: t("v31.shortcuts.groupInbox"),
+      items: [
+        { keys: "j", label: t("studio.shortcutNext") },
+        { keys: "k", label: t("studio.shortcutPrev") },
+        { keys: "Enter", label: t("v31.shortcuts.openDeepReview") },
+        { keys: "x", label: t("studio.shortcutSelect") },
+      ],
+    },
+    {
+      title: t("v31.shortcuts.groupStudio"),
+      items: [
+        { keys: "a", label: t("studio.shortcutAddress") },
+        { keys: "c", label: t("studio.shortcutCopy") },
+        { keys: "1 / 2", label: t("studio.shortcutTabs") },
+      ],
+    },
   ];
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("studio.shortcutsTitle")}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 backdrop-blur-[2px]"
-      onClick={onClose}
+    <Dialog
+      isOpen={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      width={500}
+      padding={5}
     >
-      <div
-        className="surface-floating w-full max-w-md overflow-hidden rounded-xl border border-border bg-background text-foreground shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <Keyboard className="h-4 w-4 text-[var(--ai-accent)]" />
-            <h2 className="text-sm font-semibold">{t("studio.shortcutsTitle")}</h2>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={onClose}
-            aria-label={t("common.close")}
-          >
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
+      <div className="space-y-4">
+        <DialogHeader
+          title={t("studio.shortcutsTitle")}
+          onOpenChange={(next) => {
+            if (!next) onClose();
+          }}
+        />
 
-        <div className="divide-y divide-border/60 px-5 py-2">
-          {rows.map((row) => (
-            <div
-              key={row.label}
-              className="flex items-center justify-between gap-4 py-2.5 text-[13px]"
-            >
-              <span className="text-muted-foreground">{row.label}</span>
-              <span className="flex shrink-0 items-center gap-1">
-                {row.keys.map((k) => (
-                  <kbd
-                    key={k}
-                    className="inline-flex min-w-[24px] items-center justify-center rounded border border-border bg-secondary px-1.5 py-0.5 font-mono-code text-[11px] font-medium text-foreground"
-                  >
-                    {k}
-                  </kbd>
+        <div className="space-y-4">
+          {groups.map((group) => (
+            <div key={group.title} className="space-y-1">
+              <div className="px-1">
+                <Text type="label" color="secondary">
+                  {group.title}
+                </Text>
+              </div>
+              <List density="compact" hasDividers edge="flush">
+                {group.items.map((item) => (
+                  <ListItem
+                    key={`${group.title}-${item.keys}`}
+                    label={item.label}
+                    endContent={<Kbd keys={item.keys} />}
+                  />
                 ))}
-              </span>
+              </List>
             </div>
           ))}
         </div>
 
-        <div className="border-t border-border bg-card/40 px-5 py-2.5 text-xs text-muted-foreground">
-          {t("studio.shortcutsHint")}
+        <div className="border-t border-border pt-3">
+          <Text type="supporting" color="secondary">
+            {t("studio.shortcutsHint")}
+          </Text>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

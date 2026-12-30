@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Sun,
 } from "lucide-react";
+import { Avatar } from "@astryxdesign/core/Avatar";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -202,12 +203,10 @@ export function LoginScreen({
                         type="button"
                         disabled={isBusy}
                         onClick={() => onPersonaLogin(acc.github_login, acc.name)}
-                        className="group flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-background px-3.5 py-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-accent disabled:opacity-50 cursor-pointer"
+                        className="group flex w-full items-center justify-between gap-3 rounded-lg border border-border bg-background px-3 py-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-accent disabled:opacity-50 cursor-pointer"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary font-mono-code text-xs font-semibold uppercase text-foreground">
-                            {acc.github_login.slice(0, 1)}
-                          </span>
+                          <Avatar name={acc.github_login} size={28} />
                           <span className="truncate font-mono-code text-sm font-medium text-foreground">
                             @{acc.github_login}
                           </span>

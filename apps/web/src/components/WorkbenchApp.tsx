@@ -13,11 +13,11 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@astryxdesign/core/Button";
 import type { FindingResolutionStatus, UserRole } from "@/lib/types";
 import { api, getStoredToken, setStoredToken } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { useNotify } from "@/lib/notify";
 import { useThemeMode } from "@/lib/theme-mode";
 import { getRoleMeta, getVerdictMeta } from "@/lib/format";
 import {
@@ -40,12 +40,14 @@ import { InstanceSettingsView } from "@/views/settings/InstanceSettingsView";
 import { AnalyticsDashboard } from "@/components/AnalyticsDashboard";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { GitHubPATDialog } from "@/components/GitHubPATDialog";
+import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { LoginScreen } from "@/components/LoginScreen";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
 
 export function WorkbenchApp() {
   const qc = useQueryClient();
   const { locale, setLocale, toggleLocale, t } = useI18n();
+  const toast = useNotify();
   const { darkTheme, toggleTheme } = useThemeMode();
   const [token, setToken] = useState<string | null>(null);
   const [authHydrated, setAuthHydrated] = useState(false);
@@ -71,6 +73,7 @@ export function WorkbenchApp() {
   const [preZenSidebarCollapsed, setPreZenSidebarCollapsed] = useState(false);
   const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [patDialogOpen, setPatDialogOpen] = useState(false);
 
   const navigateTo = useCallback(
@@ -227,6 +230,8 @@ export function WorkbenchApp() {
         setTraceDrawerOpen((v) => !v);
       } else if (e.key === "[") {
         setSidebarCollapsed((v) => !v);
+      } else if (e.key === "?") {
+        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1249,6 +1254,7 @@ export function WorkbenchApp() {
       darkTheme={darkTheme}
       onToggleTheme={toggleTheme}
       onOpenCommandPalette={() => setCommandOpen(true)}
+      onOpenShortcuts={() => setShortcutsOpen(true)}
       onOpenPatDialog={() => setPatDialogOpen(true)}
       onSwitchPersona={handlePersonaLogin}
       onSignOut={async () => {
@@ -1576,6 +1582,13 @@ export function WorkbenchApp() {
         }
         onToggleTrace={() => setTraceDrawerOpen((v) => !v)}
         onToggleTheme={toggleTheme}
+        onToggleLocale={toggleLocale}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
     </ReviewOSShell>
   );

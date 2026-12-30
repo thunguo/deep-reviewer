@@ -29,6 +29,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { useNotify } from "@/lib/notify";
 import type { LLMProviderPresetItem, SetupStatusData } from "@/lib/types";
 import { DeepReviewerLogoMark } from "@/shell/ReviewOSShell";
 
@@ -48,6 +49,7 @@ export function OnboardingWizard({
   onCompleted,
 }: OnboardingWizardProps) {
   const { locale, toggleLocale, t } = useI18n();
+  const notify = useNotify();
   const [step, setStep] = useState<StepNumber>(1);
   const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
   const [setupToken, setSetupToken] = useState("");
@@ -76,7 +78,7 @@ export function OnboardingWizard({
   }, []);
 
   const activePreset = presets.find((p) => p.id === providerPreset);
-  const versionLabel = `v${setupStatus?.version || "2.0.0"}`;
+  const versionLabel = `v${setupStatus?.version || "3.1.0"}`;
 
   function selectPreset(id: string) {
     setProviderPreset(id);
@@ -96,17 +98,16 @@ export function OnboardingWizard({
         base_url: llmBaseUrl.trim() || undefined,
         api_key: llmApiKey.trim(),
       });
-      setLlmTestResult({
-        ok: res.ok,
-        message: res.ok
-          ? t("onboarding.testSuccess", { ms: res.latency_ms })
-          : res.detail || t("onboarding.testFailed"),
-      });
+      const msg = res.ok
+        ? t("onboarding.testSuccess", { ms: res.latency_ms })
+        : res.detail || t("onboarding.testFailed");
+      setLlmTestResult({ ok: res.ok, message: msg });
+      if (res.ok) notify.success(msg, { uniqueID: "onboarding-llm-test" });
+      else notify.error(msg, { uniqueID: "onboarding-llm-test" });
     } catch (err) {
-      setLlmTestResult({
-        ok: false,
-        message: err instanceof Error ? err.message : t("onboarding.testFailed"),
-      });
+      const msg = err instanceof Error ? err.message : t("onboarding.testFailed");
+      setLlmTestResult({ ok: false, message: msg });
+      notify.error(msg, { uniqueID: "onboarding-llm-test" });
     } finally {
       setTestingLlm(false);
     }
