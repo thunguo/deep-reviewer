@@ -37,6 +37,69 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override DATABASE_URL for migration target.",
     )
 
+    mcp_cmd = sub.add_parser(
+        "mcp",
+        help="Start the DeepReviewer stdio MCP Server for Cursor, Claude Code, Antigravity, or Windsurf.",
+    )
+    mcp_cmd.add_argument(
+        "--path",
+        default=".",
+        help="Default local Git repository path for local rules & diff reviews (default: current directory).",
+    )
+    mcp_cmd.add_argument(
+        "--url",
+        default=None,
+        help="Optional remote DeepReviewer instance URL (or set DEEPREVIEWER_URL).",
+    )
+    mcp_cmd.add_argument(
+        "--token",
+        default=None,
+        help="Optional Personal API Token drv_... (or set DEEPREVIEWER_API_TOKEN).",
+    )
+
+    inst_hooks = sub.add_parser(
+        "install-hooks",
+        help="Non-destructively install a $0 deterministic DeepReviewer Git hook (default: pre-commit).",
+    )
+    inst_hooks.add_argument(
+        "--path",
+        default=".",
+        help="Path to the target Git repository (default: current directory).",
+    )
+    inst_hooks.add_argument(
+        "--hook",
+        choices=("pre-commit", "pre-push"),
+        default="pre-commit",
+        help="Git hook stage to install (default: pre-commit).",
+    )
+    inst_hooks.add_argument(
+        "--fail-on",
+        choices=("p0", "p1", "p2", "none"),
+        default="p0",
+        help="Severity threshold that blocks commit/push (default: p0).",
+    )
+    inst_hooks.add_argument(
+        "--preflight",
+        action="store_true",
+        help="Also run local language pre-flight checks inside the hook.",
+    )
+
+    uninst_hooks = sub.add_parser(
+        "uninstall-hooks",
+        help="Cleanly remove DeepReviewer's marker block from Git hooks without harming existing hooks.",
+    )
+    uninst_hooks.add_argument(
+        "--path",
+        default=".",
+        help="Path to the target Git repository (default: current directory).",
+    )
+    uninst_hooks.add_argument(
+        "--hook",
+        choices=("pre-commit", "pre-push", "all"),
+        default="all",
+        help="Git hook stage to uninstall (default: all).",
+    )
+
     rev = sub.add_parser(
         "review",
         help="Review local git changes (working tree, --staged, or --base <ref>) with $0 deterministic audit + optional LLM.",
@@ -137,6 +200,35 @@ def main(argv: list[str] | None = None) -> int:
             f"Safe migration complete: previous={res.previous_revision or 'none'}, "
             f"stamped={res.stamped_baseline or 'none'}, current={res.current_revision}"
         )
+        return 0
+    if args.command == "mcp":
+        from reviewer_core.cli.mcp_server import run_mcp_stdio_server
+
+        return run_mcp_stdio_server(
+            default_repo_path=args.path,
+            remote_url=args.url,
+            api_token=args.token,
+        )
+    if args.command == "install-hooks":
+        from reviewer_core.cli.git_hooks import install_git_hook
+
+        hook_res = install_git_hook(
+            Path(args.path),
+            hook_name=args.hook,
+            fail_on=args.fail_on,
+            preflight=bool(args.preflight),
+        )
+        preserved_msg = " (existing hook preserved)" if hook_res.preserved_existing else ""
+        print(
+            f"DeepReviewer {hook_res.hook_name} hook {hook_res.action} at {hook_res.hook_path}{preserved_msg}"
+        )
+        return 0
+    if args.command == "uninstall-hooks":
+        from reviewer_core.cli.git_hooks import uninstall_git_hook
+
+        results = uninstall_git_hook(Path(args.path), hook_name=args.hook)
+        for item in results:
+            print(f"{item.hook_name}: {item.action} ({item.hook_path})")
         return 0
     if args.command != "review":
         parser.print_help()
