@@ -1291,6 +1291,10 @@ export function ReviewStudio({
                   <QuietBadge tone="scarlet" dot>
                     {t("studio.reviewFailed")}
                   </QuietBadge>
+                ) : isRunCancelled ? (
+                  <QuietBadge tone="amber" dot>
+                    {t("studio.statusCancelled")}
+                  </QuietBadge>
                 ) : (
                   <QuietBadge tone={verdict.tone} dot>
                     {verdict.label}

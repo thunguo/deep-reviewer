@@ -542,6 +542,7 @@ export const zhCN = {
   "studio.retryReview": "重新发起审查",
   "studio.cancelReview": "取消审查",
   "studio.cancelling": "取消中...",
+  "studio.statusCancelled": "已取消",
   "studio.cancelledTitle": "本轮 AI 审查已取消",
   "studio.cancelledDesc": "该审查任务在完成前已被手动取消，关联的活跃沙箱已自动挂起回收。",
   "studio.cancelSuccess": "已取消正在运行的审查任务，并挂起活跃沙箱。",

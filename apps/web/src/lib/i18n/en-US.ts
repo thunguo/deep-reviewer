@@ -544,6 +544,7 @@ export const enUS: Record<I18nKey, string> = {
   "studio.retryReview": "Retry Review",
   "studio.cancelReview": "Cancel Review",
   "studio.cancelling": "Cancelling...",
+  "studio.statusCancelled": "Cancelled",
   "studio.cancelledTitle": "AI Review Cancelled",
   "studio.cancelledDesc": "This review run was cancelled before completion. Any active sandbox workspace has been suspended.",
   "studio.cancelSuccess": "Review run cancelled and active sandbox suspended.",
