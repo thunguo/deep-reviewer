@@ -7,7 +7,7 @@ import logging
 import signal
 
 from reviewer_core.agent import ReviewPipelineOrchestrator
-from reviewer_core.config import get_settings
+from reviewer_core.config import get_settings, validate_production_secrets
 from reviewer_core.observability import TraceEventBus
 from reviewer_core.persistence import DatabaseManager, LangGraphPersistence
 from reviewer_core.sandbox import (
@@ -19,6 +19,7 @@ from reviewer_core.security import TokenCipher
 
 from deepreviewer_worker.workflows import DBOSRuntimeController, PatrolService
 from pack_sdk import PackRegistry
+from reviewer_core import __version__ as DEEPRV_VERSION
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 async def run_worker() -> None:
     settings = get_settings()
+    validate_production_secrets(settings)
     db = DatabaseManager(settings.database_url)
     await db.create_tables()
     persistence = LangGraphPersistence(settings.langgraph_pg_uri)
@@ -74,7 +76,8 @@ async def run_worker() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop_event.set)
     logger.info(
-        "DeepReviewer DBOS Worker running (driver=%s, auto_review=%s, cron=%s). Waiting for tasks...",
+        "DeepReviewer DBOS Worker v%s running (driver=%s, auto_review=%s, cron=%s). Waiting for tasks...",
+        DEEPRV_VERSION,
         settings.sandbox_driver,
         settings.auto_review_enabled,
         settings.auto_review_cron,

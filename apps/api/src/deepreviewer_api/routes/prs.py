@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from reviewer_core.agent import (
     ModelRouterFactory,
     apply_pr_terminal_state,
@@ -91,6 +91,7 @@ from deepreviewer_api.deps import (
     resolve_user_own_github_repo_permission,
 )
 from deepreviewer_api.publish_arbiter import PUBLISH_ARBITER
+from deepreviewer_api.rate_limit import enforce_llm_rate_limit
 from deepreviewer_api.routes.reviews import _serialize_finding, _serialize_workspace
 from deepreviewer_api.schemas.api import (
     ApprovePullRequestPayload,
@@ -1576,6 +1577,7 @@ async def trigger_proactive_auto_review_scan(
 @router.post("/batch-review")
 async def batch_review_pull_requests(
     payload: BatchReviewPullRequestsPayload,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -1618,6 +1620,7 @@ async def batch_review_pull_requests(
         try:
             resp = await start_or_rereview_pull_request(
                 pr_id=pid,
+                request=request,
                 user=user,
                 container=container,
                 session=session,
@@ -2234,12 +2237,20 @@ async def _execute_review_in_background(
 @router.post("/{pr_id}/review")
 async def start_or_rereview_pull_request(
     pr_id: str,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     run_async: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Start initial AI review on an unreviewed PR, or run gated Re-Review when findings were handled or new commits exist."""
+    enforce_llm_rate_limit(
+        request,
+        user_id=user.id,
+        tier="heavy",
+        endpoint="pr_review",
+        limit_rpm=container.settings.llm_heavy_rpm,
+    )
     pr = await session.get(PullRequestRecord, pr_id)
     if pr is None:
         raise HTTPException(status_code=404, detail="Pull Request not found")
@@ -3333,11 +3344,19 @@ async def approve_pull_request_ci_workflows(
 @router.post("/{pr_id}/ci/diagnose")
 async def trigger_ci_diagnosis_for_pr(
     pr_id: str,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
     """Force re-run persisted AI CI failure diagnosis for a PR."""
+    enforce_llm_rate_limit(
+        request,
+        user_id=user.id,
+        tier="interactive",
+        endpoint="pr_ci_diagnose",
+        limit_rpm=container.settings.llm_interactive_rpm,
+    )
     pr = await session.get(PullRequestRecord, pr_id)
     if pr is None:
         raise HTTPException(status_code=404, detail="Pull Request not found")
@@ -3487,11 +3506,19 @@ async def generate_pr_conflict_resolution_draft(
 @router.post("/{pr_id}/digest")
 async def regenerate_pr_semantic_digest(
     pr_id: str,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
     """Force refresh the internal-only AI semantic digest (intent + semantic changes) for a PR."""
+    enforce_llm_rate_limit(
+        request,
+        user_id=user.id,
+        tier="interactive",
+        endpoint="pr_digest",
+        limit_rpm=container.settings.llm_interactive_rpm,
+    )
     pr = await session.get(PullRequestRecord, pr_id)
     if pr is None:
         raise HTTPException(status_code=404, detail="Pull Request not found")
@@ -3795,11 +3822,19 @@ def _build_grounded_specialist_answer(
 async def ask_deepagents_on_pull_request(
     pr_id: str,
     req: AskPullRequestQuestionPayload,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
     """Ask DeepAgents a follow-up question or CI failure diagnosis grounded in PR diff, CI checks, timeline, and Seata-Go SKILL.md pack."""
+    enforce_llm_rate_limit(
+        request,
+        user_id=user.id,
+        tier="interactive",
+        endpoint="pr_ask",
+        limit_rpm=container.settings.llm_interactive_rpm,
+    )
     pr = await session.get(PullRequestRecord, pr_id)
     if pr is None:
         raise HTTPException(status_code=404, detail="Pull Request not found")
@@ -4182,11 +4217,19 @@ async def draft_ai_reply_for_review_thread(
     pr_id: str,
     thread_id: str,
     req: DraftThreadReplyRequest,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
     """Generate a code-grounded AI draft reply in the repository's configured review_language (NEVER auto-posted)."""
+    enforce_llm_rate_limit(
+        request,
+        user_id=user.id,
+        tier="interactive",
+        endpoint="pr_draft_reply",
+        limit_rpm=container.settings.llm_interactive_rpm,
+    )
     pr = await session.get(PullRequestRecord, pr_id)
     if pr is None:
         raise HTTPException(status_code=404, detail="Pull Request not found")

@@ -181,6 +181,7 @@ class Repository(Base):
     sandbox_network_mode: Mapped[str] = mapped_column(String(16), default="bridge")
     sandbox_image_override: Mapped[str | None] = mapped_column(String(255), nullable=True)
     auto_review_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    commit_status_mode: Mapped[str] = mapped_column(String(24), default="off")
     webhook_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     encrypted_webhook_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     contributor_daily_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)

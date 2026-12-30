@@ -120,6 +120,8 @@ class Settings(BaseSettings):
     budget_alert_ratio: float = 0.8
     metrics_bearer_token: str = ""
     allow_private_webhook_targets: bool = False
+    llm_interactive_rpm: int = 12
+    llm_heavy_rpm: int = 6
 
     # Sandbox & Workspace Runtime
     sandbox_driver: Literal["docker_isolated_pod", "opensandbox", "local_worktree"] = "docker_isolated_pod"

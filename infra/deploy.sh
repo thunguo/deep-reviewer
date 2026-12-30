@@ -3,7 +3,7 @@
 # DeepReviewer Production Deployment & Update Script (Ubuntu / Debian)
 #
 # Usage:
-#   ./infra/deploy.sh [--rebuild-sandbox] [--setup-caddy] [--skip-web-build]
+#   ./infra/deploy.sh [--with-seata-sandbox] [--rebuild-sandbox] [--setup-caddy] [--skip-web-build]
 #
 # Prerequisites:
 #   - `.env` configured in repository root (chmod 600 .env)
@@ -17,13 +17,15 @@ APP_USER="${APP_USER:-$(id -un)}"
 USER_HOME="$(eval echo "~${APP_USER}")"
 export PATH="${USER_HOME}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 
+WITH_SEATA_SANDBOX=false
 REBUILD_SANDBOX=false
 SETUP_CADDY=false
 SKIP_WEB_BUILD=false
 
 for arg in "$@"; do
   case "$arg" in
-    --rebuild-sandbox) REBUILD_SANDBOX=true ;;
+    --with-seata-sandbox) WITH_SEATA_SANDBOX=true ;;
+    --rebuild-sandbox) WITH_SEATA_SANDBOX=true; REBUILD_SANDBOX=true ;;
     --setup-caddy) SETUP_CADDY=true ;;
     --skip-web-build) SKIP_WEB_BUILD=true ;;
     *) echo "Unknown option: $arg"; exit 1 ;;
@@ -109,11 +111,20 @@ for _ in $(seq 1 30); do
 done
 
 SANDBOX_IMAGE="deepreviewer/sandbox-seata-go:go1.20-go1.25"
-echo "==> [3/6] Ensuring Seata-Go isolated sandbox image (${SANDBOX_IMAGE})"
-if [[ "$REBUILD_SANDBOX" == "true" ]] || ! $DOCKER_CMD image inspect "${SANDBOX_IMAGE}" >/dev/null 2>&1; then
-  $DOCKER_CMD build -t "${SANDBOX_IMAGE}" -f packs/seata-go/Dockerfile.sandbox packs/seata-go
+echo "==> [3/6] Sandbox image check (adaptive language sandboxes are used by default)"
+if [[ "$WITH_SEATA_SANDBOX" == "true" ]]; then
+  if [[ -f "packs/seata-go/Dockerfile.sandbox" ]]; then
+    if [[ "$REBUILD_SANDBOX" == "true" ]] || ! $DOCKER_CMD image inspect "${SANDBOX_IMAGE}" >/dev/null 2>&1; then
+      echo "    Building optional Seata-Go sandbox image (${SANDBOX_IMAGE})..."
+      $DOCKER_CMD build -t "${SANDBOX_IMAGE}" -f packs/seata-go/Dockerfile.sandbox packs/seata-go
+    else
+      echo "    Seata-Go sandbox image already present (pass --rebuild-sandbox to rebuild)."
+    fi
+  else
+    echo "    Skipping optional Seata-Go sandbox build (packs/seata-go/Dockerfile.sandbox not found)."
+  fi
 else
-  echo "    Sandbox image already present (pass --rebuild-sandbox to rebuild)."
+  echo "    Skipping optional Seata-Go sandbox build (pass --with-seata-sandbox if needed)."
 fi
 
 echo "==> [4/6] Syncing Python 3.12 virtualenv & running safe Alembic migrations"
@@ -121,12 +132,11 @@ uv sync --python 3.12 --no-dev
 .venv/bin/python scripts/safe_migrate.py
 
 if [[ "$SKIP_WEB_BUILD" != "true" ]]; then
-  echo "==> [5/6] Building Next.js production bundle (NEXT_PUBLIC_API_BASE_URL=${API_BASE_URL})"
+  echo "==> [5/6] Building domain-agnostic Next.js production bundle (runtime /api/* proxy)"
   (
     cd "${APP_DIR}/apps/web"
     npm ci
     NODE_OPTIONS="--max-old-space-size=1024 --dns-result-order=ipv4first" \
-      NEXT_PUBLIC_API_BASE_URL="${API_BASE_URL}" \
       npm run build
   )
 else

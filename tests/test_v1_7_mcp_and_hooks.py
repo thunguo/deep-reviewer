@@ -54,9 +54,12 @@ async def test_mcp_server_registers_all_6_safe_tools_and_no_merge_or_publish(tmp
     assert tool_names == {
         "get_repo_rules",
         "review_local_changes",
+        "dry_run_checks",
+        "doctor_environment",
         "list_remote_prs",
         "get_pr_findings",
         "trigger_remote_review",
+        "cancel_remote_review",
         "submit_finding_feedback",
     }
     # Zero-Trust invariant: never expose merge / publish / approve tools

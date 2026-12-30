@@ -66,7 +66,7 @@ def test_version_deploy_workflow_and_chatops_parser() -> None:
 
 def test_alembic_0008_upgrade_and_downgrade_roundtrip() -> None:
     _reset_db()
-    res = run_safe_migrate(SA_V110, target_revision="head")
+    res = run_safe_migrate(SA_V110, target_revision="0008_v1_10_gitlab_refresh")
     assert res.current_revision == "0008_v1_10_gitlab_refresh"
 
     ini_path = resolve_alembic_ini()
@@ -74,7 +74,7 @@ def test_alembic_0008_upgrade_and_downgrade_roundtrip() -> None:
     cfg.set_main_option("sqlalchemy.url", SA_V110)
     command.downgrade(cfg, "0007_v1_9_sso_identities")
 
-    res_up = run_safe_migrate(SA_V110, target_revision="head")
+    res_up = run_safe_migrate(SA_V110, target_revision="0008_v1_10_gitlab_refresh")
     assert res_up.previous_revision == "0007_v1_9_sso_identities"
     assert res_up.current_revision == "0008_v1_10_gitlab_refresh"
 

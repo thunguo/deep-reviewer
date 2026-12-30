@@ -168,6 +168,27 @@ class GitHubForgeProvider:
             commit_id=commit_id,
         )
 
+    async def create_commit_status(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        *,
+        state: str,
+        context: str = "deepreviewer/review",
+        description: str = "",
+        target_url: str = "",
+    ) -> dict[str, Any]:
+        return await self._gateway.create_commit_status(
+            owner,
+            repo,
+            sha,
+            state=state,
+            context=context,
+            description=description,
+            target_url=target_url,
+        )
+
 
 def build_forge_provider(
     forge_type: str | None,

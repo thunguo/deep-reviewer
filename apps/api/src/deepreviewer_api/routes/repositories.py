@@ -44,6 +44,7 @@ def _serialize_repo(repo: Repository) -> dict[str, Any]:
         "sandbox_network_mode": repo.sandbox_network_mode or "bridge",
         "sandbox_image_override": repo.sandbox_image_override,
         "auto_review_enabled": bool(repo.auto_review_enabled),
+        "commit_status_mode": repo.commit_status_mode or "off",
         "webhook_enabled": bool(repo.webhook_enabled),
         "has_webhook_secret": bool(repo.encrypted_webhook_secret),
         "contributor_daily_limit": repo.contributor_daily_limit,
@@ -131,6 +132,7 @@ async def create_repository(
         sandbox_network_mode=req.sandbox_network_mode,
         sandbox_image_override=(req.sandbox_image_override or "").strip() or None,
         auto_review_enabled=req.auto_review_enabled,
+        commit_status_mode=req.commit_status_mode,
         webhook_enabled=req.webhook_enabled,
         encrypted_webhook_secret=enc_wh_secret,
         contributor_daily_limit=req.contributor_daily_limit,
@@ -186,6 +188,8 @@ async def update_repository(
         repo.sandbox_image_override = req.sandbox_image_override.strip() or None
     if req.auto_review_enabled is not None:
         repo.auto_review_enabled = req.auto_review_enabled
+    if req.commit_status_mode is not None:
+        repo.commit_status_mode = req.commit_status_mode
     if req.webhook_enabled is not None:
         repo.webhook_enabled = req.webhook_enabled
     if req.webhook_secret is not None and req.webhook_secret.strip():

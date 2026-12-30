@@ -3,11 +3,14 @@
 Mode 1 (Local-First, zero config):
   - `get_repo_rules`: Read `.deepreviewer/` pack/rubric/skills + `AGENTS.md`/`CLAUDE.md`.
   - `review_local_changes`: Run `$0` deterministic audit (or optional LLM audit) on local Git changes.
+  - `dry_run_checks`: Validate & test `.deepreviewer/checks.yaml` (or candidate YAML) at `$0` cost.
+  - `doctor_environment`: Diagnose Git, `.deepreviewer/`, hooks, LLM env, and optional remote server.
 
 Mode 2 (Optional Remote-Connected via `DEEPREVIEWER_URL` + `DEEPREVIEWER_API_TOKEN`):
   - `list_remote_prs`: List open PRs/MRs and verdicts from a DeepReviewer workbench.
   - `get_pr_findings`: Retrieve exact file:line findings & suggested fixes for IDE remediation.
   - `trigger_remote_review`: Enqueue an async DeepReviewer review run.
+  - `cancel_remote_review`: Cooperatively cancel an active/queued remote DeepReviewer run.
   - `submit_finding_feedback`: Mark a finding ADDRESSED / WONT_FIX / FALSE_POSITIVE / OPEN.
 
 Zero-Trust invariant: MCP NEVER exposes forge merge, approve, or public comment publishing tools.
@@ -21,11 +24,25 @@ from typing import Any, Literal
 
 import httpx
 from mcp.server.mcpserver import MCPServer
-from pack_sdk.checks_engine import load_checks_from_dir
+from pack_sdk.checks_engine import (
+    evaluate_policy_checks,
+    load_checks_from_dir,
+    parse_checks_yaml,
+)
+from pack_sdk.inline_suppression import (
+    extract_inline_suppressions,
+    filter_suppressed_findings,
+)
 from pack_sdk.loader import discover_repo_instructions, load_pack_from_dir
 
 from reviewer_core import __version__ as DEEPRV_VERSION
-from reviewer_core.cli.local_review import LocalReviewOptions, run_local_review
+from reviewer_core.cli.init_and_doctor import run_doctor
+from reviewer_core.cli.local_review import (
+    LocalReviewOptions,
+    collect_local_git_diff,
+    run_local_review,
+)
+from reviewer_core.github_gateway import parse_unified_diff
 
 
 def resolve_remote_connection(
@@ -303,6 +320,129 @@ class RemoteDeepReviewerClient:
             "response": data,
         }
 
+    async def cancel_review(self, run_id: str) -> dict[str, Any]:
+        async with self._client() as client:
+            resp = await client.post(f"/api/reviews/{run_id}/cancel")
+            resp.raise_for_status()
+            data = resp.json()
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "status": str(data.get("status") or "CANCELLED"),
+            "response": data,
+        }
+
+
+def execute_dry_run_checks(
+    repo_path: Path,
+    *,
+    diff_text: str | None = None,
+    checks_yaml: str | None = None,
+    staged: bool = False,
+    base_ref: str | None = None,
+) -> dict[str, Any]:
+    """Validate and execute `.deepreviewer/checks.yaml` (or candidate YAML) at $0 cost."""
+    root = repo_path.expanduser().resolve()
+    try:
+        if checks_yaml is not None and checks_yaml.strip():
+            policy = parse_checks_yaml(checks_yaml)
+            checks_source = "inline_yaml"
+        else:
+            loaded_policy, _raw = load_checks_from_dir(root)
+            checks_source = ".deepreviewer/checks.yaml"
+            if loaded_policy is None:
+                return {
+                    "ok": False,
+                    "valid_yaml": False,
+                    "validation_error": f"No `.deepreviewer/checks.yaml` found under {root}",
+                    "rules_count": 0,
+                    "files_scanned": 0,
+                    "findings": [],
+                    "suppressed_count": 0,
+                    "suppressed_findings": [],
+                }
+            policy = loaded_policy
+    except Exception as exc:
+        return {
+            "ok": False,
+            "valid_yaml": False,
+            "validation_error": str(exc),
+            "rules_count": 0,
+            "files_scanned": 0,
+            "findings": [],
+            "suppressed_count": 0,
+            "suppressed_findings": [],
+        }
+
+    raw_diff = ""
+    diff_source = "inline_diff"
+    if diff_text is not None and diff_text.strip():
+        raw_diff = diff_text[:500_000]
+    else:
+        try:
+            snap = collect_local_git_diff(root, staged=staged, base_ref=base_ref)
+            raw_diff = snap.diff_text
+            diff_source = snap.diff_mode
+        except Exception as exc:
+            return {
+                "ok": False,
+                "valid_yaml": True,
+                "validation_error": str(exc),
+                "rules_count": len([r for r in policy.checks if r.enabled]),
+                "files_scanned": 0,
+                "findings": [],
+                "suppressed_count": 0,
+                "suppressed_findings": [],
+            }
+
+    parsed_files = parse_unified_diff(raw_diff) if raw_diff.strip() else []
+    raw_findings = (
+        evaluate_policy_checks(policy, parsed_files=parsed_files) if parsed_files else []
+    )
+    directives = (
+        extract_inline_suppressions(parsed_files, repo_root=root if root.is_dir() else None)
+        if parsed_files
+        else {}
+    )
+    kept_findings, suppressed_records = filter_suppressed_findings(raw_findings, directives)
+
+    return {
+        "ok": True,
+        "valid_yaml": True,
+        "validation_error": None,
+        "checks_source": checks_source,
+        "diff_source": diff_source,
+        "rules_count": len([r for r in policy.checks if r.enabled]),
+        "files_scanned": len(parsed_files),
+        "findings": [
+            {
+                "rule_id": f.rule_id,
+                "severity": f.severity,
+                "category": f.category,
+                "title": f.title,
+                "message": f.message,
+                "file_path": f.file_path,
+                "line": f.line,
+                "suggestion": f.suggestion,
+            }
+            for f in kept_findings
+        ],
+        "suppressed_count": len(suppressed_records),
+        "suppressed_findings": suppressed_records,
+    }
+
+
+def execute_doctor_environment(
+    repo_path: Path,
+    *,
+    remote_url: str | None = None,
+    api_token: str | None = None,
+) -> dict[str, Any]:
+    """Run local + optional remote DeepReviewer diagnostics and return structured JSON."""
+    url, tok = resolve_remote_connection(remote_url, api_token)
+    report = run_doctor(repo_path.expanduser().resolve(), remote_url=url, api_token=tok)
+    return report.to_dict()
+
 
 def _unconfigured_remote_error() -> dict[str, Any]:
     return {
@@ -441,6 +581,55 @@ def build_mcp_server(
             return _unconfigured_remote_error()
         return await client.submit_finding_feedback(
             pr_id, finding_id, resolution_status=resolution_status, note=note
+        )
+
+    @server.tool(
+        description=(
+            "Cooperatively cancel a queued or running remote DeepReviewer review run "
+            "(requires DEEPREVIEWER_URL and DEEPREVIEWER_API_TOKEN)."
+        )
+    )
+    async def cancel_remote_review(run_id: str) -> dict[str, Any]:
+        client = _get_remote()
+        if client is None:
+            return _unconfigured_remote_error()
+        return await client.cancel_review(run_id)
+
+    @server.tool(
+        description=(
+            "Validate and dry-run `.deepreviewer/checks.yaml` (or candidate YAML) at $0 cost "
+            "against local Git changes or a provided unified diff, honoring `deepreviewer-ignore` "
+            "directives and the hard security floor."
+        )
+    )
+    def dry_run_checks(
+        path: str | None = None,
+        diff_text: str | None = None,
+        checks_yaml: str | None = None,
+        staged: bool = False,
+        base_ref: str | None = None,
+    ) -> dict[str, Any]:
+        target = Path(path).expanduser().resolve() if path else default_path
+        return execute_dry_run_checks(
+            target,
+            diff_text=diff_text,
+            checks_yaml=checks_yaml,
+            staged=staged,
+            base_ref=base_ref,
+        )
+
+    @server.tool(
+        description=(
+            "Run zero-DB environment and repository diagnostics (Git, ripgrep, Docker, "
+            "`.deepreviewer/` manifest & checks validity, Git hooks, LLM env, and optional remote health)."
+        )
+    )
+    def doctor_environment(path: str | None = None) -> dict[str, Any]:
+        target = Path(path).expanduser().resolve() if path else default_path
+        return execute_doctor_environment(
+            target,
+            remote_url=resolved_url,
+            api_token=resolved_token,
         )
 
     return server

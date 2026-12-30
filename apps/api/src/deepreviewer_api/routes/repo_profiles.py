@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pack_sdk.models import SkillPackManifest
 from pydantic import BaseModel, Field
 from reviewer_core.agent.model_router import ModelRouterFactory
@@ -42,6 +42,7 @@ from deepreviewer_api.deps import (
     is_maintainer_or_admin_user,
     require_admin,
 )
+from deepreviewer_api.rate_limit import enforce_llm_rate_limit
 from pack_sdk import (
     DEFAULT_CHECKS_YAML_TEMPLATE,
     evaluate_policy_checks,
@@ -213,10 +214,18 @@ async def get_repo_profile(
 async def bootstrap_repo_profile(
     repo_id: str,
     body: BootstrapRepoRequest,
+    request: Request,
     user: Annotated[User, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     container: Annotated[AppContainer, Depends(get_container)],
 ) -> dict[str, Any]:
+    enforce_llm_rate_limit(
+        request,
+        user_id=user.id,
+        tier="heavy",
+        endpoint="repo_bootstrap",
+        limit_rpm=container.settings.llm_heavy_rpm,
+    )
     repo = await _get_accessible_repo(session, user=user, repo_id=repo_id)
 
     ws = (

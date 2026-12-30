@@ -7,11 +7,16 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from reviewer_core.agent import check_contributor_daily_quota
 from reviewer_core.agent.finding_dedup import finding_overlaps_github_thread
 from reviewer_core.agent.language import resolve_review_language
-from reviewer_core.forge import derive_forge_web_base
+from reviewer_core.forge import (
+    derive_forge_web_base,
+    normalize_commit_status_mode,
+    report_commit_status_best_effort,
+    resolve_commit_status_from_publish,
+)
 from reviewer_core.github_gateway import parse_unified_diff
 from reviewer_core.persistence import (
     ConflictResolution,
@@ -47,6 +52,7 @@ from deepreviewer_api.deps import (
     resolve_user_own_github_repo_permission,
 )
 from deepreviewer_api.publish_arbiter import PUBLISH_ARBITER
+from deepreviewer_api.rate_limit import enforce_llm_rate_limit
 from deepreviewer_api.schemas.api import (
     FindingFeedbackRequest,
     PublishReviewRequest,
@@ -218,10 +224,18 @@ async def list_reviews(
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def trigger_review(
     req: TriggerReviewRequest,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
+    enforce_llm_rate_limit(
+        request,
+        user_id=user.id,
+        tier="heavy",
+        endpoint="trigger_review",
+        limit_rpm=container.settings.llm_heavy_rpm,
+    )
     repo = await session.get(Repository, req.repository_id)
     if repo is None or not can_view_repository(user, repo):
         raise HTTPException(status_code=404, detail="Repository not found")
@@ -653,6 +667,8 @@ async def publish_review_to_github(
         published_mode = f"authenticated_as_@{user.github_login}"
         github_review_id: int | None = None
         fallback_folded_inline = False
+        publish_forge_token: str | None = None
+        publish_api_base: str | None = repo.forge_api_base_url
 
         if (repo.forge_type or "github").strip().lower() == "gitlab":
             from reviewer_core.forge import GitLabForgeProvider
@@ -662,11 +678,13 @@ async def publish_review_to_github(
             gl_token, gl_base = await get_user_own_decrypted_gitlab_token(
                 user, container, session
             )
+            publish_forge_token = gl_token
+            publish_api_base = repo.forge_api_base_url or gl_base or None
             if gl_token:
                 try:
                     async with GitLabForgeProvider(
                         gl_token,
-                        api_base_url=repo.forge_api_base_url or gl_base or None,
+                        api_base_url=publish_api_base,
                         ca_bundle=container.settings.forge_ca_bundle or None,
                     ) as gl:
                         gl_resp = await gl.publish_review(
@@ -694,6 +712,8 @@ async def publish_review_to_github(
                 prefer_pat=True,
                 api_base_url=repo.forge_api_base_url,
             )
+            if gw is not None:
+                publish_forge_token = getattr(gw, "_access_token", None)
             if gw is not None and run.head_sha:
                 try:
                     async with gw:
@@ -765,6 +785,59 @@ async def publish_review_to_github(
             f.published_at = now
             if github_review_id:
                 f.github_comment_id = github_review_id
+        commit_status_result: dict[str, Any] = {
+            "attempted": False,
+            "ok": False,
+            "mode": normalize_commit_status_mode(getattr(repo, "commit_status_mode", "off")),
+        }
+        cs_mode = commit_status_result["mode"]
+        if cs_mode in {"on_publish", "on_review"} and run.head_sha:
+            unresolved_blockers = sum(
+                1 for f in findings if (f.severity or "").upper() == "P0"
+            )
+            cs_state, cs_desc = resolve_commit_status_from_publish(
+                event=req.event,
+                unresolved_blockers=unresolved_blockers,
+            )
+            web_origin = (container.settings.web_base_url or "").strip().rstrip("/")
+            target_url = f"{web_origin}/?run={run.id}" if web_origin else ""
+            commit_status_result = await report_commit_status_best_effort(
+                forge_type=repo.forge_type,
+                access_token=publish_forge_token,
+                owner=repo.owner,
+                repo=repo.name,
+                sha=run.head_sha,
+                state=cs_state,
+                description=cs_desc,
+                target_url=target_url,
+                api_base_url=publish_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
+            )
+            commit_status_result["mode"] = cs_mode
+            if commit_status_result.get("attempted"):
+                await record_audit_event(
+                    session,
+                    action=(
+                        "COMMIT_STATUS_REPORTED"
+                        if commit_status_result.get("ok")
+                        else "COMMIT_STATUS_FAILED"
+                    ),
+                    actor=user,
+                    resource_type="review_run",
+                    resource_id=run.id,
+                    summary=(
+                        f"Commit status `{cs_state}` for `{repo.full_name}@{run.head_sha[:8]}` "
+                        f"({'ok' if commit_status_result.get('ok') else 'failed'})"
+                    ),
+                    metadata={
+                        "repo": repo.full_name,
+                        "sha": run.head_sha,
+                        "state": cs_state,
+                        "mode": cs_mode,
+                        "error": commit_status_result.get("error"),
+                    },
+                )
+
         # Commit BEFORE releasing arbiter so the next waiter immediately sees published_at in Postgres!
         await session.commit()
 
@@ -776,6 +849,7 @@ async def publish_review_to_github(
             "inline_comments_count": 0 if fallback_folded_inline else len(inline_comments),
             "fallback_folded_inline": fallback_folded_inline,
             "github_review_id": github_review_id,
+            "commit_status": commit_status_result,
             "merge_blocked": True,
         }
 

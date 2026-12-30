@@ -811,6 +811,40 @@ class GitHubGateway:
         resp.raise_for_status()
         return resp.json()
 
+    async def create_commit_status(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        *,
+        state: str,
+        context: str = "deepreviewer/review",
+        description: str = "",
+        target_url: str = "",
+    ) -> dict[str, Any]:
+        """Publish an opt-in GitHub Commit Status (`pending` | `success` | `failure` | `error`); never merges."""
+        clean_sha = sha.strip()
+        if not clean_sha:
+            raise ValueError("Commit SHA is required to publish a commit status")
+        normalized_state = state.strip().lower()
+        if normalized_state not in {"pending", "success", "failure", "error"}:
+            normalized_state = "error"
+        payload: dict[str, Any] = {
+            "state": normalized_state,
+            "context": (context or "deepreviewer/review").strip()[:100],
+            "description": (description or "").strip()[:140],
+        }
+        clean_url = (target_url or "").strip()
+        if clean_url.startswith(("https://", "http://")):
+            payload["target_url"] = clean_url
+        resp = await self._client.post(
+            f"/repos/{owner}/{repo}/statuses/{clean_sha}",
+            json=payload,
+        )
+        self._update_rate_limit(resp.headers)
+        resp.raise_for_status()
+        return dict(resp.json())
+
     async def publish_conflict_patch_comment(
         self,
         owner: str,

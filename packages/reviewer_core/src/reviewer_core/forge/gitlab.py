@@ -519,6 +519,46 @@ class GitLabForgeProvider:
         resp.raise_for_status()
         return dict(resp.json())
 
+    async def create_commit_status(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        *,
+        state: str,
+        context: str = "deepreviewer/review",
+        description: str = "",
+        target_url: str = "",
+    ) -> dict[str, Any]:
+        """Publish an opt-in GitLab Commit Status (`running` | `success` | `failed`); never merges."""
+        clean_sha = sha.strip()
+        if not clean_sha:
+            raise ValueError("Commit SHA is required to publish a GitLab commit status")
+        state_map = {
+            "pending": "running",
+            "running": "running",
+            "success": "success",
+            "failure": "failed",
+            "failed": "failed",
+            "error": "failed",
+        }
+        gl_state = state_map.get(state.strip().lower(), "failed")
+        payload: dict[str, Any] = {
+            "state": gl_state,
+            "name": (context or "deepreviewer/review").strip()[:100],
+            "description": (description or "").strip()[:140],
+        }
+        clean_url = (target_url or "").strip()
+        if clean_url.startswith(("https://", "http://")):
+            payload["target_url"] = clean_url
+        project_id = encode_gitlab_project(owner, repo)
+        resp = await self._client.post(
+            f"/projects/{project_id}/statuses/{clean_sha}",
+            json=payload,
+        )
+        resp.raise_for_status()
+        return dict(resp.json())
+
     async def human_merge_merge_request(
         self,
         owner: str,

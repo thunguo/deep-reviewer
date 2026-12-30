@@ -1108,6 +1108,31 @@ class ReviewPipelineOrchestrator:
                 review_run.raw_diff = cap_unified_diff_cleanly(merge_res.diff_against_base)
             await session.flush()
 
+            from reviewer_core.forge.commit_status import (
+                normalize_commit_status_mode,
+                report_commit_status_best_effort,
+                resolve_commit_status_from_review,
+            )
+
+            cs_mode = normalize_commit_status_mode(
+                getattr(repository, "commit_status_mode", "off")
+            )
+            web_origin = (self.settings.web_base_url or "").strip().rstrip("/")
+            cs_target_url = f"{web_origin}/?run={review_run.id}" if web_origin else ""
+            if cs_mode == "on_review" and review_run.head_sha and effective_git_token:
+                await report_commit_status_best_effort(
+                    forge_type=getattr(repository, "forge_type", "github"),
+                    access_token=effective_git_token,
+                    owner=repository.owner,
+                    repo=repository.name,
+                    sha=review_run.head_sha,
+                    state="pending",
+                    description="DeepReviewer AI review in progress…",
+                    target_url=cs_target_url,
+                    api_base_url=getattr(repository, "forge_api_base_url", None),
+                    ca_bundle=self.settings.forge_ca_bundle or None,
+                )
+
             await self.event_bus.emit(
                 session,
                 review_run_id=review_run.id,
@@ -2025,6 +2050,27 @@ class ReviewPipelineOrchestrator:
             review_run.status = ReviewStatus.COMPLETED.value
             review_run.completed_at = datetime.now(UTC)
             await session.flush()
+
+            if cs_mode == "on_review" and review_run.head_sha and effective_git_token:
+                blocker_count = sum(
+                    1 for f in merged_findings if (f.severity or "").upper() == "P0"
+                )
+                cs_state, cs_desc = resolve_commit_status_from_review(
+                    verdict=verdict.value,
+                    blocker_count=blocker_count,
+                )
+                await report_commit_status_best_effort(
+                    forge_type=getattr(repository, "forge_type", "github"),
+                    access_token=effective_git_token,
+                    owner=repository.owner,
+                    repo=repository.name,
+                    sha=review_run.head_sha,
+                    state=cs_state,
+                    description=cs_desc,
+                    target_url=cs_target_url,
+                    api_base_url=getattr(repository, "forge_api_base_url", None),
+                    ca_bundle=self.settings.forge_ca_bundle or None,
+                )
 
             await self.event_bus.emit(
                 session,

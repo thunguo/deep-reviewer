@@ -44,4 +44,16 @@ class ForgeProvider(Protocol):
         commit_id: str = "",
     ) -> dict[str, Any]: ...
 
+    async def create_commit_status(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        *,
+        state: str,
+        context: str = "deepreviewer/review",
+        description: str = "",
+        target_url: str = "",
+    ) -> dict[str, Any]: ...
+
     async def aclose(self) -> None: ...

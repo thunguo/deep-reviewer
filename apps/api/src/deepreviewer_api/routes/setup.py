@@ -49,7 +49,11 @@ from deepreviewer_api.deps import (
     is_https_web_origin,
     require_admin,
 )
-from deepreviewer_api.rate_limit import AUTH_RATE_LIMITER, extract_client_ip
+from deepreviewer_api.rate_limit import (
+    AUTH_RATE_LIMITER,
+    enforce_llm_rate_limit,
+    extract_client_ip,
+)
 from deepreviewer_api.schemas.api import (
     LLMTestRequest,
     SoloLoginRequest,
@@ -567,8 +571,17 @@ async def list_llm_provider_presets() -> dict[str, Any]:
 @router.post("/llm/test")
 async def test_llm_connectivity(
     req: LLMTestRequest,
+    request: Request,
+    container: Annotated[AppContainer, Depends(get_container)],
 ) -> dict[str, Any]:
     """Lightweight connectivity probe against the selected LLM provider endpoint."""
+    enforce_llm_rate_limit(
+        request,
+        user_id=None,
+        tier="interactive",
+        endpoint="setup_llm_test",
+        limit_rpm=container.settings.llm_interactive_rpm,
+    )
     preset = get_provider_preset(req.provider_preset)
     base_url = ((req.base_url or "").strip() or preset.default_base_url).rstrip("/")
     api_key = req.api_key.strip()

@@ -1090,9 +1090,9 @@ export function SettingsConsole({
                       </div>
                     </div>
 
-                    {/* Tier 2: Crisp 4-Column Controls Grid */}
+                    {/* Tier 2: Breathable 3-Column Controls Grid (zero select-label clipping) */}
                     {onUpdateRepo && (
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                         <label className="space-y-1">
                           <span className="block text-[11px] font-medium text-muted-foreground">
                             {t("settings.repoFieldLang")}
@@ -1148,6 +1148,30 @@ export function SettingsConsole({
                               {t("settings.sandboxNetBridge")}
                             </option>
                             <option value="none">{t("settings.sandboxNetNone")}</option>
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="block text-[11px] font-medium text-muted-foreground">
+                            {t("settings.repoFieldCommitStatus")}
+                          </span>
+                          <select
+                            aria-label={t("settings.repoFieldCommitStatus")}
+                            value={r.commit_status_mode || "off"}
+                            onChange={(e) =>
+                              onUpdateRepo(r.id, {
+                                commit_status_mode: e.target.value,
+                              })
+                            }
+                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                          >
+                            <option value="off">{t("settings.commitStatusOff")}</option>
+                            <option value="on_publish">
+                              {t("settings.commitStatusOnPublish")}
+                            </option>
+                            <option value="on_review">
+                              {t("settings.commitStatusOnReview")}
+                            </option>
                           </select>
                         </label>
 

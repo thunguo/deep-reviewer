@@ -146,6 +146,7 @@ export interface RepositoryItem {
   sandbox_network_mode?: "bridge" | "none";
   sandbox_image_override?: string | null;
   auto_review_enabled?: boolean;
+  commit_status_mode?: "off" | "on_publish" | "on_review";
   webhook_enabled?: boolean;
   has_webhook_secret?: boolean;
   contributor_daily_limit?: number | null;

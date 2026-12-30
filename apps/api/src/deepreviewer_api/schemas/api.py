@@ -96,6 +96,7 @@ class CreateRepoRequest(BaseModel):
     sandbox_network_mode: str = Field(default="bridge", pattern="^(bridge|none)$")
     sandbox_image_override: str | None = None
     auto_review_enabled: bool = True
+    commit_status_mode: str = Field(default="off", pattern="^(off|on_publish|on_review)$")
     webhook_enabled: bool = False
     webhook_secret: str | None = None
     contributor_daily_limit: int | None = Field(default=None, ge=0, le=500)
@@ -114,6 +115,9 @@ class UpdateRepoRequest(BaseModel):
     sandbox_network_mode: str | None = Field(default=None, pattern="^(bridge|none)$")
     sandbox_image_override: str | None = None
     auto_review_enabled: bool | None = None
+    commit_status_mode: str | None = Field(
+        default=None, pattern="^(off|on_publish|on_review)$"
+    )
     webhook_enabled: bool | None = None
     webhook_secret: str | None = None
     contributor_daily_limit: int | None = Field(default=None, ge=0, le=500)

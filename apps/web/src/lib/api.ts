@@ -219,6 +219,7 @@ export const api = {
     sandbox_mode?: "auto" | "custom_image" | "readonly_no_sandbox";
     sandbox_image_override?: string;
     auto_review_enabled?: boolean;
+    commit_status_mode?: "off" | "on_publish" | "on_review";
     webhook_enabled?: boolean;
     webhook_secret?: string;
     is_community_shared?: boolean;
