@@ -1939,7 +1939,16 @@ class ReviewPipelineOrchestrator:
             merged_findings, waived_suppressed = suppress_waived_prior_findings(
                 merged_findings, prior_waived_dicts
             )
-            all_suppressed = dup_suppressed + waived_suppressed
+            from pack_sdk import extract_inline_suppressions, filter_suppressed_findings
+
+            inline_directives = extract_inline_suppressions(
+                parse_unified_diff(review_run.raw_diff or ""),
+                repo_root=Path(merge_res.worktree_path) if getattr(merge_res, "worktree_path", None) else None,
+            )
+            merged_findings, inline_suppressed = filter_suppressed_findings(
+                merged_findings, inline_directives
+            )
+            all_suppressed = dup_suppressed + waived_suppressed + inline_suppressed
             if all_suppressed:
                 await self.event_bus.emit(
                     session,
@@ -1948,7 +1957,7 @@ class ReviewPipelineOrchestrator:
                     event_type="stage",
                     agent_name="chief_reviewer",
                     title=(
-                        f"Deterministic noise suppression skipped {len(all_suppressed)} duplicate/waived finding(s)"
+                        f"Deterministic noise suppression skipped {len(all_suppressed)} duplicate/waived/ignored finding(s)"
                     ),
                     payload={"suppressed": all_suppressed[:20]},
                 )

@@ -15,7 +15,11 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from pack_sdk import PackRegistry
+from pack_sdk import (
+    PackRegistry,
+    extract_inline_suppressions,
+    filter_suppressed_findings,
+)
 from reviewer_core import __version__ as DEEPRV_VERSION
 from reviewer_core.agent.deep_reviewer import (
     FindingItem,
@@ -36,6 +40,7 @@ from reviewer_core.agent.review_planner import (
 )
 from reviewer_core.cli.sarif import render_sarif_2_1_0
 from reviewer_core.config import Settings
+from reviewer_core.github_gateway import parse_unified_diff
 from reviewer_core.sandbox.git_worktree import (
     detect_untrusted_config_modifications,
     export_trusted_base_config,
@@ -113,6 +118,8 @@ class LocalReviewResult:
     security_notices: list[str] = field(default_factory=list)
     companion_test_lines: list[str] = field(default_factory=list)
     summary_markdown: str = ""
+    suppressed_count: int = 0
+    suppressed_findings: list[dict[str, Any]] = field(default_factory=list)
     exit_code: int = 0
 
 
@@ -446,6 +453,13 @@ def run_local_review(opts: LocalReviewOptions) -> LocalReviewResult:
             else list(static_findings)
         )
         merged_findings, _suppressed = dedup_static_and_llm_findings(base_static, llm_findings)
+        inline_directives = extract_inline_suppressions(
+            parse_unified_diff(snap.diff_text),
+            repo_root=snap.repo_root,
+        )
+        merged_findings, inline_suppressed = filter_suppressed_findings(
+            merged_findings, inline_directives
+        )
         verdict_enum, _scorecard = compute_verdict_and_scorecard(
             findings=merged_findings,
             has_conflict=False,
@@ -471,6 +485,8 @@ def run_local_review(opts: LocalReviewOptions) -> LocalReviewResult:
             security_notices=security_notices,
             companion_test_lines=companion_test_lines,
             summary_markdown=llm_summary_md,
+            suppressed_count=len(inline_suppressed),
+            suppressed_findings=inline_suppressed,
             exit_code=exit_code,
         )
     finally:
@@ -542,6 +558,8 @@ def format_local_review_output(result: LocalReviewResult, output_format: OutputF
             "security_notices": result.security_notices,
             "changed_files": result.changed_files,
             "companion_test_coverage": result.companion_test_lines,
+            "suppressed_count": result.suppressed_count,
+            "suppressed_findings": result.suppressed_findings,
             "findings": [f.model_dump() for f in result.findings],
             "exit_code": result.exit_code,
         }
@@ -564,6 +582,10 @@ def format_local_review_output(result: LocalReviewResult, output_format: OutputF
             lines.append(f"- **Note**: {result.llm_note}")
         if result.preflight_summary:
             lines.append(f"- **Pre-Flight**: {result.preflight_summary}")
+        if result.suppressed_count > 0:
+            lines.append(
+                f"- **Inline Suppressed (`deepreviewer-ignore`)**: {result.suppressed_count} finding(s)"
+            )
         if result.security_notices:
             lines.append("")
             lines.append("### Security Notices")
@@ -600,6 +622,10 @@ def format_local_review_output(result: LocalReviewResult, output_format: OutputF
         lines.append(f"Info: {result.llm_note}")
     if result.preflight_summary:
         lines.append(f"Pre-Flight: {result.preflight_summary}")
+    if result.suppressed_count > 0:
+        lines.append(
+            f"Suppressed via deepreviewer-ignore: {result.suppressed_count} finding(s)"
+        )
     for notice in result.security_notices:
         lines.append(f"[SECURITY] {notice}")
 

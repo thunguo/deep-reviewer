@@ -295,7 +295,7 @@ def evaluate_policy_checks(
                     StaticFinding(
                         rule_id=rule_id,
                         severity=rule.severity,
-                        category="policy_check",
+                        category="forbidden_file" if rule.type == "forbidden_files" else "policy_check",
                         title=rule.title,
                         message=detail_msg,
                         file_path=fpath,

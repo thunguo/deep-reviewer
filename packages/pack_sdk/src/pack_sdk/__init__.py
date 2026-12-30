@@ -8,6 +8,13 @@ from pack_sdk.checks_engine import (
     load_checks_from_dir,
     parse_checks_yaml,
 )
+from pack_sdk.inline_suppression import (
+    InlineSuppression,
+    extract_inline_suppressions,
+    filter_suppressed_findings,
+    is_unsuppressible_finding,
+    parse_inline_suppression_line,
+)
 from pack_sdk.loader import (
     PackRegistry,
     discover_repo_instructions,
@@ -41,6 +48,7 @@ from pack_sdk.secret_scanner import (
 __all__ = [
     "CompanionRepoSpec",
     "DEFAULT_CHECKS_YAML_TEMPLATE",
+    "InlineSuppression",
     "LoadedSkillPack",
     "NormRuleSpec",
     "PackRegistry",
@@ -54,10 +62,14 @@ __all__ = [
     "StaticFinding",
     "discover_repo_instructions",
     "evaluate_policy_checks",
+    "extract_inline_suppressions",
+    "filter_suppressed_findings",
+    "is_unsuppressible_finding",
     "load_checks_from_dir",
     "load_pack_from_dir",
     "load_pack_from_profile_dict",
     "parse_checks_yaml",
+    "parse_inline_suppression_line",
     "parse_skill_frontmatter",
     "redact_secret",
     "scan_diff_added_lines_for_secrets",
