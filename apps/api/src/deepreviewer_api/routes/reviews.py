@@ -26,11 +26,14 @@ from reviewer_core.persistence import (
     TraceEvent,
     User,
     Workspace,
+    WorkspaceStatus,
+    record_audit_event,
 )
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
+from deepreviewer_api.active_reviews import cancel_review_task
 from deepreviewer_api.deps import (
     AppContainer,
     can_access_pr_for_user,
@@ -39,6 +42,7 @@ from deepreviewer_api.deps import (
     get_current_user,
     get_db_session,
     get_optional_github_gateway,
+    is_maintainer_or_admin_user,
     require_interactive_human_session,
     resolve_user_own_github_repo_permission,
 )
@@ -819,6 +823,92 @@ async def submit_finding_feedback(
         "finding_id": finding.id,
         "status": finding.status,
         "memory_updated": memory_updated,
+    }
+
+
+@router.post("/{run_id}/cancel")
+async def cancel_review_run(
+    run_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Cooperatively cancel a QUEUED or RUNNING review run and suspend its active sandbox."""
+    raw_run = await session.get(ReviewRun, run_id)
+    run, repo = await _assert_run_access(raw_run, user, session)
+
+    can_cancel = (
+        is_maintainer_or_admin_user(user)
+        or (run.pr_author or "").lower() == (user.github_login or "").lower()
+        or (run.triggered_by_login or "").lower() == (user.github_login or "").lower()
+    )
+    if not can_cancel:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the PR author, trigger user, or a repository maintainer/admin may cancel this review.",
+        )
+
+    if run.status == ReviewStatus.CANCELLED.value:
+        return {
+            "ok": True,
+            "run_id": run.id,
+            "status": ReviewStatus.CANCELLED.value,
+            "already_cancelled": True,
+            "task_cancelled": False,
+        }
+
+    if run.status not in {ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Review run is already in terminal state '{run.status}' and cannot be cancelled.",
+        )
+
+    task_cancelled = cancel_review_task(run.id)
+    run.status = ReviewStatus.CANCELLED.value
+    run.completed_at = datetime.now(UTC)
+    run.error_message = f"Cancelled by @{user.github_login}"
+
+    workspace_suspended = False
+    if run.workspace_id:
+        ws = await session.get(Workspace, run.workspace_id)
+        if ws is not None and ws.status == WorkspaceStatus.ACTIVE.value:
+            try:
+                await container.lifecycle.suspend_workspace(session, ws)
+                workspace_suspended = True
+            except Exception:
+                workspace_suspended = False
+
+    await container.event_bus.emit(
+        session,
+        review_run_id=run.id,
+        tenant_id=run.tenant_id,
+        agent_name="system",
+        event_type="cancelled",
+        title=f"Review cancelled by @{user.github_login}",
+        payload={"cancelled_by": user.github_login, "task_cancelled": task_cancelled},
+    )
+    await record_audit_event(
+        session,
+        action="review.cancelled",
+        actor=user,
+        resource_type="review_run",
+        resource_id=run.id,
+        summary=f"Cancelled review run for {repo.full_name}#{run.pr_number} by @{user.github_login}",
+        metadata={
+            "repository": repo.full_name,
+            "pr_number": run.pr_number,
+            "task_cancelled": task_cancelled,
+            "workspace_suspended": workspace_suspended,
+        },
+    )
+    await session.flush()
+    return {
+        "ok": True,
+        "run_id": run.id,
+        "status": ReviewStatus.CANCELLED.value,
+        "already_cancelled": False,
+        "task_cancelled": task_cancelled,
+        "workspace_suspended": workspace_suspended,
     }
 
 

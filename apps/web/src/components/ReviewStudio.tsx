@@ -31,6 +31,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -111,6 +112,7 @@ interface ReviewStudioProps {
   onSelectRunHistory: (runId: string) => void;
   onRefreshFromGitHub: () => void;
   onStartOrReReview: () => void;
+  onCancelReview?: (runId: string) => void;
   onAskQuestion: (question: string) => void;
   onApproveCI: () => void;
   onOpenPatDialog: () => void;
@@ -220,6 +222,7 @@ export function ReviewStudio({
   onSelectRunHistory,
   onRefreshFromGitHub,
   onStartOrReReview,
+  onCancelReview,
   onAskQuestion,
   onApproveCI,
   onOpenPatDialog,
@@ -1195,6 +1198,8 @@ export function ReviewStudio({
    * ──────────────────────────────────────────────────────────────────────── */
   const isRunActive = detail.status === "QUEUED" || detail.status === "RUNNING";
   const isRunFailed = detail.status === "FAILED";
+  const isRunCancelled = detail.status === "CANCELLED";
+  const isCancellingReview = busyAction === `cancel-review-${detail.id}`;
   const verdict = getVerdictMeta(detail.merge_verdict, locale);
   const ws = detail.workspace || pr.workspace;
   const wsTone = workspaceTone(ws?.status);
@@ -1220,6 +1225,7 @@ export function ReviewStudio({
   const isAutoDraft = Boolean(
     !isRunActive &&
       !isRunFailed &&
+      !isRunCancelled &&
       !summaryPublished &&
       detail.trigger_source?.startsWith("auto_")
   );
@@ -1568,42 +1574,60 @@ export function ReviewStudio({
                 </PopoverContent>
               </Popover>
 
-              {/* Re-Review Button */}
-              {pr.state === "open" && (
-                <Tooltip content={pr.re_review_gate_reason}>
+              {/* Cancel Active Review OR Re-Review Button */}
+              {isRunActive && onCancelReview ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isCancellingReview}
+                  onClick={() => onCancelReview(detail.id)}
+                  className="border-[var(--tone-rose-border)] text-[var(--tone-rose-fg)] hover:bg-[var(--tone-rose-bg)]"
+                >
+                  <Square className="h-3 w-3 fill-current" />
                   <span>
-                    <Button
-                      type="button"
-                      variant={pr.can_re_review ? "default" : "secondary"}
-                      size="sm"
-                      disabled={!pr.can_re_review || isReviewBusy}
-                      onClick={onStartOrReReview}
-                    >
-                      {pr.can_re_review ? (
-                        <>
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${isReviewBusy ? "animate-spin" : ""}`}
-                          />
-                          <span>
-                            {isReviewBusy ? t("prs.reviewing") : t("prs.reReview")}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="h-3.5 w-3.5 text-muted-foreground" />
-                          <span>
-                            {pr.total_findings_count > 0
-                              ? t("studio.reReviewProgress", {
-                                  handled: handledFindingsCount,
-                                  total: pr.total_findings_count,
-                                })
-                              : t("prs.reReview")}
-                          </span>
-                        </>
-                      )}
-                    </Button>
+                    {isCancellingReview
+                      ? t("studio.cancelling")
+                      : t("studio.cancelReview")}
                   </span>
-                </Tooltip>
+                </Button>
+              ) : (
+                pr.state === "open" && (
+                  <Tooltip content={pr.re_review_gate_reason}>
+                    <span>
+                      <Button
+                        type="button"
+                        variant={pr.can_re_review ? "default" : "secondary"}
+                        size="sm"
+                        disabled={!pr.can_re_review || isReviewBusy}
+                        onClick={onStartOrReReview}
+                      >
+                        {pr.can_re_review ? (
+                          <>
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 ${isReviewBusy ? "animate-spin" : ""}`}
+                            />
+                            <span>
+                              {isReviewBusy ? t("prs.reviewing") : t("prs.reReview")}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="h-3.5 w-3.5 text-muted-foreground" />
+                            <span>
+                              {pr.total_findings_count > 0
+                                ? t("studio.reReviewProgress", {
+                                    handled: handledFindingsCount,
+                                    total: pr.total_findings_count,
+                                  })
+                                : t("prs.reReview")}
+                            </span>
+                          </>
+                        )}
+                      </Button>
+                    </span>
+                  </Tooltip>
+                )
               )}
 
               {/* Human PR Approve & Strictly Gated Merge Controls */}
@@ -1769,16 +1793,35 @@ export function ReviewStudio({
                           label={t("studio.runningMessage")}
                           showElapsed
                         />
-                        {!traceDrawerOpen && (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => onSetTraceDrawerOpen(true)}
-                          >
-                            {t("studio.viewLiveTrace")}
-                          </Button>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {!traceDrawerOpen && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => onSetTraceDrawerOpen(true)}
+                            >
+                              {t("studio.viewLiveTrace")}
+                            </Button>
+                          )}
+                          {onCancelReview && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={isCancellingReview}
+                              onClick={() => onCancelReview(detail.id)}
+                              className="border-[var(--tone-rose-border)] text-[var(--tone-rose-fg)] hover:bg-[var(--tone-rose-bg)]"
+                            >
+                              <Square className="h-3 w-3 fill-current" />
+                              <span>
+                                {isCancellingReview
+                                  ? t("studio.cancelling")
+                                  : t("studio.cancelReview")}
+                              </span>
+                            </Button>
+                          )}
+                        </div>
                       </div>
                       {latestTraceTitle && (
                         <div className="rounded-lg border border-border/70 bg-background/70 px-3.5 py-2 font-mono-code text-xs text-muted-foreground">
@@ -1811,8 +1854,31 @@ export function ReviewStudio({
                     </div>
                   )}
 
+                  {isRunCancelled && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-5 py-4 text-[13px] text-[var(--tone-amber-fg)]">
+                      <div>
+                        <div className="font-semibold">{t("studio.cancelledTitle")}</div>
+                        <p className="mt-1 text-xs opacity-90">
+                          {detail.error_message || t("studio.cancelledDesc")}
+                        </p>
+                      </div>
+                      {pr.state === "open" && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={isReviewBusy || pr.draft}
+                          onClick={onStartOrReReview}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>{t("studio.retryReview")}</span>
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
                   {/* Single Concise Verdict & Action Banner — ONLY shown once review actually completed! */}
-                  {!isRunActive && !isRunFailed && (
+                  {!isRunActive && !isRunFailed && !isRunCancelled && (
                     <div className="surface-card flex flex-col gap-3 rounded-xl px-5 py-4">
                       <div className="flex min-w-0 items-start gap-3.5">
                         <div className="mt-0.5 shrink-0">

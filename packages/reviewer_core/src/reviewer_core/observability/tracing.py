@@ -243,7 +243,7 @@ class TraceEventBus:
                 if item.get("id") is not None:
                     seen_ids.add(int(item["id"]))
                 yield item
-                if item.get("event_type") in {"completed", "failed"}:
+                if item.get("event_type") in {"completed", "failed", "cancelled"}:
                     return
 
             while True:
@@ -255,7 +255,7 @@ class TraceEventBus:
                 if event.get("id") is not None and int(event["id"]) in seen_ids:
                     continue
                 yield event
-                if event.get("event_type") in {"completed", "failed"}:
+                if event.get("event_type") in {"completed", "failed", "cancelled"}:
                     return
         finally:
             subs = self._subscribers.get(review_run_id)

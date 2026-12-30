@@ -343,6 +343,16 @@ export const api = {
         method: "POST",
       }
     ),
+  cancelReviewRun: (runId: string) =>
+    apiFetch<{
+      ok: boolean;
+      run_id: string;
+      status: string;
+      already_cancelled: boolean;
+      task_cancelled: boolean;
+    }>(`/api/reviews/${runId}/cancel`, {
+      method: "POST",
+    }),
   resolveFinding: (
     prId: string,
     findingId: string,

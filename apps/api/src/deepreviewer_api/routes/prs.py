@@ -68,6 +68,7 @@ from reviewer_core.persistence import (
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from deepreviewer_api.active_reviews import register_review_task, unregister_review_task
 from deepreviewer_api.deps import (
     AppContainer,
     can_access_pr_for_user,
@@ -647,6 +648,13 @@ def _compute_pr_gates(
             "Previous review failed; you can retry immediately."
             if is_en
             else "上一轮审查执行失败，可立即重新发起审查。"
+        )
+    elif latest_run.status == ReviewStatus.CANCELLED.value:
+        can_re_review = True
+        re_review_reason = (
+            "Previous review was cancelled; you can start a new review anytime."
+            if is_en
+            else "上一轮审查已取消，可随时重新发起审查。"
         )
     elif has_new_commits:
         can_re_review = True
@@ -2152,18 +2160,60 @@ async def _execute_review_in_background(
                 if not remaining_blocking and not pr.has_conflict:
                     run.merge_verdict = MergeVerdict.READY_WITH_MINOR_NITS.value
             await bg_session.flush()
+    except asyncio.CancelledError:
+        logger.info("Background review run %s was cancelled.", run_id)
+        try:
+            async with container.db.session() as cancel_session:
+                cancelled_run = await cancel_session.get(ReviewRun, run_id)
+                if cancelled_run is not None and cancelled_run.status in {
+                    ReviewStatus.QUEUED.value,
+                    ReviewStatus.RUNNING.value,
+                }:
+                    cancelled_run.status = ReviewStatus.CANCELLED.value
+                    cancelled_run.completed_at = datetime.now(UTC)
+                    if not cancelled_run.error_message:
+                        cancelled_run.error_message = "Cancelled by user"
+                    if cancelled_run.workspace_id:
+                        ws = await cancel_session.get(Workspace, cancelled_run.workspace_id)
+                        if ws is not None and ws.status == WorkspaceStatus.ACTIVE.value:
+                            try:
+                                await container.lifecycle.suspend_workspace(cancel_session, ws)
+                            except Exception as ws_exc:
+                                logger.debug(
+                                    "Workspace suspend on cancel skipped for %s: %s",
+                                    ws.id,
+                                    ws_exc,
+                                )
+                    await container.event_bus.emit(
+                        cancel_session,
+                        review_run_id=cancelled_run.id,
+                        tenant_id=cancelled_run.tenant_id,
+                        agent_name="system",
+                        event_type="cancelled",
+                        title="Review cancelled",
+                        payload={"reason": cancelled_run.error_message},
+                    )
+                    await cancel_session.flush()
+        except Exception as inner_exc:
+            logger.warning("Failed to persist cancellation for %s: %s", run_id, inner_exc)
+        raise
     except Exception as exc:
         logger.exception("Background review run %s failed: %s", run_id, exc)
         try:
             async with container.db.session() as err_session:
                 failed_run = await err_session.get(ReviewRun, run_id)
-                if failed_run is not None and failed_run.status != ReviewStatus.FAILED.value:
+                if failed_run is not None and failed_run.status not in {
+                    ReviewStatus.FAILED.value,
+                    ReviewStatus.CANCELLED.value,
+                }:
                     failed_run.status = ReviewStatus.FAILED.value
                     failed_run.error_message = str(exc)[:2000]
                     failed_run.completed_at = datetime.now(UTC)
                     await err_session.flush()
         except Exception as inner_exc:
             logger.error("Failed to persist background review error for %s: %s", run_id, inner_exc)
+    finally:
+        unregister_review_task(run_id)
 
 
 @router.post("/{pr_id}/review")
@@ -2325,6 +2375,7 @@ async def start_or_rereview_pull_request(
         )
         _BACKGROUND_REVIEW_TASKS.add(task)
         task.add_done_callback(_BACKGROUND_REVIEW_TASKS.discard)
+        register_review_task(run.id, task)
         return await get_pull_request_detail(
             pr_id=pr.id, user=user, container=container, session=session, run_id=run.id
         )

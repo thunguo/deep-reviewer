@@ -524,6 +524,22 @@ export function WorkbenchApp() {
     }
   };
 
+  const handleCancelReview = async (runId: string) => {
+    if (!activePr) return;
+    setBusyAction(`cancel-review-${runId}`);
+    try {
+      await api.cancelReviewRun(runId);
+      await qc.invalidateQueries({ queryKey: ["prs"] });
+      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      await qc.invalidateQueries({ queryKey: ["workspaces"] });
+      toast.success(t("studio.cancelSuccess"));
+    } catch (e) {
+      toast.error(t("studio.cancelFail", { err: (e as Error).message }));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleAskQuestion = async (question: string) => {
     if (!activePr) return;
     setBusyAction(`ask-pr-${activePr.id}`);
@@ -1352,6 +1368,7 @@ export function WorkbenchApp() {
                 onSelectRunHistory={(runId) => setSelectedRunHistoryId(runId)}
                 onRefreshFromGitHub={handleRefreshSinglePr}
                 onStartOrReReview={() => handleStartOrReReviewPr(activePr.id)}
+                onCancelReview={handleCancelReview}
                 onAskQuestion={handleAskQuestion}
                 onApproveCI={handleApproveCI}
                 onOpenPatDialog={() => setPatDialogOpen(true)}
