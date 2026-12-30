@@ -39,6 +39,10 @@ def _detect_legacy_revision(conn: sa.Connection) -> str | None:
         return None  # Fresh empty DB; let Alembic run from 0001 -> head
 
     # Determine highest revision already materialized by SQLAlchemy `create_tables()`
+    if insp.has_table("repo_skill_profiles"):
+        prof_cols = {c["name"] for c in insp.get_columns("repo_skill_profiles")}
+        if "checks_yaml" in prof_cols and insp.has_table("api_tokens"):
+            return "0006_v1_8_checks_yaml"
     if insp.has_table("api_tokens"):
         return "0005_v1_7_api_tokens"
     if insp.has_table("audit_logs"):

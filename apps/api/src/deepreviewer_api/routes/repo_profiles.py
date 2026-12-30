@@ -13,6 +13,7 @@ from typing import Annotated, Any
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pack_sdk.checks_engine import DEFAULT_CHECKS_YAML_TEMPLATE, parse_checks_yaml
 from pack_sdk.models import SkillPackManifest
 from pydantic import BaseModel, Field
 from reviewer_core.agent.model_router import ModelRouterFactory
@@ -51,6 +52,7 @@ class BootstrapRepoRequest(BaseModel):
 class UpdateRepoProfileRequest(BaseModel):
     pack_yaml: str = ""
     rubric_md: str = ""
+    checks_yaml: str = ""
     skills_json: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -75,6 +77,8 @@ def _serialize_profile(
         "effective_pack_name": effective_pack_name,
         "pack_yaml": profile.pack_yaml if profile else "",
         "rubric_md": profile.rubric_markdown if profile else "",
+        "checks_yaml": profile.checks_yaml if profile else "",
+        "default_checks_yaml_template": DEFAULT_CHECKS_YAML_TEMPLATE,
         "skills_json": list(profile.skills_json or []) if profile else [],
         "detected_languages": list(profile.detected_languages_json or []) if profile else [],
         "detected_toolchain": repo.sandbox_image_override or "auto",
@@ -341,6 +345,12 @@ async def update_repo_profile(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid pack.yaml: {exc}") from exc
 
+    if body.checks_yaml.strip():
+        try:
+            parse_checks_yaml(body.checks_yaml)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid checks.yaml: {exc}") from exc
+
     profile = (
         await session.execute(
             select(RepoSkillProfile).where(RepoSkillProfile.repository_id == repo.id).limit(1)
@@ -352,6 +362,7 @@ async def update_repo_profile(
             source="bootstrapped",
             pack_yaml=body.pack_yaml,
             rubric_markdown=body.rubric_md,
+            checks_yaml=body.checks_yaml,
             skills_json=body.skills_json,
             bootstrap_status="COMPLETED",
         )
@@ -359,6 +370,7 @@ async def update_repo_profile(
     else:
         profile.pack_yaml = body.pack_yaml
         profile.rubric_markdown = body.rubric_md
+        profile.checks_yaml = body.checks_yaml
         profile.skills_json = body.skills_json
     await session.flush()
 
@@ -421,6 +433,7 @@ async def export_repo_profile_zip(
         pack_yaml=pack_yaml,
         rubric_md=rubric_md,
         skills_json=skills_json,
+        checks_yaml=(profile.checks_yaml if profile else ""),
     )
     safe_name = repo.full_name.replace("/", "-")
     return Response(

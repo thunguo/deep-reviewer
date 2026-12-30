@@ -975,6 +975,11 @@ export const zhCN = {
   "settings.mcpCopyHook": "复制命令",
   "toast.apiTokenCreated": "已生成个人 API Token，请立即妥善保存",
   "toast.apiTokenRevoked": "已撤销该个人 API Token",
+
+  "profile.tabChecks": "checks.yaml ($0 策略)",
+  "profile.checksDesc": "纯声明式 $0 静态策略规则（added_line_regex / protected_paths / required_companion / forbidden_files / pr_size_limit），零 Shell 执行风险，云端审查、本地 CLI、Git Hooks、MCP 与 CI 五端 100% 一致。",
+  "profile.checksInsertTemplate": "插入示例模板",
+  "profile.checksPlaceholder": "version: 1\nchecks:\n  - id: no-debug-print\n    type: added_line_regex\n    severity: P1\n    ...",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

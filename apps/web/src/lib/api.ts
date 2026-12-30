@@ -248,6 +248,7 @@ export const api = {
     payload: {
       pack_yaml: string;
       rubric_md: string;
+      checks_yaml?: string;
       skills_json: RepoSkillEntry[];
     }
   ) =>

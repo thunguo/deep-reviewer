@@ -33,15 +33,15 @@ def _reset_db(name: str = DB_TOK) -> None:
 
 def test_alembic_0005_upgrade_and_downgrade_roundtrip() -> None:
     _reset_db()
-    res = run_safe_migrate(SA_TOK, target_revision="head")
+    res = run_safe_migrate(SA_TOK, target_revision="0005_v1_7_api_tokens")
     assert res.current_revision == "0005_v1_7_api_tokens"
 
-    # Downgrade to 0004 and upgrade back to head
+    # Downgrade to 0004 and upgrade back to 0005
     ini_path = resolve_alembic_ini()
     cfg = Config(str(ini_path))
     cfg.set_main_option("sqlalchemy.url", SA_TOK)
     command.downgrade(cfg, "0004_v1_6_gitlab_resilience")
-    res_up = run_safe_migrate(SA_TOK, target_revision="head")
+    res_up = run_safe_migrate(SA_TOK, target_revision="0005_v1_7_api_tokens")
     assert res_up.previous_revision == "0004_v1_6_gitlab_resilience"
     assert res_up.current_revision == "0005_v1_7_api_tokens"
 

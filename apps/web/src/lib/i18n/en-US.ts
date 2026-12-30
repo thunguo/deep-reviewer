@@ -977,4 +977,9 @@ export const enUS: Record<I18nKey, string> = {
   "settings.mcpCopyHook": "Copy Command",
   "toast.apiTokenCreated": "Personal API token created — copy it now",
   "toast.apiTokenRevoked": "Personal API token revoked",
+
+  "profile.tabChecks": "checks.yaml ($0 Policy)",
+  "profile.checksDesc": "Declarative $0 static rules (added_line_regex, protected_paths, required_companion, forbidden_files, pr_size_limit) enforced identically across Cloud, CLI, Git Hooks, MCP, and CI — zero shell execution.",
+  "profile.checksInsertTemplate": "Insert Example Template",
+  "profile.checksPlaceholder": "version: 1\nchecks:\n  - id: no-debug-print\n    type: added_line_regex\n    severity: P1\n    ...",
 };

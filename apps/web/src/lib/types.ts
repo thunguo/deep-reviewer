@@ -633,6 +633,8 @@ export interface RepoSkillProfileData {
   effective_pack_name: string;
   pack_yaml: string;
   rubric_md: string;
+  checks_yaml?: string;
+  default_checks_yaml_template?: string;
   skills_json: RepoSkillEntry[];
   detected_languages: string[];
   detected_toolchain: string;

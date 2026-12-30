@@ -7,6 +7,7 @@ import {
   FileCode2,
   Plus,
   Save,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -26,7 +27,7 @@ interface RepoProfileEditorProps {
   embedded?: boolean;
 }
 
-type EditorTab = "skills" | "rubric" | "pack" | "memory";
+type EditorTab = "skills" | "rubric" | "pack" | "checks" | "memory";
 
 export function RepoProfileEditor({
   repoId,
@@ -43,6 +44,7 @@ export function RepoProfileEditor({
   const [profile, setProfile] = useState<RepoSkillProfileData | null>(null);
   const [packYaml, setPackYaml] = useState("");
   const [rubricMd, setRubricMd] = useState("");
+  const [checksYaml, setChecksYaml] = useState("");
   const [skills, setSkills] = useState<RepoSkillEntry[]>([]);
   const [memoryMd, setMemoryMd] = useState("");
   const [selectedSkillIdx, setSelectedSkillIdx] = useState(0);
@@ -58,6 +60,7 @@ export function RepoProfileEditor({
         setProfile(res.profile);
         setPackYaml(res.profile.pack_yaml || "");
         setRubricMd(res.profile.rubric_md || "");
+        setChecksYaml(res.profile.checks_yaml || "");
         setSkills(res.profile.skills_json || []);
         setMemoryMd(mem.content || "");
         setSelectedSkillIdx(0);
@@ -101,9 +104,11 @@ export function RepoProfileEditor({
         const res = await api.updateRepoProfile(repoId, {
           pack_yaml: packYaml,
           rubric_md: rubricMd,
+          checks_yaml: checksYaml,
           skills_json: skills,
         });
         setProfile(res.profile);
+        setChecksYaml(res.profile.checks_yaml || "");
         toast.success(t("profile.toastSaveOk"));
       }
     } catch (err) {
@@ -228,6 +233,7 @@ export function RepoProfileEditor({
                 { id: "skills", label: `Skills (${skills.length})` },
                 { id: "rubric", label: "rubric.md" },
                 { id: "pack", label: "pack.yaml" },
+                { id: "checks", label: t("profile.tabChecks") },
                 { id: "memory", label: t("profile.tabMemory") },
               ] as const
             ).map((item) => (
@@ -241,6 +247,7 @@ export function RepoProfileEditor({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
+                {item.id === "checks" && <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
                 {item.id === "memory" && <Brain className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
                 <span>{item.label}</span>
               </button>
@@ -392,6 +399,34 @@ export function RepoProfileEditor({
                 onChange={(e) => setPackYaml(e.target.value)}
                 rows={16}
                 placeholder="id: my-repo&#10;name: My Repo Pack..."
+                className="w-full rounded-lg border border-border bg-card p-3 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
+              />
+            </div>
+          ) : tab === "checks" ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <label className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                  {t("profile.checksDesc")}
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    if (profile?.default_checks_yaml_template) {
+                      setChecksYaml(profile.default_checks_yaml_template);
+                    }
+                  }}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+                  <span>{t("profile.checksInsertTemplate")}</span>
+                </Button>
+              </div>
+              <textarea
+                value={checksYaml}
+                onChange={(e) => setChecksYaml(e.target.value)}
+                rows={16}
+                placeholder={t("profile.checksPlaceholder")}
                 className="w-full rounded-lg border border-border bg-card p-3 font-mono-code text-xs text-foreground focus:border-[var(--ai-accent)] focus:outline-none"
               />
             </div>

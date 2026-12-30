@@ -331,12 +331,15 @@ def build_deepreviewer_zip(
     pack_yaml: str,
     rubric_md: str,
     skills_json: list[dict[str, Any]],
+    checks_yaml: str = "",
 ) -> bytes:
     """Package a repository's review profile into a `.deepreviewer.zip` archive ready to commit."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(".deepreviewer/pack.yaml", pack_yaml.strip() + "\n")
         zf.writestr(".deepreviewer/rubric.md", rubric_md.strip() + "\n")
+        if checks_yaml.strip():
+            zf.writestr(".deepreviewer/checks.yaml", checks_yaml.strip() + "\n")
         for idx, item in enumerate(skills_json or []):
             if not isinstance(item, dict):
                 continue

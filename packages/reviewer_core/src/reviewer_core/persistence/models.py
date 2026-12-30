@@ -443,6 +443,7 @@ class RepoSkillProfile(Base):
     repo_config_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pack_yaml: Mapped[str] = mapped_column(Text, default="")
     rubric_markdown: Mapped[str] = mapped_column(Text, default="")
+    checks_yaml: Mapped[str] = mapped_column(Text, default="")
     skills_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     detected_languages_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     bootstrap_status: Mapped[str] = mapped_column(String(24), default="IDLE")
