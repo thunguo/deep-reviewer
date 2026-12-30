@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Scale, Sparkles, XCircle } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Scale, Sparkles, XCircle } from "lucide-react";
 import { Badge } from "@astryxdesign/core/Badge";
 import {
   ChatComposer,
@@ -153,11 +153,16 @@ export function TraceConsole({
   }, [events, status]);
 
   const isRunning = status === "QUEUED" || status === "RUNNING";
+  const starterPrompts = [
+    t("v31.studio.copilotStarterP0"),
+    t("v31.studio.copilotStarterPatch"),
+    t("v31.studio.copilotStarterRisk"),
+  ];
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Compact Tab Strip */}
-      <div className="flex items-center justify-between border-b border-border px-4 pt-1">
+      {/* Hairline Tab Strip with subtle wash */}
+      <div className="flex shrink-0 items-center justify-between border-b border-border bg-rail/30 px-4 pt-1">
         <TabList
           value={tab}
           onChange={(v) => setTab(v as InspectorTab)}
@@ -175,7 +180,9 @@ export function TraceConsole({
             icon={<Scale className="h-3.5 w-3.5" />}
             endContent={
               rubricEvaluations.length > 0 ? (
-                <Badge variant="neutral" label={String(rubricEvaluations.length)} />
+                <span className="font-mono-code text-[11px] tabular-nums text-muted-foreground">
+                  {rubricEvaluations.length}
+                </span>
               ) : undefined
             }
           />
@@ -214,58 +221,85 @@ export function TraceConsole({
               />
             }
           >
-            <ChatMessageList>
-              {toolCalls.length > 0 && (
-                <ChatMessage sender="assistant" name="DeepAgents">
-                  <ChatToolCalls
-                    calls={toolCalls}
-                    label={t("trace.toolCallsSummary", { count: toolCalls.length })}
-                    defaultIsExpanded={isRunning}
-                  />
-                </ChatMessage>
-              )}
-
-              {conversation.map((ev, idx) => {
-                const isUser = ev.event_type === "user_question";
-                const body =
-                  typeof ev.payload?.answer === "string"
-                    ? ev.payload.answer
-                    : typeof ev.payload?.question === "string"
-                      ? ev.payload.question
-                      : ev.title;
-                return (
-                  <ChatMessage
-                    key={ev.id ?? `${ev.event_type}-${idx}`}
-                    sender={isUser ? "user" : "assistant"}
-                    name={isUser ? undefined : "DeepReviewer"}
-                  >
-                    <ChatMessageBubble>
-                      {isUser ? (
-                        <Text>{body}</Text>
-                      ) : (
-                        <div className="text-[13px] leading-relaxed">
-                          <RichMarkdown content={body} />
-                        </div>
-                      )}
-                    </ChatMessageBubble>
+            {/* Top-anchored message stream eliminating blank vertical void */}
+            <div className="flex min-h-0 flex-1 flex-col justify-start">
+              <ChatMessageList>
+                {toolCalls.length > 0 && (
+                  <ChatMessage sender="assistant" name="DeepAgents">
+                    <ChatToolCalls
+                      calls={toolCalls}
+                      label={t("trace.toolCallsSummary", {
+                        count: toolCalls.length,
+                      })}
+                      defaultIsExpanded={isRunning}
+                    />
                   </ChatMessage>
-                );
-              })}
-            </ChatMessageList>
+                )}
+
+                {conversation.map((ev, idx) => {
+                  const isUser = ev.event_type === "user_question";
+                  const body =
+                    typeof ev.payload?.answer === "string"
+                      ? ev.payload.answer
+                      : typeof ev.payload?.question === "string"
+                        ? ev.payload.question
+                        : ev.title;
+                  return (
+                    <ChatMessage
+                      key={ev.id ?? `${ev.event_type}-${idx}`}
+                      sender={isUser ? "user" : "assistant"}
+                      name={isUser ? undefined : "DeepReviewer"}
+                    >
+                      <ChatMessageBubble>
+                        {isUser ? (
+                          <Text>{body}</Text>
+                        ) : (
+                          <div className="text-[13px] leading-relaxed">
+                            <RichMarkdown content={body} />
+                          </div>
+                        )}
+                      </ChatMessageBubble>
+                    </ChatMessage>
+                  );
+                })}
+              </ChatMessageList>
+
+              {/* Contextual Quick Follow-Up Prompts when conversation hasn't started */}
+              {conversation.length === 0 && !isRunning && (
+                <div className="mt-4 space-y-2 border-t border-border/60 px-4 pt-4">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    {t("v31.studio.copilotStartersTitle")}
+                  </div>
+                  <div className="space-y-1.5">
+                    {starterPrompts.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onQuickAction("ask", prompt)}
+                        className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/60 px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-[var(--border-strong)] hover:bg-accent/50 disabled:opacity-50"
+                      >
+                        <span className="leading-snug">{prompt}</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </ChatLayout>
         </div>
       ) : (
-        <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+        <div className="flex-1 divide-y divide-border/70 overflow-y-auto px-4 py-2">
           {rubricEvaluations.length === 0 ? (
-            <EmptyState title={t("trace.rubricWaiting")} />
+            <div className="py-10">
+              <EmptyState title={t("trace.rubricWaiting")} isCompact />
+            </div>
           ) : (
             rubricEvaluations.map((ev, idx) => {
               const ok = rubricPassed(ev.result);
               return (
-                <div
-                  key={`${ev.iteration}-${idx}`}
-                  className="rounded-lg border border-border bg-card p-3"
-                >
+                <div key={`${ev.iteration}-${idx}`} className="py-3.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                       {ok ? (
@@ -273,7 +307,9 @@ export function TraceConsole({
                       ) : (
                         <XCircle className="h-4 w-4 shrink-0 text-[var(--tone-rose)]" />
                       )}
-                      <span>{`${t("trace.rubricHeading")} #${ev.iteration}`}</span>
+                      <span className="tabular-nums">
+                        {`${t("trace.rubricHeading")} #${ev.iteration}`}
+                      </span>
                     </div>
                     <Badge
                       variant={ok ? "success" : "error"}
@@ -298,7 +334,9 @@ export function TraceConsole({
                             <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--tone-rose)]" />
                           )}
                           <span>
-                            <strong className="font-medium text-foreground">{c.name}</strong>
+                            <strong className="font-medium text-foreground">
+                              {c.name}
+                            </strong>
                             {c.gap ? ` — ${c.gap}` : ""}
                           </span>
                         </div>

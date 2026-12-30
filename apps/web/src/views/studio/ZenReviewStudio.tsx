@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Code2,
   Coins,
+  Columns2,
   Download,
   ExternalLink,
   FileText,
@@ -17,6 +18,7 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  Globe,
   History,
   Keyboard,
   Link2,
@@ -25,6 +27,8 @@ import {
   PauseCircle,
   Play,
   RefreshCw,
+  Rows3,
+  Send,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -37,8 +41,14 @@ import { Button } from "@astryxdesign/core/Button";
 import { Drawer, DrawerHeader } from "@astryxdesign/core/Drawer";
 import type { DropdownMenuOption } from "@astryxdesign/core/DropdownMenu";
 import { Heading } from "@astryxdesign/core/Heading";
-import { Layout, LayoutContent, LayoutHeader, LayoutPanel } from "@astryxdesign/core/Layout";
+import {
+  Layout,
+  LayoutContent,
+  LayoutHeader,
+  LayoutPanel,
+} from "@astryxdesign/core/Layout";
 import { MoreMenu } from "@astryxdesign/core/MoreMenu";
+import { Popover } from "@astryxdesign/core/Popover";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -72,11 +82,6 @@ import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { splitMultiFileDiff } from "@/components/DiffReviewPanel";
 import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
 import { TraceConsole } from "@/components/TraceConsole";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/primitives";
 import { ChecksActivityView } from "@/views/studio/ChecksActivityView";
 import { CodeDiffStage } from "@/views/studio/CodeDiffStage";
 import { ReviewNavigatorRail } from "@/views/studio/ReviewNavigatorRail";
@@ -149,7 +154,9 @@ interface ZenReviewStudioProps {
   onNotify: (msg: string) => void;
 }
 
-function toneToDot(tone: string): "success" | "warning" | "error" | "accent" | "neutral" {
+function toneToDot(
+  tone: string
+): "success" | "warning" | "error" | "accent" | "neutral" {
   if (tone === "emerald") return "success";
   if (tone === "amber") return "warning";
   if (tone === "scarlet" || tone === "rose") return "error";
@@ -251,15 +258,22 @@ export function ZenReviewStudio({
   const { locale, t } = useI18n();
   const [navRailOpen, setNavRailOpen] = useState(true);
   const [scopeMode, setScopeMode] = useState<"focused" | "all">("all");
+  const [diffMode, setDiffMode] = useState<"unified" | "split">("unified");
+  const [briefUserState, setBriefUserState] = useState<boolean | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
   const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [runMetaOpen, setRunMetaOpen] = useState(false);
   const [exportingFmt, setExportingFmt] = useState<string | null>(null);
-  const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">("squash");
+  const [mergeMethod, setMergeMethod] = useState<"squash" | "merge" | "rebase">(
+    "squash"
+  );
   const [mergePopoverOpen, setMergePopoverOpen] = useState(false);
-  const [approvePopoverOpen, setApprovePopoverOpen] = useState(false);
+  const [publishPopoverOpen, setPublishPopoverOpen] = useState(false);
+  const [publishEvent, setPublishEvent] = useState<
+    "COMMENT" | "REQUEST_CHANGES" | "APPROVE"
+  >("COMMENT");
   const [approveBody, setApproveBody] = useState("");
 
   // Queue Stepper (Prev / Next PR in queue)
@@ -275,6 +289,16 @@ export function ZenReviewStudio({
 
   const findingList = useMemo(() => detail?.findings || [], [detail?.findings]);
   const findingIds = useMemo(() => findingList.map((f) => f.id), [findingList]);
+  const pendingIds = useMemo(
+    () =>
+      findingList
+        .filter(
+          (f) =>
+            f.status === "PENDING" && f.resolution_status !== "FALSE_POSITIVE"
+        )
+        .map((f) => f.id),
+    [findingList]
+  );
 
   const rawDiffToRender = detail?.raw_diff || pr.raw_diff_preview || "";
   const allSections = useMemo(
@@ -295,12 +319,27 @@ export function ZenReviewStudio({
     return allSections;
   }, [allSections, scopeMode, findingsFileSet]);
 
+  const isRunActive = detail
+    ? detail.status === "QUEUED" || detail.status === "RUNNING"
+    : false;
+  const isRunFailed = detail ? detail.status === "FAILED" : false;
+  const isRunCancelled = detail ? detail.status === "CANCELLED" : false;
+
+  // Smart default: stay compact once reviewed diff is ready so reviewer lands directly on code
+  const briefExpanded =
+    briefUserState !== null
+      ? briefUserState
+      : !detail || isRunActive || isRunFailed || displayedSections.length === 0;
+  const toggleBrief = () => setBriefUserState(!briefExpanded);
+
   const scrollToFile = useCallback(
     (filePath: string) => {
       setActiveFilePath(filePath);
       if (activeLens !== "code") onChangeLens("code", "diff");
       window.setTimeout(() => {
-        const el = document.querySelector(`[data-diff-file="${CSS.escape(filePath)}"]`);
+        const el = document.querySelector(
+          `[data-diff-file="${CSS.escape(filePath)}"]`
+        );
         el?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 60);
     },
@@ -313,11 +352,15 @@ export function ZenReviewStudio({
       if (activeLens !== "code") onChangeLens("code", "diff");
       if (f.file_path) setActiveFilePath(f.file_path);
       window.setTimeout(() => {
-        const card = document.querySelector(`[data-finding-id="${CSS.escape(f.id)}"]`);
+        const card = document.querySelector(
+          `[data-finding-id="${CSS.escape(f.id)}"]`
+        );
         if (card) {
           card.scrollIntoView({ behavior: "smooth", block: "center" });
         } else if (f.file_path) {
-          const el = document.querySelector(`[data-diff-file="${CSS.escape(f.file_path)}"]`);
+          const el = document.querySelector(
+            `[data-diff-file="${CSS.escape(f.file_path)}"]`
+          );
           el?.scrollIntoView({ behavior: "smooth", block: "start" });
         }
       }, 60);
@@ -331,7 +374,9 @@ export function ZenReviewStudio({
       activeLens === "checks"
         ? `/prs/${encodeURIComponent(pr.id)}?lens=checks`
         : `/prs/${encodeURIComponent(pr.id)}`;
-    void navigator.clipboard?.writeText(`${window.location.origin}${path}`).catch(() => {});
+    void navigator.clipboard
+      ?.writeText(`${window.location.origin}${path}`)
+      .catch(() => {});
     onNotify(t("studio.linkCopied"));
   }, [pr.id, activeLens, onNotify, t]);
 
@@ -387,7 +432,7 @@ export function ZenReviewStudio({
       setShortcutsOpen(false);
       setRunMetaOpen(false);
       setMergePopoverOpen(false);
-      setApprovePopoverOpen(false);
+      setPublishPopoverOpen(false);
     },
   });
 
@@ -403,23 +448,39 @@ export function ZenReviewStudio({
     ? mergeMethod
     : allowedMergeMethods[0];
 
-  const isRunActive = detail ? detail.status === "QUEUED" || detail.status === "RUNNING" : false;
-  const isRunFailed = detail ? detail.status === "FAILED" : false;
-  const isRunCancelled = detail ? detail.status === "CANCELLED" : false;
   const isReviewBusy = busyAction === `review-pr-${pr.id}`;
   const isRefreshBusy = busyAction === `refresh-pr-${pr.id}`;
   const isAskBusy = busyAction === `ask-pr-${pr.id}`;
   const isApprovingPr = busyAction === `approve-pr-${pr.id}`;
-  const isCancellingReview = detail ? busyAction === `cancel-review-${detail.id}` : false;
+  const isPublishing = busyAction === "publish";
+  const isCancellingReview = detail
+    ? busyAction === `cancel-review-${detail.id}`
+    : false;
   const isResolvingConflict = busyAction === `resolve-conflict-${pr.id}`;
   const isRefreshingDigest = busyAction === `digest-pr-${pr.id}`;
-  const canManageWorkspace = user?.role === "admin" || user?.role === "maintainer";
-  const canMarkFalsePositive = user?.role === "admin" || user?.role === "maintainer";
+  const canManageWorkspace =
+    user?.role === "admin" || user?.role === "maintainer";
+  const canMarkFalsePositive =
+    user?.role === "admin" || user?.role === "maintainer";
   const verdict = detail ? getVerdictMeta(detail.merge_verdict, locale) : null;
+
+  const summaryPublished = Boolean(
+    detail &&
+      (detail.published_at ||
+        detail.findings.some((f) => f.status === "PUBLISHED"))
+  );
+  const publishLang =
+    detail &&
+    (detail.review_language_used || detail.repo_review_language) === "zh"
+      ? t("studio.publishLangZh")
+      : t("studio.publishLangEn");
 
   const effectiveDigest = useMemo(() => {
     const detDig = detail?.pr_digest;
-    if (detDig && (detDig.status === "COMPLETED" || detDig.status === "RUNNING")) {
+    if (
+      detDig &&
+      (detDig.status === "COMPLETED" || detDig.status === "RUNNING")
+    ) {
       return detDig;
     }
     return pr.pr_digest || detDig || null;
@@ -434,8 +495,10 @@ export function ZenReviewStudio({
   const effectiveCi = useMemo(() => {
     const prCi = pr.ci_summary;
     const detCi = detail?.ci_summary;
-    if (prCi && (prCi.total || prCi.checks?.length || prCi.ai_diagnosis)) return prCi;
-    if (detCi && (detCi.total || detCi.checks?.length || detCi.ai_diagnosis)) return detCi;
+    if (prCi && (prCi.total || prCi.checks?.length || prCi.ai_diagnosis))
+      return prCi;
+    if (detCi && (detCi.total || detCi.checks?.length || detCi.ai_diagnosis))
+      return detCi;
     return prCi || detCi || null;
   }, [detail?.ci_summary, pr.ci_summary]);
 
@@ -455,27 +518,64 @@ export function ZenReviewStudio({
       : ciFailingCount > 0
         ? t("studio.ciPillFailing", { count: ciFailingCount })
         : ciTotalCount > 0 && ciPassedCount === ciTotalCount
-          ? t("studio.ciPillPassed", { passed: ciPassedCount, total: ciTotalCount })
+          ? t("studio.ciPillPassed", {
+              passed: ciPassedCount,
+              total: ciTotalCount,
+            })
           : ciTotalCount > 0
             ? `CI ${ciPassedCount}/${ciTotalCount}`
             : `CI ${ciOverall}`;
 
   const checksAlertCount =
-    ciFailingCount + (pr.has_conflict ? Math.max(1, prConflicts.length) : prConflicts.length);
+    ciFailingCount +
+    (pr.has_conflict ? Math.max(1, prConflicts.length) : prConflicts.length);
   const runHistory = pr.run_history || [];
-  const activeRunIdx = detail ? runHistory.findIndex((r) => r.id === detail.id) : -1;
+  const activeRunIdx = detail
+    ? runHistory.findIndex((r) => r.id === detail.id)
+    : -1;
   const activeRunNumber =
     activeRunIdx >= 0 ? runHistory.length - activeRunIdx : pr.runs_count || 1;
   const handledFindingsCount = pr.total_findings_count - pr.open_findings_count;
   const ws = detail?.workspace || pr.workspace;
   const wsTone = workspaceTone(ws?.status);
 
+  const canApproveInPopover = Boolean(
+    approval?.viewer_can_approve && !approval.viewer_has_approved
+  );
+
   const moreMenuItems = useMemo<DropdownMenuOption[]>(() => {
-    const items: DropdownMenuOption[] = [
+    const items: DropdownMenuOption[] = [];
+    if (detail && !isRunActive && pr.state === "open") {
+      items.push({
+        id: "re-review",
+        label: pr.can_re_review
+          ? t("prs.reReview")
+          : pr.total_findings_count > 0
+            ? t("studio.reReviewProgress", {
+                handled: handledFindingsCount,
+                total: pr.total_findings_count,
+              })
+            : t("prs.reReview"),
+        icon: pr.can_re_review ? (
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${isReviewBusy ? "animate-spin" : ""}`}
+          />
+        ) : (
+          <Lock className="h-3.5 w-3.5" />
+        ),
+        isDisabled: !pr.can_re_review || isReviewBusy,
+        onClick: onStartOrReReview,
+      });
+    }
+    items.push(
       {
         id: "sync",
         label: t("common.sync"),
-        icon: <RefreshCw className={`h-3.5 w-3.5 ${isRefreshBusy ? "animate-spin" : ""}`} />,
+        icon: (
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${isRefreshBusy ? "animate-spin" : ""}`}
+          />
+        ),
         isDisabled: isRefreshBusy,
         onClick: onRefreshFromGitHub,
       },
@@ -484,8 +584,8 @@ export function ZenReviewStudio({
         label: t("studio.copyLink"),
         icon: <Link2 className="h-3.5 w-3.5" />,
         onClick: handleCopyShareLink,
-      },
-    ];
+      }
+    );
     if (detail && !isRunActive) {
       items.push({ type: "divider" });
       items.push({
@@ -545,9 +645,12 @@ export function ZenReviewStudio({
     exportingFmt,
     handleCopyShareLink,
     handleExportReview,
+    handledFindingsCount,
     isRefreshBusy,
+    isReviewBusy,
     isRunActive,
     onRefreshFromGitHub,
+    onStartOrReReview,
     pr,
     t,
   ]);
@@ -558,12 +661,16 @@ export function ZenReviewStudio({
     rebase: "Rebase and merge",
   };
 
+  const canPublishReview = Boolean(
+    detail && !isRunActive && !isRunFailed && !isRunCancelled && pr.state === "open"
+  );
+
   const studioHeader = (
     <LayoutHeader hasDivider padding={0}>
       <div className="bg-background">
-        {/* Row 1: Calm Single-Row Studio Chrome */}
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 lg:px-5">
-          {/* Left: Back + Queue Stepper + PR Identity */}
+        {/* Bar 1: Uncluttered Studio Header (readable PR title + single Primary CTA) */}
+        <div className="flex items-center justify-between gap-3 px-4 py-2 lg:px-5">
+          {/* Left: Back + Stepper + Full-Priority PR Title */}
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <Button
               size="sm"
@@ -585,7 +692,7 @@ export function ZenReviewStudio({
                   isDisabled={!prevPr}
                   onClick={() => prevPr && onSwitchPr(prevPr.id)}
                 />
-                <span className="px-1 font-mono-code text-[11px] tabular-nums text-muted-foreground">
+                <span className="px-0.5 font-mono-code text-[11px] tabular-nums text-muted-foreground">
                   {queueIndex + 1}/{queuePrs.length}
                 </span>
                 <Button
@@ -601,7 +708,7 @@ export function ZenReviewStudio({
               </div>
             )}
 
-            <div className="h-4 w-px bg-border/70" />
+            <div className="h-4 w-px shrink-0 bg-border/70" />
             <PRStateIcon pr={pr} />
             <Text type="code" size="xsm" color="secondary" hasTabularNumbers>
               {formatPrNumber(pr)}
@@ -613,17 +720,23 @@ export function ZenReviewStudio({
             </div>
           </div>
 
-          {/* Right: 2-Lens Segmented Switch + Primary Actions + MoreMenu + Copilot */}
-          <div className="flex shrink-0 items-center gap-2">
+          {/* Right: 2-Lens Switch + Single Primary Submit CTA + Merge + MoreMenu + Copilot */}
+          <div className="flex shrink-0 items-center gap-1.5">
             <SegmentedControl
               label="Studio Lens"
               size="sm"
               value={activeLens}
               onChange={(val) =>
-                onChangeLens(val as StudioLensId, val === "checks" ? "conflicts" : "diff")
+                onChangeLens(
+                  val as StudioLensId,
+                  val === "checks" ? "conflicts" : "diff"
+                )
               }
             >
-              <SegmentedControlItem value="code" label={t("v3.studio.lensCode")} />
+              <SegmentedControlItem
+                value="code"
+                label={t("v3.studio.lensCode")}
+              />
               <SegmentedControlItem
                 value="checks"
                 label={
@@ -634,14 +747,18 @@ export function ZenReviewStudio({
               />
             </SegmentedControl>
 
-            <div className="h-4 w-px bg-border/70" />
+            <div className="mx-0.5 h-4 w-px bg-border/70" />
 
-            {/* Primary Review Action */}
+            {/* Single Contextual Primary CTA */}
             {!detail ? (
               <Button
                 size="sm"
                 variant="primary"
-                label={isReviewBusy ? t("studio.startingReview") : t("studio.startAiReview")}
+                label={
+                  isReviewBusy
+                    ? t("studio.startingReview")
+                    : t("studio.startAiReview")
+                }
                 icon={<Play className="h-3.5 w-3.5" />}
                 isLoading={isReviewBusy}
                 isDisabled={pr.draft || !pr.can_start_review}
@@ -651,69 +768,97 @@ export function ZenReviewStudio({
               <Button
                 size="sm"
                 variant="destructive"
-                label={isCancellingReview ? t("studio.cancelling") : t("studio.cancelReview")}
+                label={
+                  isCancellingReview
+                    ? t("studio.cancelling")
+                    : t("studio.cancelReview")
+                }
                 icon={<Square className="h-3 w-3 fill-current" />}
                 isLoading={isCancellingReview}
                 onClick={() => onCancelReview(detail.id)}
               />
-            ) : pr.state === "open" ? (
-              <Button
-                size="sm"
-                variant={pr.can_re_review ? "primary" : "secondary"}
-                label={
-                  pr.can_re_review
-                    ? isReviewBusy
-                      ? t("prs.reviewing")
-                      : t("prs.reReview")
-                    : pr.total_findings_count > 0
-                      ? t("studio.reReviewProgress", {
-                          handled: handledFindingsCount,
-                          total: pr.total_findings_count,
-                        })
-                      : t("prs.reReview")
-                }
-                icon={
-                  pr.can_re_review ? (
-                    <RefreshCw className={`h-3.5 w-3.5 ${isReviewBusy ? "animate-spin" : ""}`} />
-                  ) : (
-                    <Lock className="h-3.5 w-3.5" />
-                  )
-                }
-                isLoading={isReviewBusy}
-                isDisabled={!pr.can_re_review}
-                tooltip={pr.re_review_gate_reason}
-                onClick={onStartOrReReview}
-              />
-            ) : null}
-
-            {/* Approve Popover */}
-            {pr.state === "open" && approval && (
-              approval.viewer_has_approved ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  label={t("studio.alreadyApproved")}
-                  icon={<ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
-                  isDisabled
-                />
-              ) : approval.viewer_can_approve ? (
-                <Popover open={approvePopoverOpen} onOpenChange={setApprovePopoverOpen}>
-                  <PopoverTrigger asChild>
-                    <span>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        label="Approve"
-                        icon={<ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
-                        isLoading={isApprovingPr}
-                      />
-                    </span>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-80">
-                    <div className="space-y-3 text-[13px]">
-                      <Text type="label" weight="semibold" display="block">
-                        {t("studio.approveTitle")}
+            ) : canPublishReview ? (
+              <Popover
+                label={t("v31.studio.publishPopoverTitle")}
+                isOpen={publishPopoverOpen}
+                onOpenChange={setPublishPopoverOpen}
+                placement="below"
+                alignment="end"
+                width={348}
+                padding={4}
+                content={
+                  <div className="space-y-3.5 text-[13px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <Text type="label" weight="semibold">
+                        {t("v31.studio.publishPopoverTitle")}
                       </Text>
+                      <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-muted-foreground">
+                        <Globe className="h-3 w-3" />
+                        <span>{publishLang}</span>
+                      </span>
+                    </div>
+
+                    {pendingIds.length > 0 && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-secondary/40 px-3 py-2 text-xs">
+                        <span className="tabular-nums text-muted-foreground">
+                          {t("v31.studio.publishSelectedSummary", {
+                            selected: selectedFindingIds.length,
+                            total: pendingIds.length,
+                          })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectFindingBatch(
+                              selectedFindingIds.length === pendingIds.length
+                                ? []
+                                : pendingIds
+                            )
+                          }
+                          className="cursor-pointer font-medium text-[var(--ai-accent)] hover:underline"
+                        >
+                          {selectedFindingIds.length === pendingIds.length
+                            ? t("diff.deselectAll")
+                            : t("diff.selectAllInline", {
+                                count: pendingIds.length,
+                              })}
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <Text type="label" color="secondary" display="block">
+                        {t("v31.studio.publishEventLabel")}
+                      </Text>
+                      <SegmentedControl
+                        label={t("v31.studio.publishEventLabel")}
+                        size="sm"
+                        layout="fill"
+                        value={publishEvent}
+                        onChange={(v) =>
+                          setPublishEvent(
+                            v as "COMMENT" | "REQUEST_CHANGES" | "APPROVE"
+                          )
+                        }
+                      >
+                        <SegmentedControlItem
+                          value="COMMENT"
+                          label={t("v31.studio.publishEventComment")}
+                        />
+                        <SegmentedControlItem
+                          value="REQUEST_CHANGES"
+                          label={t("v31.studio.publishEventRequestChanges")}
+                        />
+                        {canApproveInPopover && (
+                          <SegmentedControlItem
+                            value="APPROVE"
+                            label={t("v31.studio.publishEventApprove")}
+                          />
+                        )}
+                      </SegmentedControl>
+                    </div>
+
+                    {publishEvent === "APPROVE" && (
                       <TextArea
                         label={t("studio.approveTitle")}
                         isLabelHidden
@@ -721,64 +866,79 @@ export function ZenReviewStudio({
                         value={approveBody}
                         onChange={setApproveBody}
                         placeholder={t("studio.approvePlaceholder")}
+                        width="100%"
                       />
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        label={t("studio.confirmApprove", {
-                          login: user?.github_login || "self",
-                        })}
-                        icon={<ShieldCheck className="h-3.5 w-3.5" />}
-                        isLoading={isApprovingPr}
-                        onClick={() => {
-                          const msg = approveBody.trim();
-                          setApprovePopoverOpen(false);
-                          setApproveBody("");
-                          onApprovePullRequest(msg);
-                        }}
-                      />
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              ) : null
-            )}
+                    )}
 
-            {/* Merge Gate Popover */}
-            {pr.state === "open" && (
-              <Popover open={mergePopoverOpen} onOpenChange={setMergePopoverOpen}>
-                <PopoverTrigger asChild>
-                  <span>
                     <Button
                       size="sm"
-                      variant={pr.can_merge ? "primary" : "secondary"}
-                      label={
-                        pr.can_merge
-                          ? t("studio.mergePrBtn")
-                          : totalGateCount > 0
-                            ? t("studio.mergeGated", {
-                                passed: passedGateCount,
-                                total: totalGateCount,
-                              })
-                            : t("studio.mergeBtn")
-                      }
+                      variant="primary"
+                      width="100%"
+                      isLoading={isPublishing || isApprovingPr}
                       icon={
-                        pr.can_merge ? (
-                          <GitMerge className="h-3.5 w-3.5" />
+                        publishEvent === "APPROVE" ? (
+                          <ShieldCheck className="h-3.5 w-3.5" />
                         ) : (
-                          <Lock className="h-3.5 w-3.5" />
+                          <Send className="h-3.5 w-3.5" />
                         )
                       }
-                      isLoading={busyAction === `merge-pr-${pr.id}`}
+                      label={t("v31.studio.publishSubmitBtn", {
+                        login: user?.github_login || "me",
+                      })}
+                      onClick={() => {
+                        setPublishPopoverOpen(false);
+                        if (publishEvent === "APPROVE") {
+                          const msg = approveBody.trim();
+                          setApproveBody("");
+                          onApprovePullRequest(msg);
+                        } else {
+                          onPublishSelected(publishEvent);
+                        }
+                      }}
                     />
-                  </span>
-                </PopoverTrigger>
-                <PopoverContent align="end" className="w-88">
+                  </div>
+                }
+              >
+                <Button
+                  size="sm"
+                  variant={summaryPublished && pr.can_merge ? "secondary" : "primary"}
+                  label={
+                    selectedFindingIds.length > 0
+                      ? t("v31.studio.publishReviewBtn", {
+                          count: selectedFindingIds.length,
+                        })
+                      : t("v31.studio.publishReviewZero")
+                  }
+                  icon={<Send className="h-3.5 w-3.5" />}
+                  isLoading={isPublishing || isApprovingPr}
+                />
+              </Popover>
+            ) : null}
+
+            {/* Native Astryx Merge Gate Popover */}
+            {pr.state === "open" && (
+              <Popover
+                label={t("studio.mergeBtn")}
+                isOpen={mergePopoverOpen}
+                onOpenChange={setMergePopoverOpen}
+                placement="below"
+                alignment="end"
+                width={356}
+                padding={4}
+                content={
                   <div className="space-y-3 text-[13px]">
                     <div className="flex items-center justify-between gap-2">
                       <Text type="label" weight="semibold">
-                        {pr.can_merge ? t("studio.mergeAllPassed") : t("studio.mergeNotReady")}
+                        {pr.can_merge
+                          ? t("studio.mergeAllPassed")
+                          : t("studio.mergeNotReady")}
                       </Text>
-                      <Text type="code" size="xsm" color="secondary" hasTabularNumbers>
+                      <Text
+                        type="code"
+                        size="xsm"
+                        color="secondary"
+                        hasTabularNumbers
+                      >
                         {passedGateCount}/{totalGateCount}
                       </Text>
                     </div>
@@ -787,7 +947,9 @@ export function ZenReviewStudio({
                         <div
                           key={chk.key}
                           className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs ${
-                            chk.passed ? "bg-secondary/40" : "bg-[var(--tone-rose-bg)]/70"
+                            chk.passed
+                              ? "bg-secondary/40"
+                              : "bg-[var(--tone-rose-bg)]/70"
                           }`}
                         >
                           {chk.passed ? (
@@ -796,8 +958,12 @@ export function ZenReviewStudio({
                             <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tone-rose-fg)]" />
                           )}
                           <div className="min-w-0 flex-1">
-                            <div className="font-medium text-foreground">{chk.label}</div>
-                            <p className="mt-0.5 text-muted-foreground">{chk.detail}</p>
+                            <div className="font-medium text-foreground">
+                              {chk.label}
+                            </div>
+                            <p className="mt-0.5 text-muted-foreground">
+                              {chk.detail}
+                            </p>
                           </div>
                         </div>
                       ))}
@@ -810,7 +976,11 @@ export function ZenReviewStudio({
                           size="sm"
                           value={effectiveMergeMethod}
                           onChange={(val) => {
-                            if (val === "squash" || val === "merge" || val === "rebase") {
+                            if (
+                              val === "squash" ||
+                              val === "merge" ||
+                              val === "rebase"
+                            ) {
                               setMergeMethod(val);
                             }
                           }}
@@ -822,6 +992,7 @@ export function ZenReviewStudio({
                         <Button
                           size="sm"
                           variant="primary"
+                          width="100%"
                           label={t("studio.mergeAsBtn", {
                             login: user?.github_login || "self",
                             method: effectiveMergeMethod,
@@ -835,7 +1006,32 @@ export function ZenReviewStudio({
                       </div>
                     )}
                   </div>
-                </PopoverContent>
+                }
+              >
+                <Button
+                  size="sm"
+                  variant={
+                    pr.can_merge && summaryPublished ? "primary" : "secondary"
+                  }
+                  label={
+                    pr.can_merge
+                      ? t("studio.mergePrBtn")
+                      : totalGateCount > 0
+                        ? t("studio.mergeGated", {
+                            passed: passedGateCount,
+                            total: totalGateCount,
+                          })
+                        : t("studio.mergeBtn")
+                  }
+                  icon={
+                    pr.can_merge ? (
+                      <GitMerge className="h-3.5 w-3.5" />
+                    ) : (
+                      <Lock className="h-3.5 w-3.5" />
+                    )
+                  }
+                  isLoading={busyAction === `merge-pr-${pr.id}`}
+                />
               </Popover>
             )}
 
@@ -852,20 +1048,22 @@ export function ZenReviewStudio({
                 size="sm"
                 variant={traceDrawerOpen ? "secondary" : "ghost"}
                 label={t("studio.aiAssistant")}
-                icon={<Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                icon={
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+                }
                 onClick={onToggleTraceDrawer}
               />
             )}
           </div>
         </div>
 
-        {/* Row 2: Hairline Context & Telemetry Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 px-4 py-1.5 text-xs text-muted-foreground lg:px-5">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        {/* Bar 2: Unified Context, Brief Toggle & Diff Controls (replaces 3 stacked legacy bars) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-4 py-1.5 text-xs text-muted-foreground lg:px-5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             {activeLens === "code" && (
               <Button
                 size="sm"
-                variant="ghost"
+                variant={navRailOpen ? "secondary" : "ghost"}
                 isIconOnly
                 label="Toggle Navigator"
                 tooltip="Toggle Navigator"
@@ -873,18 +1071,25 @@ export function ZenReviewStudio({
                 onClick={() => setNavRailOpen((v) => !v)}
               />
             )}
-            <span className="font-mono-code">@{pr.author_login}</span>
-            <span className="opacity-40">·</span>
-            <span className="inline-flex items-center gap-1 font-mono-code">
-              <GitBranch className="h-3 w-3 opacity-70" />
-              <span className="max-w-[200px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
+
+            <span className="font-mono-code text-foreground/85">
+              @{pr.author_login}
             </span>
-            <span className="opacity-40">·</span>
+            <span className="opacity-35">·</span>
+            <span className="hidden items-center gap-1 font-mono-code md:inline-flex">
+              <GitBranch className="h-3 w-3 opacity-65" />
+              <span className="max-w-[180px] truncate">{`${pr.head_branch} → ${pr.base_branch}`}</span>
+            </span>
+            <span className="hidden opacity-35 md:inline">·</span>
             <span className="font-mono-code tabular-nums">
-              <span className="text-[var(--tone-emerald-fg)]">+{pr.additions}</span>{" "}
-              <span className="text-[var(--tone-rose-fg)]">-{pr.deletions}</span>
+              <span className="text-[var(--tone-emerald-fg)]">
+                +{pr.additions}
+              </span>{" "}
+              <span className="text-[var(--tone-rose-fg)]">
+                -{pr.deletions}
+              </span>
             </span>
-            <span className="opacity-40">·</span>
+            <span className="opacity-35">·</span>
             <button
               type="button"
               onClick={() => onChangeLens("checks", "conflicts")}
@@ -899,28 +1104,260 @@ export function ZenReviewStudio({
                 onClick={() => onChangeLens("checks", "conflicts")}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 font-medium text-[var(--tone-rose-fg)] hover:bg-[var(--tone-rose-bg)]"
               >
-                <StatusDot variant="error" label={t("studio.mergeConflict")} />
+                <StatusDot
+                  variant="error"
+                  label={t("studio.mergeConflict")}
+                />
                 <span>{t("studio.mergeConflict")}</span>
               </button>
             )}
-            {verdict && !isRunActive && !isRunFailed && !isRunCancelled && (
-              <span className="hidden items-center gap-1.5 lg:inline-flex">
-                <span className="opacity-40">·</span>
-                <StatusDot variant={toneToDot(verdict.tone)} label={verdict.label} />
-                <span className="text-foreground/90">{verdict.label}</span>
-              </span>
+
+            {activeLens === "code" && (
+              <>
+                <span className="opacity-35">·</span>
+                <button
+                  type="button"
+                  onClick={toggleBrief}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                    briefExpanded
+                      ? "bg-accent text-foreground"
+                      : "text-foreground/85 hover:bg-accent/60"
+                  }`}
+                >
+                  {verdict ? (
+                    <StatusDot
+                      variant={toneToDot(verdict.tone)}
+                      label={verdict.label}
+                    />
+                  ) : (
+                    <Sparkles className="h-3 w-3 text-[var(--ai-accent)]" />
+                  )}
+                  <span>
+                    {verdict ? verdict.label : t("v31.studio.briefToggle")}
+                  </span>
+                  <ChevronDown
+                    className={`h-3 w-3 text-muted-foreground transition-transform ${
+                      briefExpanded ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+              </>
             )}
           </div>
 
-          {detail && (
-            <Popover open={runMetaOpen} onOpenChange={setRunMetaOpen}>
-              <PopoverTrigger asChild>
+          <div className="flex shrink-0 items-center gap-2">
+            {activeLens === "code" && detail && pendingIds.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                label={
+                  selectedFindingIds.length === pendingIds.length
+                    ? t("diff.deselectAll")
+                    : t("diff.selectAllInline", { count: pendingIds.length })
+                }
+                onClick={() =>
+                  onSelectFindingBatch(
+                    selectedFindingIds.length === pendingIds.length
+                      ? []
+                      : pendingIds
+                  )
+                }
+              />
+            )}
+
+            {activeLens === "code" && (
+              <SegmentedControl
+                label="Diff View Mode"
+                value={diffMode}
+                onChange={(val) => setDiffMode(val as "split" | "unified")}
+                size="sm"
+              >
+                <SegmentedControlItem
+                  value="unified"
+                  label={t("diff.modeUnified")}
+                  icon={<Rows3 className="h-3.5 w-3.5" />}
+                />
+                <SegmentedControlItem
+                  value="split"
+                  label={t("diff.modeSplit")}
+                  icon={<Columns2 className="h-3.5 w-3.5" />}
+                />
+              </SegmentedControl>
+            )}
+
+            {detail && (
+              <Popover
+                label={t("studio.runMetaTitle")}
+                isOpen={runMetaOpen}
+                onOpenChange={setRunMetaOpen}
+                placement="below"
+                alignment="end"
+                width={340}
+                padding={4}
+                content={
+                  <div className="max-h-[70vh] space-y-4 overflow-y-auto text-[13px]">
+                    <div className="flex items-center justify-between border-b border-border pb-2">
+                      <Text type="label" weight="semibold">
+                        {t("studio.runMetaTitle")}
+                      </Text>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        label={t("common.sync")}
+                        icon={
+                          <RefreshCw
+                            className={`h-3 w-3 ${isRefreshBusy ? "animate-spin" : ""}`}
+                          />
+                        }
+                        onClick={onRefreshFromGitHub}
+                      />
+                    </div>
+                    {runHistory.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <History className="h-3 w-3" />
+                          <span>
+                            {t("studio.roundLabel", { n: activeRunNumber })}
+                          </span>
+                        </div>
+                        {runHistory.map((rh, idx) => {
+                          const rNum = runHistory.length - idx;
+                          const vm = getVerdictMeta(rh.merge_verdict, locale);
+                          const isCur = rh.id === detail.id;
+                          return (
+                            <button
+                              key={rh.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectRunHistory(rh.id);
+                                setRunMetaOpen(false);
+                              }}
+                              className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-xs ${
+                                isCur
+                                  ? "bg-accent font-medium text-foreground"
+                                  : "hover:bg-accent/50"
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 font-mono-code">
+                                <StatusDot
+                                  variant={toneToDot(vm.tone)}
+                                  label={vm.label}
+                                />
+                                <span>
+                                  {t("studio.roundEntry", {
+                                    n: rNum,
+                                    sha: (rh.head_sha || "").slice(0, 7),
+                                  })}
+                                </span>
+                              </span>
+                              <span className="text-[11px] text-muted-foreground">
+                                @{rh.triggered_by_login || "bot"}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {detail.token_usage &&
+                      (detail.token_usage.total_tokens || 0) > 0 && (
+                        <div className="space-y-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                          <div className="flex items-center justify-between text-foreground">
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <Coins className="h-3.5 w-3.5" />
+                              {t("studio.tokenCostTitle")}
+                            </span>
+                            <span className="font-mono-code font-semibold tabular-nums">
+                              $
+                              {(
+                                detail.token_usage.estimated_cost_usd || 0
+                              ).toFixed(3)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>{t("studio.inputVsCache")}</span>
+                            <span className="font-mono-code tabular-nums text-foreground">
+                              {formatCompactTokens(
+                                detail.token_usage.uncached_input_tokens || 0
+                              )}{" "}
+                              /{" "}
+                              {formatCompactTokens(
+                                detail.token_usage.cached_input_tokens || 0
+                              )}{" "}
+                              (
+                              {Math.round(
+                                (detail.token_usage.cache_hit_rate || 0) * 100
+                              )}
+                              %)
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    {ws && canManageWorkspace && (
+                      <div className="space-y-2 border-t border-border/70 pt-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                            <Box className="h-3.5 w-3.5" />
+                            {t("studio.workspaceTitle")}
+                          </span>
+                          <Badge
+                            variant={
+                              wsTone === "emerald"
+                                ? "success"
+                                : wsTone === "amber"
+                                  ? "warning"
+                                  : "neutral"
+                            }
+                            label={ws.status}
+                          />
+                        </div>
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>{t("studio.autoCleanupTtl")}</span>
+                          <span className="font-mono-code text-foreground">
+                            {ws.status === "DESTROYED"
+                              ? t("studio.destroyed")
+                              : formatCountdown(
+                                  ws.remaining_ttl_seconds,
+                                  locale
+                                )}
+                          </span>
+                        </div>
+                        {ws.status !== "DESTROYED" && (
+                          <div className="flex items-center gap-2">
+                            {ws.status === "ACTIVE" && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                label={t("studio.suspend")}
+                                icon={<PauseCircle className="h-3.5 w-3.5" />}
+                                onClick={() =>
+                                  onWorkspaceAction(ws.id, "suspend")
+                                }
+                              />
+                            )}
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              label={t("studio.destroy")}
+                              icon={<Trash2 className="h-3.5 w-3.5" />}
+                              onClick={() =>
+                                onWorkspaceAction(ws.id, "destroy")
+                              }
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                }
+              >
                 <button
                   type="button"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-0.5 font-mono-code text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 font-mono-code text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
                   <SlidersHorizontal className="h-3 w-3" />
-                  <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
+                  <span className="tabular-nums">
+                    {t("studio.roundLabel", { n: activeRunNumber })}
+                  </span>
                   {detail.token_usage &&
                     typeof detail.token_usage.estimated_cost_usd === "number" &&
                     detail.token_usage.estimated_cost_usd > 0 && (
@@ -929,127 +1366,9 @@ export function ZenReviewStudio({
                       </span>
                     )}
                 </button>
-              </PopoverTrigger>
-              <PopoverContent align="end" className="max-h-[75vh] w-[340px] overflow-y-auto">
-                <div className="space-y-4 text-[13px]">
-                  <div className="flex items-center justify-between border-b border-border pb-2">
-                    <Text type="label" weight="semibold">
-                      {t("studio.runMetaTitle")}
-                    </Text>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      label={t("common.sync")}
-                      icon={<RefreshCw className={`h-3 w-3 ${isRefreshBusy ? "animate-spin" : ""}`} />}
-                      onClick={onRefreshFromGitHub}
-                    />
-                  </div>
-                  {runHistory.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <History className="h-3 w-3" />
-                        <span>{t("studio.roundLabel", { n: activeRunNumber })}</span>
-                      </div>
-                      {runHistory.map((rh, idx) => {
-                        const rNum = runHistory.length - idx;
-                        const vm = getVerdictMeta(rh.merge_verdict, locale);
-                        const isCur = rh.id === detail.id;
-                        return (
-                          <button
-                            key={rh.id}
-                            type="button"
-                            onClick={() => {
-                              onSelectRunHistory(rh.id);
-                              setRunMetaOpen(false);
-                            }}
-                            className={`flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-1.5 text-xs ${
-                              isCur ? "bg-accent font-medium text-foreground" : "hover:bg-accent/50"
-                            }`}
-                          >
-                            <span className="flex items-center gap-2 font-mono-code">
-                              <StatusDot variant={toneToDot(vm.tone)} label={vm.label} />
-                              <span>
-                                {t("studio.roundEntry", {
-                                  n: rNum,
-                                  sha: (rh.head_sha || "").slice(0, 7),
-                                })}
-                              </span>
-                            </span>
-                            <span className="text-[11px] text-muted-foreground">
-                              @{rh.triggered_by_login || "bot"}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {detail.token_usage && (detail.token_usage.total_tokens || 0) > 0 && (
-                    <div className="space-y-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
-                      <div className="flex items-center justify-between text-foreground">
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <Coins className="h-3.5 w-3.5" />
-                          {t("studio.tokenCostTitle")}
-                        </span>
-                        <span className="font-mono-code font-semibold tabular-nums">
-                          ${(detail.token_usage.estimated_cost_usd || 0).toFixed(3)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>{t("studio.inputVsCache")}</span>
-                        <span className="font-mono-code tabular-nums text-foreground">
-                          {formatCompactTokens(detail.token_usage.uncached_input_tokens || 0)} /{" "}
-                          {formatCompactTokens(detail.token_usage.cached_input_tokens || 0)} (
-                          {Math.round((detail.token_usage.cache_hit_rate || 0) * 100)}%)
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                  {ws && canManageWorkspace && (
-                    <div className="space-y-2 border-t border-border/70 pt-3 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                          <Box className="h-3.5 w-3.5" />
-                          {t("studio.workspaceTitle")}
-                        </span>
-                        <Badge
-                          variant={wsTone === "emerald" ? "success" : wsTone === "amber" ? "warning" : "neutral"}
-                          label={ws.status}
-                        />
-                      </div>
-                      <div className="flex justify-between text-muted-foreground">
-                        <span>{t("studio.autoCleanupTtl")}</span>
-                        <span className="font-mono-code text-foreground">
-                          {ws.status === "DESTROYED"
-                            ? t("studio.destroyed")
-                            : formatCountdown(ws.remaining_ttl_seconds, locale)}
-                        </span>
-                      </div>
-                      {ws.status !== "DESTROYED" && (
-                        <div className="flex items-center gap-2">
-                          {ws.status === "ACTIVE" && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              label={t("studio.suspend")}
-                              icon={<PauseCircle className="h-3.5 w-3.5" />}
-                              onClick={() => onWorkspaceAction(ws.id, "suspend")}
-                            />
-                          )}
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            label={t("studio.destroy")}
-                            icon={<Trash2 className="h-3.5 w-3.5" />}
-                            onClick={() => onWorkspaceAction(ws.id, "destroy")}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </PopoverContent>
-            </Popover>
-          )}
+              </Popover>
+            )}
+          </div>
         </div>
       </div>
     </LayoutHeader>
@@ -1071,6 +1390,7 @@ export function ZenReviewStudio({
             >
               <ReviewNavigatorRail
                 findings={findingList}
+                selectedFindingIds={selectedFindingIds}
                 sections={displayedSections}
                 activeFilePath={activeFilePath}
                 focusedFindingId={focusedFindingId}
@@ -1092,12 +1412,13 @@ export function ZenReviewStudio({
                 pr={pr}
                 detail={detail}
                 digest={effectiveDigest}
-                user={user}
                 sections={displayedSections}
                 findings={findingList}
                 selectedIds={selectedFindingIds}
                 focusedFindingId={focusedFindingId}
                 viewedFiles={viewedFiles}
+                briefExpanded={briefExpanded}
+                diffMode={diffMode}
                 onToggleViewedFile={(fp) =>
                   setViewedFiles((prev) => ({ ...prev, [fp]: !prev[fp] }))
                 }
@@ -1111,8 +1432,6 @@ export function ZenReviewStudio({
                 onOpenChecksLens={() => onChangeLens("checks", "conflicts")}
                 onJumpToFile={scrollToFile}
                 onToggleSelectFinding={onToggleSelectFinding}
-                onSelectFindingBatch={onSelectFindingBatch}
-                onPublishSelected={onPublishSelected}
                 onResolveFinding={onResolveFinding}
                 onEditFinding={onEditFinding}
                 onCreateManualFinding={onCreateManualFinding}
@@ -1123,7 +1442,9 @@ export function ZenReviewStudio({
                 detail={detail}
                 conflicts={prConflicts}
                 ciSummary={effectiveCi}
-                initialSubTab={activeTab === "timeline" ? "timeline" : "ci-conflicts"}
+                initialSubTab={
+                  activeTab === "timeline" ? "timeline" : "ci-conflicts"
+                }
                 user={user}
                 busyAction={busyAction}
                 ciDiagnosis={ciDiagnosis}
@@ -1181,7 +1502,9 @@ export function ZenReviewStudio({
                     if (pr.can_re_review) onStartOrReReview();
                     else onNotify(pr.re_review_gate_reason);
                   } else if (intent === "jump-diff") {
-                    const firstP0 = detail.findings.find((f) => f.severity === "P0");
+                    const firstP0 = detail.findings.find(
+                      (f) => f.severity === "P0"
+                    );
                     if (firstP0) handleSelectFinding(firstP0);
                   } else if (intent === "jump-conflict") {
                     onChangeLens("checks", "conflicts");

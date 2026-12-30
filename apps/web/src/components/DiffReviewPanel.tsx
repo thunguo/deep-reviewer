@@ -200,10 +200,10 @@ export function FindingCard({
           : selected
             ? "border-[var(--border-strong)]"
             : "border-border"
-      } ${isResolved ? "opacity-75" : ""} ${compact ? "p-3.5" : "p-4"}`}
+      } ${isResolved ? "opacity-75" : ""} ${compact ? "px-3.5 py-2.5" : "p-4"}`}
     >
       {/* Header Row */}
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-start justify-between gap-2.5">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
           {isPending && (
             <div className="pt-0.5">
@@ -223,15 +223,23 @@ export function FindingCard({
               <span className="font-mono-code text-[11px] text-muted-foreground">
                 {finding.rule_id}
               </span>
-              {finding.file_path && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToFile && onJumpToFile(finding.file_path!)}
-                  className="truncate font-mono-code text-[11.5px] text-[var(--ai-accent)] hover:underline cursor-pointer"
-                >
-                  {finding.file_path}
-                  {finding.line_start ? `:L${finding.line_start}` : ""}
-                </button>
+              {compact ? (
+                finding.line_start ? (
+                  <span className="font-mono-code text-[11px] tabular-nums text-muted-foreground">
+                    L{finding.line_start}
+                  </span>
+                ) : null
+              ) : (
+                finding.file_path && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToFile && onJumpToFile(finding.file_path!)}
+                    className="truncate font-mono-code text-[11.5px] tabular-nums text-[var(--ai-accent)] hover:underline cursor-pointer"
+                  >
+                    {finding.file_path}
+                    {finding.line_start ? `:L${finding.line_start}` : ""}
+                  </button>
+                )
               )}
               {isPublished && (
                 <Badge variant="success" label={t("finding.published")} />
@@ -245,12 +253,81 @@ export function FindingCard({
             </div>
 
             {!editing && (
-              <div className="text-[13.5px] font-medium leading-snug text-foreground">
+              <div className="text-[13px] font-medium leading-snug text-foreground">
                 <InlineCodeTitle text={finding.title} />
               </div>
             )}
           </div>
         </div>
+
+        {/* Compact Inline Triage Controls (top-right icon row with Tooltips) */}
+        {compact && !editing && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onResolveFinding && (
+              <>
+                {resStatus !== "ADDRESSED" ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    isIconOnly
+                    icon={<Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
+                    label={t("finding.markAddressed")}
+                    tooltip={t("finding.markAddressed")}
+                    onClick={() => onResolveFinding(finding.id, "ADDRESSED")}
+                  />
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    isIconOnly
+                    icon={<RotateCcw className="h-3.5 w-3.5" />}
+                    label={t("finding.reopen")}
+                    tooltip={t("finding.reopen")}
+                    onClick={() => onResolveFinding(finding.id, "OPEN")}
+                  />
+                )}
+                {resStatus !== "WONT_FIX" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    isIconOnly
+                    icon={<MessageSquareReply className="h-3.5 w-3.5" />}
+                    label={t("finding.markWontFix")}
+                    tooltip={t("finding.markWontFix")}
+                    onClick={() => onResolveFinding(finding.id, "WONT_FIX")}
+                  />
+                )}
+                {canMarkFalsePositive && resStatus !== "FALSE_POSITIVE" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    isIconOnly
+                    icon={<Flag className="h-3.5 w-3.5" />}
+                    label={t("finding.markFp")}
+                    tooltip={t("finding.markFp")}
+                    onClick={() => onResolveFinding(finding.id, "FALSE_POSITIVE")}
+                  />
+                )}
+              </>
+            )}
+            {onEditFinding && isPending && (
+              <Button
+                variant="ghost"
+                size="sm"
+                isIconOnly
+                icon={<Pencil className="h-3.5 w-3.5" />}
+                label={t("common.edit")}
+                tooltip={t("common.edit")}
+                onClick={() => {
+                  setDraftTitle(finding.title);
+                  setDraftBody(finding.body_markdown);
+                  setDraftCode(finding.suggested_code || "");
+                  setEditing(true);
+                }}
+              />
+            )}
+          </div>
+        )}
       </div>
 
       {/* Body or Inline Editor */}
@@ -299,12 +376,12 @@ export function FindingCard({
         </div>
       ) : (
         <>
-          <div className="mt-2.5 text-[13px] leading-relaxed text-muted-foreground">
+          <div className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground">
             <RichMarkdown content={finding.body_markdown} />
           </div>
 
           {finding.suggested_code && finding.suggested_code.trim() && (
-            <div className="mt-3">
+            <div className="mt-2.5">
               <CodeBlock
                 title={t("finding.suggestedFixTitle")}
                 code={finding.suggested_code.trim()}
@@ -314,40 +391,41 @@ export function FindingCard({
             </div>
           )}
 
-          {/* Resolution & Edit Actions */}
-          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
-            {onResolveFinding && (
-              <>
-                {resStatus !== "ADDRESSED" ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
-                    label={t("finding.markAddressed")}
-                    onClick={() => onResolveFinding(finding.id, "ADDRESSED")}
-                  />
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<RotateCcw className="h-3.5 w-3.5" />}
-                    label={t("finding.reopen")}
-                    onClick={() => onResolveFinding(finding.id, "OPEN")}
-                  />
-                )}
+          {/* Resolution & Edit Actions (only expanded for non-compact PR-level cards) */}
+          {!compact && (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-border pt-2.5">
+              {onResolveFinding && (
+                <>
+                  {resStatus !== "ADDRESSED" ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
+                      label={t("finding.markAddressed")}
+                      onClick={() => onResolveFinding(finding.id, "ADDRESSED")}
+                    />
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<RotateCcw className="h-3.5 w-3.5" />}
+                      label={t("finding.reopen")}
+                      onClick={() => onResolveFinding(finding.id, "OPEN")}
+                    />
+                  )}
 
-                {resStatus !== "WONT_FIX" && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<MessageSquareReply className="h-3.5 w-3.5" />}
-                    label={t("finding.markWontFix")}
-                    onClick={() => onResolveFinding(finding.id, "WONT_FIX")}
-                  />
-                )}
+                  {resStatus !== "WONT_FIX" && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<MessageSquareReply className="h-3.5 w-3.5" />}
+                      label={t("finding.markWontFix")}
+                      onClick={() => onResolveFinding(finding.id, "WONT_FIX")}
+                    />
+                  )}
 
-                {canMarkFalsePositive && resStatus !== "FALSE_POSITIVE" && (
-                  <Button
+                  {canMarkFalsePositive && resStatus !== "FALSE_POSITIVE" && (
+                    <Button
                     variant="ghost"
                     size="sm"
                     icon={<Flag className="h-3.5 w-3.5" />}
@@ -373,6 +451,7 @@ export function FindingCard({
               />
             )}
           </div>
+          )}
         </>
       )}
     </div>

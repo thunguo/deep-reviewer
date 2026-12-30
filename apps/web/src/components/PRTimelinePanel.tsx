@@ -15,10 +15,23 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { Avatar } from "@astryxdesign/core/Avatar";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { TextArea } from "@astryxdesign/core/TextArea";
 import { useI18n } from "@/lib/i18n";
-import type { PRReviewThread, PRTimelineData, PRTimelineEvent } from "@/lib/types";
-import { QuietBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import type {
+  PRReviewThread,
+  PRTimelineData,
+  PRTimelineEvent,
+} from "@/lib/types";
 import { RichMarkdown } from "@/components/ui/rich-markdown";
 
 type TimelineFilter = "all" | "commits" | "reviews" | "threads";
@@ -48,13 +61,14 @@ function formatShortTime(iso?: string): string {
 
 function reviewStateMeta(state?: string): {
   label: string;
-  tone: "emerald" | "scarlet" | "neutral" | "cobalt";
+  variant: "success" | "error" | "neutral" | "info";
 } {
   const s = (state || "").toUpperCase();
-  if (s === "APPROVED") return { label: "Approved", tone: "emerald" };
-  if (s === "CHANGES_REQUESTED") return { label: "Changes Requested", tone: "scarlet" };
-  if (s === "DISMISSED") return { label: "Dismissed", tone: "neutral" };
-  return { label: "Commented", tone: "cobalt" };
+  if (s === "APPROVED") return { label: "Approved", variant: "success" };
+  if (s === "CHANGES_REQUESTED")
+    return { label: "Changes Requested", variant: "error" };
+  if (s === "DISMISSED") return { label: "Dismissed", variant: "neutral" };
+  return { label: "Commented", variant: "info" };
 }
 
 function getEventKind(ev: PRTimelineEvent): "commit" | "review" | "comment" {
@@ -78,8 +92,12 @@ export function PRTimelinePanel({
   const { t } = useI18n();
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const [openComposerId, setOpenComposerId] = useState<string | null>(null);
-  const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>({});
-  const [draftNoticeThreadId, setDraftNoticeThreadId] = useState<string | null>(null);
+  const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>(
+    {}
+  );
+  const [draftNoticeThreadId, setDraftNoticeThreadId] = useState<string | null>(
+    null
+  );
 
   const reviewFallbackLabel = (state?: string): string => {
     const s = (state || "").toUpperCase();
@@ -130,56 +148,59 @@ export function PRTimelinePanel({
   const showThreads = filter === "all" || filter === "threads";
 
   return (
-    <div className="mx-auto max-w-[1040px] space-y-6 px-7 py-6">
+    <div className="mx-auto max-w-[1040px] space-y-6 px-6 py-5">
       {/* Filter Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: "all", label: t("timeline.all", { count: events.length + threads.length }) },
-              { id: "commits", label: t("timeline.commits", { count: commitsCount }) },
-              { id: "reviews", label: t("timeline.reviews", { count: discussionCount }) },
-              {
-                id: "threads",
-                label:
-                  unresolvedThreadCount > 0
-                    ? t("timeline.threadsUnresolved", {
-                        count: threads.length,
-                        unresolved: unresolvedThreadCount,
-                      })
-                    : t("timeline.threads", { count: threads.length }),
-              },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFilter(tab.id)}
-              className={`rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
-                filter === tab.id
-                  ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          label="Timeline Filter"
+          size="sm"
+          value={filter}
+          onChange={(v) => setFilter(v as TimelineFilter)}
+        >
+          <SegmentedControlItem
+            value="all"
+            label={t("timeline.all", { count: events.length + threads.length })}
+          />
+          <SegmentedControlItem
+            value="commits"
+            label={t("timeline.commits", { count: commitsCount })}
+          />
+          <SegmentedControlItem
+            value="reviews"
+            label={t("timeline.reviews", { count: discussionCount })}
+          />
+          <SegmentedControlItem
+            value="threads"
+            label={
+              unresolvedThreadCount > 0
+                ? t("timeline.threadsUnresolved", {
+                    count: threads.length,
+                    unresolved: unresolvedThreadCount,
+                  })
+                : t("timeline.threads", { count: threads.length })
+            }
+          />
+        </SegmentedControl>
 
         {unresolvedThreadCount > 0 && (
-          <QuietBadge tone="amber" dot>
-            {t("timeline.unresolvedBadge", { count: unresolvedThreadCount })}
-          </QuietBadge>
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <StatusDot variant="warning" label="Unresolved threads" />
+            <span className="tabular-nums">
+              {t("timeline.unresolvedBadge", { count: unresolvedThreadCount })}
+            </span>
+          </span>
         )}
       </div>
 
-      {/* Inline Code Review Threads Section */}
+      {/* Inline Code Review Threads */}
       {showThreads && threads.length > 0 && (
         <section className="space-y-3">
-          <h2 className="flex items-center gap-2 text-[14px] font-semibold text-foreground">
+          <div className="flex items-center gap-2">
             <MessageSquareCode className="h-4 w-4 text-[var(--ai-accent)]" />
-            <span>{t("timeline.threadsHeading", { count: threads.length })}</span>
-          </h2>
+            <Heading level={5} weight="semibold">
+              {t("timeline.threadsHeading", { count: threads.length })}
+            </Heading>
+          </div>
 
           <div className="space-y-3">
             {threads.map((th, idx) => {
@@ -194,16 +215,16 @@ export function PRTimelinePanel({
               return (
                 <div
                   key={threadId || `${th.path}-${th.line || 0}-${idx}`}
-                  className="surface-card overflow-hidden rounded-xl"
+                  className="overflow-hidden rounded-xl border border-border bg-card"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-rail/60 px-4 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-rail/40 px-4 py-2.5">
                     <div className="flex min-w-0 items-center gap-2">
                       <FileCode2 className="h-4 w-4 shrink-0 text-muted-foreground" />
                       {onJumpToFile ? (
                         <button
                           type="button"
                           onClick={() => onJumpToFile(th.path)}
-                          className="truncate font-mono-code text-xs font-medium text-foreground hover:text-[var(--ai-accent)] hover:underline cursor-pointer"
+                          className="cursor-pointer truncate font-mono-code text-xs font-medium text-foreground hover:text-[var(--ai-accent)] hover:underline"
                         >
                           {th.path}
                           {th.line ? `:${th.line}` : ""}
@@ -214,90 +235,116 @@ export function PRTimelinePanel({
                           {th.line ? `:${th.line}` : ""}
                         </span>
                       )}
-                      {th.is_outdated && <QuietBadge tone="neutral">Outdated</QuietBadge>}
+                      {th.is_outdated && (
+                        <Badge variant="neutral" label="Outdated" />
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <QuietBadge tone={th.is_resolved ? "emerald" : "amber"} dot>
-                        {th.is_resolved ? t("timeline.resolved") : t("timeline.unresolved")}
-                      </QuietBadge>
+                      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <StatusDot
+                          variant={th.is_resolved ? "success" : "warning"}
+                          label={
+                            th.is_resolved
+                              ? t("timeline.resolved")
+                              : t("timeline.unresolved")
+                          }
+                        />
+                        <span>
+                          {th.is_resolved
+                            ? t("timeline.resolved")
+                            : t("timeline.unresolved")}
+                        </span>
+                      </span>
 
                       {hasThreadId && onResolveThread && (
                         <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          disabled={isResolving}
-                          onClick={() => {
-                            void onResolveThread(threadId, !th.is_resolved);
-                          }}
-                        >
-                          {th.is_resolved ? (
-                            <RotateCcw className="h-3 w-3" />
-                          ) : (
-                            <CheckCircle2 className="h-3 w-3" />
-                          )}
-                          <span>
-                            {isResolving
+                          size="sm"
+                          variant="secondary"
+                          isLoading={isResolving}
+                          icon={
+                            th.is_resolved ? (
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            ) : (
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            )
+                          }
+                          label={
+                            isResolving
                               ? t("timeline.resolving")
                               : th.is_resolved
                                 ? t("timeline.unresolveThread")
-                                : t("timeline.resolveThread")}
-                          </span>
-                        </Button>
+                                : t("timeline.resolveThread")
+                          }
+                          onClick={() => {
+                            void onResolveThread(threadId, !th.is_resolved);
+                          }}
+                        />
                       )}
                     </div>
                   </div>
 
-                  <div className="divide-y divide-border">
+                  <div className="divide-y divide-border/70">
                     {(th.comments || []).map((c, ci) => (
                       <div key={ci} className="px-4 py-3">
                         <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                          <span className="font-medium text-foreground">@{c.author}</span>
+                          <span className="inline-flex items-center gap-2">
+                            <Avatar name={c.author} size={20} />
+                            <span className="font-mono-code font-medium text-foreground">
+                              @{c.author}
+                            </span>
+                          </span>
                           <div className="flex items-center gap-2">
-                            <span>{formatShortTime(c.created_at)}</span>
+                            <span className="font-mono-code tabular-nums">
+                              {formatShortTime(c.created_at)}
+                            </span>
                             {c.url && (
-                              <a
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                isIconOnly
                                 href={c.url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center hover:text-foreground"
-                                title={t("timeline.viewOnGithub")}
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
+                                label={t("timeline.viewOnGithub")}
+                                icon={<ExternalLink className="h-3.5 w-3.5" />}
+                              />
                             )}
                           </div>
                         </div>
-                        <div className="text-[13.5px] leading-relaxed">
+                        <div className="pl-7 text-[13px] leading-relaxed">
                           <RichMarkdown content={c.body} />
                         </div>
                       </div>
                     ))}
                   </div>
 
-                  {/* Direct Reply & AI Draft Reply Footer */}
                   {hasThreadId && (onReplyThread || onDraftThreadReply) && (
-                    <div className="border-t border-border bg-rail/40 px-4 py-3">
+                    <div className="border-t border-border bg-rail/30 px-4 py-3">
                       {!isComposerOpen ? (
                         <div className="flex flex-wrap items-center gap-2">
                           {onReplyThread && (
                             <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
+                              size="sm"
+                              variant="secondary"
+                              icon={<Reply className="h-3.5 w-3.5" />}
+                              label={t("timeline.replyBtn")}
                               onClick={() => setOpenComposerId(threadId)}
-                            >
-                              <Reply className="h-3 w-3" />
-                              <span>{t("timeline.replyBtn")}</span>
-                            </Button>
+                            />
                           )}
                           {onDraftThreadReply && (
                             <Button
-                              type="button"
+                              size="sm"
                               variant="ghost"
-                              size="xs"
-                              disabled={isDrafting}
+                              isLoading={isDrafting}
+                              icon={
+                                <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+                              }
+                              label={
+                                isDrafting
+                                  ? t("timeline.drafting")
+                                  : t("timeline.aiDraftBtn")
+                              }
                               onClick={async () => {
                                 setOpenComposerId(threadId);
                                 const draft = await onDraftThreadReply(threadId);
@@ -309,29 +356,24 @@ export function PRTimelinePanel({
                                   setDraftNoticeThreadId(threadId);
                                 }
                               }}
-                            >
-                              <Sparkles className="h-3 w-3 text-[var(--ai-accent)]" />
-                              <span>
-                                {isDrafting
-                                  ? t("timeline.drafting")
-                                  : t("timeline.aiDraftBtn")}
-                              </span>
-                            </Button>
+                            />
                           )}
                         </div>
                       ) : (
                         <div className="space-y-2.5">
-                          <textarea
+                          <TextArea
+                            label={t("timeline.replyBtn")}
+                            isLabelHidden
                             rows={3}
                             value={draftBody}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               setDraftsByThread((prev) => ({
                                 ...prev,
-                                [threadId]: e.target.value,
+                                [threadId]: val,
                               }))
                             }
                             placeholder={t("timeline.replyPlaceholder")}
-                            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground placeholder:text-muted-foreground outline-none focus:border-[var(--border-strong)]"
+                            width="100%"
                           />
                           {draftNoticeThreadId === threadId && (
                             <p className="text-xs text-muted-foreground">
@@ -339,15 +381,24 @@ export function PRTimelinePanel({
                             </p>
                           )}
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
+                            <div>
                               {onDraftThreadReply && (
                                 <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="xs"
-                                  disabled={isDrafting || isSendingReply}
+                                  size="sm"
+                                  variant="secondary"
+                                  isLoading={isDrafting}
+                                  isDisabled={isSendingReply}
+                                  icon={
+                                    <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+                                  }
+                                  label={
+                                    isDrafting
+                                      ? t("timeline.drafting")
+                                      : t("timeline.aiDraftBtn")
+                                  }
                                   onClick={async () => {
-                                    const draft = await onDraftThreadReply(threadId);
+                                    const draft =
+                                      await onDraftThreadReply(threadId);
                                     if (draft) {
                                       setDraftsByThread((prev) => ({
                                         ...prev,
@@ -356,34 +407,37 @@ export function PRTimelinePanel({
                                       setDraftNoticeThreadId(threadId);
                                     }
                                   }}
-                                >
-                                  <Sparkles className="h-3 w-3 text-[var(--ai-accent)]" />
-                                  <span>
-                                    {isDrafting
-                                      ? t("timeline.drafting")
-                                      : t("timeline.aiDraftBtn")}
-                                  </span>
-                                </Button>
+                                />
                               )}
                             </div>
 
                             <div className="flex items-center gap-2">
                               <Button
-                                type="button"
+                                size="sm"
                                 variant="ghost"
-                                size="xs"
-                                disabled={isSendingReply}
+                                isDisabled={isSendingReply}
+                                label={t("common.cancel")}
                                 onClick={() => setOpenComposerId(null)}
-                              >
-                                {t("common.cancel")}
-                              </Button>
+                              />
                               {onReplyThread && (
                                 <Button
-                                  type="button"
-                                  size="xs"
-                                  disabled={!draftBody.trim() || isSendingReply}
+                                  size="sm"
+                                  variant="primary"
+                                  isLoading={isSendingReply}
+                                  isDisabled={!draftBody.trim()}
+                                  icon={<Send className="h-3.5 w-3.5" />}
+                                  label={
+                                    isSendingReply
+                                      ? t("timeline.sendingReply")
+                                      : t("timeline.sendReply", {
+                                          login: viewerLogin || "self",
+                                        })
+                                  }
                                   onClick={async () => {
-                                    await onReplyThread(threadId, draftBody.trim());
+                                    await onReplyThread(
+                                      threadId,
+                                      draftBody.trim()
+                                    );
                                     setDraftsByThread((prev) => ({
                                       ...prev,
                                       [threadId]: "",
@@ -391,16 +445,7 @@ export function PRTimelinePanel({
                                     setDraftNoticeThreadId(null);
                                     setOpenComposerId(null);
                                   }}
-                                >
-                                  <Send className="h-3 w-3" />
-                                  <span>
-                                    {isSendingReply
-                                      ? t("timeline.sendingReply")
-                                      : t("timeline.sendReply", {
-                                          login: viewerLogin || "self",
-                                        })}
-                                  </span>
-                                </Button>
+                                />
                               )}
                             </div>
                           </div>
@@ -415,21 +460,22 @@ export function PRTimelinePanel({
         </section>
       )}
 
-      {/* Chronological Timeline Events (Commits, Reviews, Comments) */}
+      {/* Chronological Timeline Events */}
       {filter !== "threads" && (
         <section className="space-y-3">
           {filter === "all" && threads.length > 0 && (
-            <h2 className="text-[14px] font-semibold text-foreground">
+            <Heading level={5} weight="semibold">
               {t("timeline.eventsHeading", { count: filteredEvents.length })}
-            </h2>
+            </Heading>
           )}
 
           {filteredEvents.length === 0 ? (
-            <div className="surface-card rounded-xl py-14 text-center text-sm text-muted-foreground">
-              {t("timeline.empty", { number: prNumber })}
-            </div>
+            <EmptyState
+              title={t("timeline.empty", { number: prNumber })}
+              isCompact
+            />
           ) : (
-            <div className="relative space-y-3 pl-6 before:absolute before:bottom-3 before:left-[11px] before:top-3 before:w-px before:bg-border">
+            <div className="relative space-y-2.5 pl-6 before:absolute before:bottom-3 before:left-[11px] before:top-3 before:w-px before:bg-border">
               {filteredEvents.map((ev, idx) => {
                 const evKind = getEventKind(ev);
                 const key = ev.id || `${evKind}-${ev.sha || idx}`;
@@ -438,17 +484,17 @@ export function PRTimelinePanel({
                   return (
                     <div
                       key={key}
-                      className="relative flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/60 px-4 py-3"
+                      className="relative flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/80 bg-card/50 px-4 py-2.5"
                     >
                       <span className="absolute -left-[22px] flex h-5 w-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground">
                         <GitCommitHorizontal className="h-3.5 w-3.5" />
                       </span>
 
-                      <div className="flex min-w-0 flex-1 items-center gap-2.5 text-[13.5px]">
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5 text-[13px]">
                         <span className="truncate font-medium text-foreground">
                           {ev.title || "(no commit message)"}
                         </span>
-                        <span className="shrink-0 text-xs text-muted-foreground">
+                        <span className="shrink-0 font-mono-code text-xs text-muted-foreground">
                           @{ev.author}
                         </span>
                       </div>
@@ -459,17 +505,20 @@ export function PRTimelinePanel({
                             {ev.sha}
                           </code>
                         )}
-                        <span>{formatShortTime(ev.created_at)}</span>
+                        <span className="font-mono-code tabular-nums">
+                          {formatShortTime(ev.created_at)}
+                        </span>
                         {ev.url && (
-                          <a
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            isIconOnly
                             href={ev.url}
                             target="_blank"
                             rel="noreferrer"
-                            className="hover:text-foreground"
-                            title={t("timeline.viewCommit")}
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
+                            label={t("timeline.viewCommit")}
+                            icon={<ExternalLink className="h-3.5 w-3.5" />}
+                          />
                         )}
                       </div>
                     </div>
@@ -485,34 +534,42 @@ export function PRTimelinePanel({
                         ? ShieldAlert
                         : CheckCircle2;
                   return (
-                    <div key={key} className="surface-card relative rounded-xl p-4">
+                    <div
+                      key={key}
+                      className="relative rounded-xl border border-border bg-card p-4"
+                    >
                       <span className="absolute -left-[22px] top-4 flex h-5 w-5 items-center justify-center rounded-full border border-border bg-background text-[var(--ai-accent)]">
                         <ReviewIcon className="h-3.5 w-3.5" />
                       </span>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                         <div className="flex items-center gap-2">
-                          <span className="font-semibold text-foreground">@{ev.author}</span>
-                          <QuietBadge tone={rm.tone} dot>
-                            {rm.label}
-                          </QuietBadge>
+                          <Avatar name={ev.author} size={20} />
+                          <span className="font-mono-code font-semibold text-foreground">
+                            @{ev.author}
+                          </span>
+                          <Badge variant={rm.variant} label={rm.label} />
                         </div>
                         <div className="flex items-center gap-2">
-                          <span>{formatShortTime(ev.created_at)}</span>
+                          <span className="font-mono-code tabular-nums">
+                            {formatShortTime(ev.created_at)}
+                          </span>
                           {ev.url && (
-                            <a
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              isIconOnly
                               href={ev.url}
                               target="_blank"
                               rel="noreferrer"
-                              className="hover:text-foreground"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
+                              label={t("timeline.viewOnGithub")}
+                              icon={<ExternalLink className="h-3.5 w-3.5" />}
+                            />
                           )}
                         </div>
                       </div>
 
-                      <div className="mt-2.5 text-[13.5px] leading-relaxed">
+                      <div className="mt-2.5 pl-7 text-[13px] leading-relaxed">
                         {ev.body ? (
                           <RichMarkdown content={ev.body} />
                         ) : (
@@ -526,29 +583,41 @@ export function PRTimelinePanel({
                 }
 
                 return (
-                  <div key={key} className="surface-card relative rounded-xl p-4">
+                  <div
+                    key={key}
+                    className="relative rounded-xl border border-border bg-card p-4"
+                  >
                     <span className="absolute -left-[22px] top-4 flex h-5 w-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground">
                       <MessageSquare className="h-3 w-3" />
                     </span>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="font-semibold text-foreground">@{ev.author}</span>
                       <div className="flex items-center gap-2">
-                        <span>{formatShortTime(ev.created_at)}</span>
+                        <Avatar name={ev.author} size={20} />
+                        <span className="font-mono-code font-semibold text-foreground">
+                          @{ev.author}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono-code tabular-nums">
+                          {formatShortTime(ev.created_at)}
+                        </span>
                         {ev.url && (
-                          <a
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            isIconOnly
                             href={ev.url}
                             target="_blank"
                             rel="noreferrer"
-                            className="hover:text-foreground"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
+                            label={t("timeline.viewOnGithub")}
+                            icon={<ExternalLink className="h-3.5 w-3.5" />}
+                          />
                         )}
                       </div>
                     </div>
 
-                    <div className="mt-2.5 text-[13.5px] leading-relaxed">
+                    <div className="mt-2.5 pl-7 text-[13px] leading-relaxed">
                       {ev.body ? (
                         <RichMarkdown content={ev.body} />
                       ) : ev.title ? (
