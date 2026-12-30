@@ -14,7 +14,6 @@ import {
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
-import { toast } from "sonner";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Button } from "@astryxdesign/core/Button";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
@@ -24,10 +23,12 @@ import {
   SegmentedControlItem,
 } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
+import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { Text } from "@astryxdesign/core/Text";
 import type { AnalyticsSummaryData, RepositoryItem } from "@/lib/types";
 import { getVerdictMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { useNotify } from "@/lib/notify";
 
 interface AnalyticsDashboardProps {
   data?: AnalyticsSummaryData;
@@ -79,6 +80,7 @@ export function AnalyticsDashboard({
   onOpenPrs,
 }: AnalyticsDashboardProps) {
   const { locale, t } = useI18n();
+  const toast = useNotify();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const series = useMemo(() => data?.daily_series || [], [data?.daily_series]);
@@ -266,10 +268,22 @@ export function AnalyticsDashboard({
       </div>
 
       {isLoading && !data ? (
-        <div className="rounded-xl bg-card py-16 text-center ring-1 ring-border/60">
-          <Text type="supporting" color="secondary" size="sm">
-            {t("analytics.loading")}
-          </Text>
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div
+                key={i}
+                className="space-y-2.5 rounded-xl border border-border bg-card p-5"
+              >
+                <Skeleton width={96} height={14} index={i} />
+                <Skeleton width={72} height={28} index={i + 1} />
+                <Skeleton width="85%" height={12} index={i + 2} />
+              </div>
+            ))}
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <Skeleton width="100%" height={220} index={4} />
+          </div>
         </div>
       ) : data && data.total_reviews === 0 ? (
         <div className="rounded-xl bg-card py-12 ring-1 ring-border/60">

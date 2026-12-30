@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bell,
   Box,
@@ -22,11 +22,11 @@ import {
   Users,
   Zap,
 } from "lucide-react";
-import { toast } from "sonner";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Layout, LayoutContent, LayoutHeader, LayoutPanel } from "@astryxdesign/core/Layout";
 import { Section } from "@astryxdesign/core/Section";
@@ -38,6 +38,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "@/lib/api";
 import { formatCountdown, workspaceTone } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { useNotify } from "@/lib/notify";
 import type { SettingsSectionId } from "@/lib/routes";
 import type {
   AdminUserItem,
@@ -95,6 +96,7 @@ export function InstanceSettingsView({
   onReapExpiredWorkspaces,
 }: InstanceSettingsViewProps) {
   const { locale, t } = useI18n();
+  const toast = useNotify();
   const isSolo = settings?.deployment_mode === "solo";
 
   // AI Models & Budgets state
@@ -142,13 +144,14 @@ export function InstanceSettingsView({
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditActionFilter, setAuditActionFilter] = useState("");
 
-  useEffect(() => {
+  const resetAiFromSettings = useCallback(() => {
     if (!settings) return;
     setProviderPreset(settings.llm_provider_preset || "custom");
     setModelTier(
       (settings.llm_tier as "economy" | "balanced" | "deep") || "balanced"
     );
     setLlmBaseUrl(settings.llm_base_url || settings.sub2api_base_url || "");
+    setLlmApiKey("");
     setDailyBudget(
       settings.daily_budget_usd != null ? String(settings.daily_budget_usd) : ""
     );
@@ -161,6 +164,7 @@ export function InstanceSettingsView({
     setLangsmithOn(Boolean(settings.langsmith_enabled));
     setFallbackPreset(settings.fallback_llm_provider_preset || "");
     setFallbackBaseUrl(settings.fallback_llm_base_url || "");
+    setFallbackApiKey("");
     setFallbackTier(
       (settings.fallback_llm_tier as "economy" | "balanced" | "deep") || "balanced"
     );
@@ -174,6 +178,65 @@ export function InstanceSettingsView({
       rubric_grader: settings.model_overrides?.rubric_grader || "",
     });
   }, [settings]);
+
+  useEffect(() => {
+    resetAiFromSettings();
+  }, [resetAiFromSettings]);
+
+  const isAiDirty = useMemo(() => {
+    if (!settings) return false;
+    const baseUrlOrig = settings.llm_base_url || settings.sub2api_base_url || "";
+    const dailyOrig =
+      settings.daily_budget_usd != null ? String(settings.daily_budget_usd) : "";
+    const monthlyOrig =
+      settings.monthly_budget_usd != null ? String(settings.monthly_budget_usd) : "";
+    const quotaOrig = String(settings.contributor_daily_review_limit ?? 3);
+    const cronOrig = settings.default_patrol_cron || "0 9 * * *";
+    if (
+      providerPreset !== (settings.llm_provider_preset || "custom") ||
+      modelTier !== ((settings.llm_tier as "economy" | "balanced" | "deep") || "balanced") ||
+      llmBaseUrl !== baseUrlOrig ||
+      llmApiKey.trim().length > 0 ||
+      dailyBudget !== dailyOrig ||
+      monthlyBudget !== monthlyOrig ||
+      contributorQuota !== quotaOrig ||
+      patrolCron !== cronOrig ||
+      langfuseOn !== Boolean(settings.langfuse_enabled) ||
+      langsmithOn !== Boolean(settings.langsmith_enabled) ||
+      fallbackPreset !== (settings.fallback_llm_provider_preset || "") ||
+      fallbackBaseUrl !== (settings.fallback_llm_base_url || "") ||
+      fallbackApiKey.trim().length > 0 ||
+      fallbackTier !==
+        ((settings.fallback_llm_tier as "economy" | "balanced" | "deep") || "balanced")
+    ) {
+      return true;
+    }
+    if (showAdvancedRoles) {
+      const orig = settings.model_overrides || {};
+      for (const [k, v] of Object.entries(roleModels)) {
+        if ((orig[k] || "") !== v) return true;
+      }
+    }
+    return false;
+  }, [
+    settings,
+    providerPreset,
+    modelTier,
+    llmBaseUrl,
+    llmApiKey,
+    dailyBudget,
+    monthlyBudget,
+    contributorQuota,
+    patrolCron,
+    langfuseOn,
+    langsmithOn,
+    fallbackPreset,
+    fallbackBaseUrl,
+    fallbackApiKey,
+    fallbackTier,
+    showAdvancedRoles,
+    roleModels,
+  ]);
 
   useEffect(() => {
     void api
@@ -399,12 +462,17 @@ export function InstanceSettingsView({
                 {t("v3.nav.settings")}
               </Heading>
               {settings?.deployment_mode && (
-                <Badge
-                  variant="info"
-                  label={
-                    isSolo ? t("settings.modeSolo") : t("settings.modeCommunity")
-                  }
-                />
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-secondary/50 px-2 py-0.5 text-xs text-muted-foreground">
+                  <StatusDot
+                    variant={isSolo ? "neutral" : "accent"}
+                    label={
+                      isSolo ? t("v31.settings.modeSolo") : t("v31.settings.modeCommunity")
+                    }
+                  />
+                  <span>
+                    {isSolo ? t("v31.settings.modeSolo") : t("v31.settings.modeCommunity")}
+                  </span>
+                </span>
               )}
             </div>
           </div>
@@ -453,7 +521,8 @@ export function InstanceSettingsView({
           <div className="h-full overflow-y-auto">
             {/* ── SECTION 1: AI MODELS & BUDGETS (Borderless Astryx Sections) ── */}
             {effectiveSection === "ai" && (
-              <div className="mx-auto max-w-[820px] px-6 py-4">
+              <div className="relative flex min-h-full flex-col">
+              <div className="mx-auto w-full max-w-[820px] flex-1 px-6 py-4 pb-24">
                 <Section variant="transparent" dividers={["bottom"]} padding={5}>
                   <div className="space-y-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -465,37 +534,49 @@ export function InstanceSettingsView({
                           {t("settings.sectionAiDesc")}
                         </Text>
                       </div>
-                      <Badge
-                        variant={
-                          settings?.has_custom_llm_key || settings?.has_platform_sub2api_key
-                            ? "success"
-                            : "neutral"
-                        }
-                        label={
-                          settings?.has_custom_llm_key
+                      <span className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-secondary/40 px-2.5 py-1 text-xs text-muted-foreground">
+                        <StatusDot
+                          variant={
+                            settings?.has_custom_llm_key || settings?.has_platform_sub2api_key
+                              ? "success"
+                              : "neutral"
+                          }
+                          label={
+                            settings?.has_custom_llm_key
+                              ? t("settings.keyEncrypted")
+                              : settings?.has_platform_sub2api_key
+                                ? t("settings.keyEnv")
+                                : t("settings.keyNone")
+                          }
+                        />
+                        <span>
+                          {settings?.has_custom_llm_key
                             ? t("settings.keyEncrypted")
                             : settings?.has_platform_sub2api_key
                               ? t("settings.keyEnv")
-                              : t("settings.keyNone")
-                        }
-                      />
+                              : t("settings.keyNone")}
+                        </span>
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
-                      {presetList.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => handleSelectPreset(p.id)}
-                          className={`cursor-pointer rounded-lg border px-2.5 py-2 text-center text-xs font-medium transition-colors ${
-                            providerPreset === p.id
-                              ? "border-[var(--ai-accent)] bg-accent text-foreground"
-                              : "border-border/70 bg-transparent text-muted-foreground hover:text-foreground"
-                          }`}
-                        >
-                          {p.name.split(" ")[0]}
-                        </button>
-                      ))}
+                      {presetList.map((p) => {
+                        const selected = providerPreset === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => handleSelectPreset(p.id)}
+                            className={`cursor-pointer rounded-lg border px-2.5 py-2 text-center text-xs font-medium transition-colors ${
+                              selected
+                                ? "border-foreground/75 bg-accent/80 text-foreground"
+                                : "border-border/70 bg-transparent text-muted-foreground hover:border-[var(--border-strong)] hover:text-foreground"
+                            }`}
+                          >
+                            {p.name.split(" ")[0]}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
@@ -563,25 +644,33 @@ export function InstanceSettingsView({
                             desc: t("onboarding.tierDeepHint"),
                           },
                         ] as const
-                      ).map((tier) => (
-                        <button
-                          key={tier.id}
-                          type="button"
-                          onClick={() => setModelTier(tier.id)}
-                          className={`cursor-pointer rounded-lg border p-3 text-left transition-colors ${
-                            modelTier === tier.id
-                              ? "border-[var(--ai-accent)] bg-accent/60"
-                              : "border-border/70 hover:bg-accent/30"
-                          }`}
-                        >
-                          <div className="text-xs font-semibold text-foreground">
-                            {tier.label}
-                          </div>
-                          <div className="mt-1 text-[11px] text-muted-foreground">
-                            {tier.desc}
-                          </div>
-                        </button>
-                      ))}
+                      ).map((tier) => {
+                        const selected = modelTier === tier.id;
+                        return (
+                          <button
+                            key={tier.id}
+                            type="button"
+                            onClick={() => setModelTier(tier.id)}
+                            className={`cursor-pointer rounded-lg border p-3 text-left transition-colors ${
+                              selected
+                                ? "border-foreground/75 bg-accent/70"
+                                : "border-border/70 hover:border-[var(--border-strong)] hover:bg-accent/30"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-foreground">
+                                {tier.label}
+                              </span>
+                              {selected && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />
+                              )}
+                            </div>
+                            <div className="mt-1 text-[11px] text-muted-foreground">
+                              {tier.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </Section>
@@ -737,35 +826,75 @@ export function InstanceSettingsView({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                      <div className="flex flex-wrap items-center gap-5">
+                    {/* Consistent Left-Label / Right-Switch Telemetry Rows */}
+                    <div className="divide-y divide-border/60 border-t border-border/60">
+                      <div className="flex items-center justify-between gap-4 py-3">
+                        <span className="text-[13px] font-medium text-foreground">
+                          {t("settings.enableLangfuse")}
+                        </span>
                         <Switch
                           label={t("settings.enableLangfuse")}
+                          isLabelHidden
                           size="sm"
                           value={langfuseOn}
                           onChange={setLangfuseOn}
                         />
+                      </div>
+                      <div className="flex items-center justify-between gap-4 py-3">
+                        <span className="text-[13px] font-medium text-foreground">
+                          {t("settings.enableLangsmith")}
+                        </span>
                         <Switch
                           label={t("settings.enableLangsmith")}
+                          isLabelHidden
                           size="sm"
                           value={langsmithOn}
                           onChange={setLangsmithOn}
                         />
                       </div>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        label={
-                          busyAction === "save-settings"
-                            ? t("common.saving")
-                            : t("settings.saveSettings")
-                        }
-                        isLoading={busyAction === "save-settings"}
-                        onClick={handleSaveAi}
-                      />
                     </div>
                   </div>
                 </Section>
+              </div>
+
+              {/* Sticky Bottom Unsaved Changes Bar (decoupled from individual switches) */}
+              <div className="sticky bottom-0 z-10 border-t border-border/80 bg-background/95 px-6 py-3 backdrop-blur-xs">
+                <div className="mx-auto flex max-w-[820px] items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <StatusDot
+                      variant={isAiDirty ? "warning" : "neutral"}
+                      label={isAiDirty ? t("v31.settings.unsavedChanges") : t("settings.saveSettings")}
+                    />
+                    <span>
+                      {isAiDirty
+                        ? t("v31.settings.unsavedChanges")
+                        : t("settings.sectionAiDesc")}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isAiDirty && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        label={t("v31.settings.discard")}
+                        onClick={resetAiFromSettings}
+                      />
+                    )}
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      label={
+                        busyAction === "save-settings"
+                          ? t("common.saving")
+                          : t("settings.saveSettings")
+                      }
+                      isLoading={busyAction === "save-settings"}
+                      isDisabled={!isAiDirty && busyAction !== "save-settings"}
+                      onClick={handleSaveAi}
+                    />
+                  </div>
+                </div>
+              </div>
               </div>
             )}
 
@@ -859,8 +988,11 @@ export function InstanceSettingsView({
 
                     <div className="divide-y divide-border/70 border-t border-border/70">
                       {channels.length === 0 ? (
-                        <div className="py-6 text-center text-xs text-muted-foreground">
-                          {t("settings.noChannels")}
+                        <div className="py-4">
+                          <EmptyState
+                            title={t("settings.noChannels")}
+                            isCompact
+                          />
                         </div>
                       ) : (
                         channels.map((ch) => (
@@ -1066,8 +1198,11 @@ export function InstanceSettingsView({
                     )}
 
                     {apiTokens.length === 0 ? (
-                      <div className="py-5 text-center text-xs text-muted-foreground">
-                        {t("settings.mcpTokensEmpty")}
+                      <div className="rounded-lg border border-border/70 py-4">
+                        <EmptyState
+                          title={t("settings.mcpTokensEmpty")}
+                          isCompact
+                        />
                       </div>
                     ) : (
                       <div className="overflow-x-auto">

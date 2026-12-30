@@ -16,6 +16,7 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { Layout, LayoutContent, LayoutHeader } from "@astryxdesign/core/Layout";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { Table, type TableColumn } from "@astryxdesign/core/Table";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useI18n } from "@/lib/i18n";
@@ -38,6 +39,8 @@ interface RepositoriesDirectoryViewProps {
   ) => void;
 }
 
+type RepoRow = RepositoryItem & Record<string, unknown>;
+
 export function RepositoriesDirectoryView({
   repositories,
   prs,
@@ -59,9 +62,16 @@ export function RepositoriesDirectoryView({
   >("auto");
 
   const statsByRepo = useMemo(() => {
-    const map = new Map<string, { open: number; findings: number; conflicts: number }>();
+    const map = new Map<
+      string,
+      { open: number; findings: number; conflicts: number }
+    >();
     for (const p of prs) {
-      const cur = map.get(p.repository_id) || { open: 0, findings: 0, conflicts: 0 };
+      const cur = map.get(p.repository_id) || {
+        open: 0,
+        findings: 0,
+        conflicts: 0,
+      };
       if (p.state === "open") {
         cur.open += 1;
         cur.findings += p.open_findings_count || 0;
@@ -78,6 +88,7 @@ export function RepositoriesDirectoryView({
     return repositories.filter(
       (r) =>
         r.full_name.toLowerCase().includes(q) ||
+        (r.default_branch || "").toLowerCase().includes(q) ||
         (r.pack_id || "").toLowerCase().includes(q) ||
         (r.forge_type || "github").toLowerCase().includes(q)
     );
@@ -96,6 +107,133 @@ export function RepositoriesDirectoryView({
     setConnectOpen(false);
   };
 
+  const filteredRows = useMemo<RepoRow[]>(
+    () => filtered.map((r) => ({ ...r })),
+    [filtered]
+  );
+
+  const columns = useMemo<TableColumn<RepoRow>[]>(
+    () => [
+      {
+        key: "full_name",
+        header: t("analytics.colRepo"),
+        renderCell: (repo) => (
+          <button
+            type="button"
+            data-repo-row={repo.id}
+            onClick={() => onSelectRepo(repo.id)}
+            className="flex w-full cursor-pointer items-center gap-3 text-left"
+          >
+            <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--ai-accent)]" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="truncate font-mono-code text-[13.5px] font-medium text-foreground">
+                  {repo.full_name}
+                </span>
+                <Badge
+                  variant={repo.forge_type === "gitlab" ? "warning" : "neutral"}
+                  label={repo.forge_type === "gitlab" ? "GitLab" : "GitHub"}
+                />
+              </div>
+              <div className="mt-0.5 flex items-center gap-2 font-mono-code text-[11.5px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <GitBranch className="h-3 w-3" />
+                  {repo.default_branch}
+                </span>
+                <span>·</span>
+                <span>{repo.review_language || "auto"}</span>
+              </div>
+            </div>
+          </button>
+        ),
+      },
+      {
+        key: "prs",
+        header: "PRs",
+        renderCell: (repo) => {
+          const st = statsByRepo.get(repo.id) || {
+            open: 0,
+            findings: 0,
+            conflicts: 0,
+          };
+          return (
+            <div className="flex items-center gap-2 font-mono-code text-xs tabular-nums">
+              <span className="inline-flex items-center gap-1.5 text-foreground">
+                <StatusDot
+                  variant={
+                    st.conflicts > 0
+                      ? "error"
+                      : st.findings > 0
+                        ? "warning"
+                        : "success"
+                  }
+                  label={`${st.open} open`}
+                />
+                <span>{st.open} open</span>
+              </span>
+              {st.findings > 0 && (
+                <span className="text-muted-foreground">
+                  · {st.findings} findings
+                </span>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        key: "pack_id",
+        header: "Skill Pack",
+        renderCell: (repo) => (
+          <span className="font-mono-code text-xs text-muted-foreground">
+            {repo.pack_id}
+          </span>
+        ),
+      },
+      {
+        key: "sandbox_mode",
+        header: t("settings.repoFieldSandbox"),
+        renderCell: (repo) => (
+          <span className="font-mono-code text-xs text-muted-foreground">
+            {repo.sandbox_mode || "auto"} ·{" "}
+            {repo.sandbox_network_mode || "bridge"}
+          </span>
+        ),
+      },
+      {
+        key: "automation",
+        header: t("settings.repoFieldAutomation"),
+        renderCell: (repo) => (
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <StatusDot
+              variant={repo.webhook_enabled ? "accent" : "neutral"}
+              label={repo.webhook_enabled ? "Webhook" : "Zero-Webhook"}
+            />
+            <span>
+              {repo.webhook_enabled
+                ? t("settings.webhookToggleOn")
+                : t("settings.webhookToggleOff")}
+            </span>
+          </span>
+        ),
+      },
+      {
+        key: "actions",
+        header: "",
+        align: "end",
+        renderCell: (repo) => (
+          <Button
+            size="sm"
+            variant="ghost"
+            label={t("v31.repos.configure")}
+            endContent={<ChevronRight className="h-3.5 w-3.5" />}
+            onClick={() => onSelectRepo(repo.id)}
+          />
+        ),
+      },
+    ],
+    [onSelectRepo, statsByRepo, t]
+  );
+
   return (
     <>
       <Layout
@@ -113,14 +251,14 @@ export function RepositoriesDirectoryView({
               </div>
 
               <div className="flex items-center gap-2">
-                <div className="w-60">
+                <div className="w-64">
                   <TextInput
                     label={t("common.search")}
                     isLabelHidden
                     size="sm"
                     value={query}
                     onChange={setQuery}
-                    placeholder={t("settings.repoPlaceholder")}
+                    placeholder={t("v31.repos.filterPlaceholder")}
                     startIcon={<Search className="h-3.5 w-3.5" />}
                     hasClear
                     width="100%"
@@ -161,107 +299,15 @@ export function RepositoriesDirectoryView({
                 />
               </div>
             ) : (
-              <div className="h-full overflow-y-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border/70 bg-rail/30 text-[11.5px] font-medium text-muted-foreground">
-                      <th className="px-6 py-2.5">{t("analytics.colRepo")}</th>
-                      <th className="px-4 py-2.5">PRs</th>
-                      <th className="px-4 py-2.5">Skill Pack</th>
-                      <th className="px-4 py-2.5">{t("settings.repoFieldSandbox")}</th>
-                      <th className="px-4 py-2.5">{t("settings.repoFieldAutomation")}</th>
-                      <th className="w-10 px-6 py-2.5" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border/70">
-                    {filtered.map((repo) => {
-                      const st = statsByRepo.get(repo.id) || {
-                        open: 0,
-                        findings: 0,
-                        conflicts: 0,
-                      };
-                      return (
-                        <tr
-                          key={repo.id}
-                          data-repo-row={repo.id}
-                          onClick={() => onSelectRepo(repo.id)}
-                          className="cursor-pointer transition-colors hover:bg-accent/40"
-                        >
-                          <td className="px-6 py-3.5">
-                            <div className="flex items-center gap-3">
-                              <FolderGit2 className="h-4 w-4 shrink-0 text-[var(--ai-accent)]" />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono-code text-[13.5px] font-medium text-foreground">
-                                    {repo.full_name}
-                                  </span>
-                                  <Badge
-                                    variant={repo.forge_type === "gitlab" ? "warning" : "neutral"}
-                                    label={repo.forge_type === "gitlab" ? "GitLab" : "GitHub"}
-                                  />
-                                </div>
-                                <div className="mt-0.5 flex items-center gap-2 font-mono-code text-[11.5px] text-muted-foreground">
-                                  <span className="inline-flex items-center gap-1">
-                                    <GitBranch className="h-3 w-3" />
-                                    {repo.default_branch}
-                                  </span>
-                                  <span>·</span>
-                                  <span>{repo.review_language || "auto"}</span>
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3.5">
-                            <div className="flex items-center gap-2.5 font-mono-code text-xs tabular-nums">
-                              <span className="inline-flex items-center gap-1.5 text-foreground">
-                                <StatusDot
-                                  variant={
-                                    st.conflicts > 0
-                                      ? "error"
-                                      : st.findings > 0
-                                        ? "warning"
-                                        : "success"
-                                  }
-                                  label={`${st.open} open`}
-                                />
-                                <span>{st.open} open</span>
-                              </span>
-                              {st.findings > 0 && (
-                                <span className="text-muted-foreground">
-                                  · {st.findings} findings
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3.5">
-                            <span className="font-mono-code text-xs text-muted-foreground">
-                              {repo.pack_id}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3.5 font-mono-code text-xs text-muted-foreground">
-                            {repo.sandbox_mode || "auto"} · {repo.sandbox_network_mode || "bridge"}
-                          </td>
-                          <td className="px-4 py-3.5">
-                            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                              <StatusDot
-                                variant={repo.webhook_enabled ? "accent" : "neutral"}
-                                label={repo.webhook_enabled ? "Webhook" : "Zero-Webhook"}
-                              />
-                              <span>
-                                {repo.webhook_enabled
-                                  ? t("settings.webhookToggleOn")
-                                  : t("settings.webhookToggleOff")}
-                              </span>
-                            </span>
-                          </td>
-                          <td className="px-6 py-3.5 text-right text-muted-foreground">
-                            <ChevronRight className="inline h-4 w-4" />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="h-full overflow-y-auto px-2">
+                <Table<RepoRow>
+                  data={filteredRows}
+                  columns={columns}
+                  idKey="id"
+                  density="balanced"
+                  dividers="rows"
+                  hasHover
+                />
               </div>
             )}
           </LayoutContent>
@@ -269,11 +315,7 @@ export function RepositoriesDirectoryView({
       />
 
       {/* Connect Repository Astryx Dialog */}
-      <Dialog
-        isOpen={connectOpen}
-        onOpenChange={setConnectOpen}
-        width={520}
-      >
+      <Dialog isOpen={connectOpen} onOpenChange={setConnectOpen} width={520}>
         <div className="space-y-4">
           <DialogHeader
             title={t("v3.repos.connectBtn")}
@@ -322,7 +364,8 @@ export function RepositoriesDirectoryView({
                 size="sm"
                 value={reviewLang}
                 onChange={(val) => {
-                  if (val === "auto" || val === "en" || val === "zh") setReviewLang(val);
+                  if (val === "auto" || val === "en" || val === "zh")
+                    setReviewLang(val);
                 }}
                 options={[
                   { value: "auto", label: t("settings.reviewLangAuto") },
@@ -345,7 +388,10 @@ export function RepositoriesDirectoryView({
                 }}
                 options={[
                   { value: "auto", label: t("settings.sandboxAuto") },
-                  { value: "readonly_no_sandbox", label: t("settings.sandboxReadonly") },
+                  {
+                    value: "readonly_no_sandbox",
+                    label: t("settings.sandboxReadonly"),
+                  },
                   { value: "custom_image", label: t("settings.sandboxCustom") },
                 ]}
               />
