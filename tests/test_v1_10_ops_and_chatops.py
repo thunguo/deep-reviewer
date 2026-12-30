@@ -53,7 +53,7 @@ def _reset_db(name: str = DB_V110) -> None:
 
 
 def test_version_deploy_workflow_and_chatops_parser() -> None:
-    assert CORE_VERSION == "1.10.0"
+    assert tuple(int(p) for p in CORE_VERSION.split(".")) >= (1, 10, 0)
     deploy_yml = (REPO_ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
     assert "deepreviewer db-migrate" in deploy_yml
     assert ".venv/bin/alembic upgrade head" not in deploy_yml
@@ -240,7 +240,7 @@ async def test_prometheus_metrics_and_pr_comment_chatops_e2e() -> None:
             assert ok_m.status_code == 200
             assert "text/plain" in ok_m.headers["content-type"]
             body = ok_m.text
-            assert 'deepreviewer_build_info{version="1.10.0"} 1' in body
+            assert f'deepreviewer_build_info{{version="{CORE_VERSION}"}} 1' in body
             assert 'deepreviewer_repositories_total{forge_type="github"} 1' in body
             assert 'deepreviewer_repositories_total{forge_type="gitlab"} 1' in body
             assert 'deepreviewer_review_runs_total{status="COMPLETED"} 1' in body

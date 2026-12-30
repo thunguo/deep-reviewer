@@ -90,15 +90,21 @@ Outputs standard GitLab Code Quality JSON (`--format gitlab-codequality`) so fin
 ### Path 2 — Shift-Left Local CLI, Git Hooks & IDE MCP Bridge
 
 ```bash
-# 1. Install a non-destructive $0 pre-commit hook (preserves existing husky / custom hooks)
+# 1. Auto-detect languages and scaffold `.deepreviewer/` (`pack.yaml`, `checks.yaml`, `rubric.md`)
+uv run deepreviewer init
+
+# 2. Verify toolchain, `.deepreviewer/` schema, hooks, and optional remote connectivity
+uv run deepreviewer doctor
+
+# 3. Install a non-destructive $0 pre-commit hook (preserves existing husky / custom hooks)
 uv run deepreviewer install-hooks --hook pre-commit --fail-on p0
 
-# 2. Run a local audit on staged changes or against main
+# 4. Run a local audit on staged changes or against main
 uv run deepreviewer review --staged --no-llm
 uv run deepreviewer review --base origin/main --format sarif --output deepreviewer.sarif
 uv run deepreviewer review --base origin/main --format gitlab-codequality --output gl-code-quality-report.json
 
-# 3. Remove only DeepReviewer's hook block anytime
+# 5. Remove only DeepReviewer's hook block anytime
 uv run deepreviewer uninstall-hooks
 ```
 

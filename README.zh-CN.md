@@ -89,15 +89,21 @@ include:
 ### 路径 2 — 研发左移：本地 CLI、Git Hooks 与 IDE MCP 桥接
 
 ```bash
-# 1. 无损安装本地 $0 pre-commit 钩子（保留已有 husky / 自定义钩子）
+# 1. 自动识别仓库语言并无损初始化 `.deepreviewer/`（`pack.yaml`、`checks.yaml`、`rubric.md`）
+uv run deepreviewer init
+
+# 2. 一键体检本地工具链、`.deepreviewer/` 配置合法性、Hooks 及远端实例连通性
+uv run deepreviewer doctor
+
+# 3. 无损安装本地 $0 pre-commit 钩子（保留已有 husky / 自定义钩子）
 uv run deepreviewer install-hooks --hook pre-commit --fail-on p0
 
-# 2. 本地终端审计暂存区或对比主干分支
+# 4. 本地终端审计暂存区或对比主干分支
 uv run deepreviewer review --staged --no-llm
 uv run deepreviewer review --base origin/main --format sarif --output deepreviewer.sarif
 uv run deepreviewer review --base origin/main --format gitlab-codequality --output gl-code-quality-report.json
 
-# 3. 随时无损卸载 DeepReviewer 钩子块
+# 5. 随时无损卸载 DeepReviewer 钩子块
 uv run deepreviewer uninstall-hooks
 ```
 

@@ -27,6 +27,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
+    init_cmd = sub.add_parser(
+        "init",
+        help="Auto-detect repository language and non-destructively scaffold .deepreviewer/ (pack.yaml, checks.yaml, rubric.md).",
+    )
+    init_cmd.add_argument(
+        "--path",
+        default=".",
+        help="Path to the target repository (default: current directory).",
+    )
+    init_cmd.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing files inside .deepreviewer/ instead of skipping them.",
+    )
+
+    doc_cmd = sub.add_parser(
+        "doctor",
+        help="Diagnose local toolchain (git, rg, docker), .deepreviewer/ config, Git hooks, LLM env, and optional remote server connectivity.",
+    )
+    doc_cmd.add_argument(
+        "--path",
+        default=".",
+        help="Path to the target repository (default: current directory).",
+    )
+    doc_cmd.add_argument(
+        "--url",
+        default=None,
+        help="Optional remote DeepReviewer instance URL (defaults to DEEPREVIEWER_URL).",
+    )
+    doc_cmd.add_argument(
+        "--token",
+        default=None,
+        help="Optional Personal API Token drv_... (defaults to DEEPREVIEWER_API_TOKEN).",
+    )
+    doc_cmd.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Output machine-readable JSON diagnostics.",
+    )
+
     db_mig = sub.add_parser(
         "db-migrate",
         help="Safely run Alembic migrations (auto-stamps legacy pre-Alembic databases before upgrading to head).",
@@ -190,6 +231,33 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "init":
+        from reviewer_core.cli.init_and_doctor import scaffold_repo_config
+
+        try:
+            init_res = scaffold_repo_config(Path(args.path), force=bool(args.force))
+        except Exception as exc:
+            print(f"deepreviewer init error: {exc}", file=sys.stderr)
+            return 2
+        print(
+            f"DeepReviewer init ({init_res.primary_language} · sandbox={init_res.sandbox_image})"
+        )
+        for rel in init_res.created_files:
+            print(f"  created: {rel}")
+        for rel in init_res.skipped_files:
+            print(f"  skipped: {rel} (exists; use --force to overwrite)")
+        print("Next: run `deepreviewer review --local --no-llm` or `deepreviewer install-hooks`.")
+        return 0
+    if args.command == "doctor":
+        from reviewer_core.cli.init_and_doctor import format_doctor_report, run_doctor
+
+        report = run_doctor(
+            Path(args.path),
+            remote_url=args.url,
+            api_token=args.token,
+        )
+        sys.stdout.write(format_doctor_report(report, as_json=bool(args.as_json)))
+        return 0 if report.ok else 1
     if args.command == "db-migrate":
         from reviewer_core.config import get_settings
         from reviewer_core.persistence.safe_migrate import run_safe_migrate
