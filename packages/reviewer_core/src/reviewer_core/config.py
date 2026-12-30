@@ -11,6 +11,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[4]
 
+DEFAULT_INSECURE_APP_SECRET = "dev-secret-key-change-in-production-32bytes"
+DEFAULT_INSECURE_ENC_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and .env."""
@@ -24,8 +27,9 @@ class Settings(BaseSettings):
 
     # Core app & deployment mode
     app_env: str = "development"
-    app_secret_key: str = "dev-secret-key-change-in-production-32bytes"
-    token_encryption_key: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    app_secret_key: str = DEFAULT_INSECURE_APP_SECRET
+    token_encryption_key: str = DEFAULT_INSECURE_ENC_KEY
+    allow_insecure_dev_secrets: bool = False
     api_host: str = "0.0.0.0"  # noqa: S104
     api_port: int = 8000
     web_base_url: str = "http://localhost:3000"
@@ -166,6 +170,43 @@ class Settings(BaseSettings):
     @property
     def has_live_llm_key(self) -> bool:
         return bool(self.sub2api_api_key.strip()) or self.llm_provider_preset == "ollama"
+
+    def insecure_secret_issues(self) -> list[str]:
+        """Return security issues if built-in default or weak cryptographic secrets are configured."""
+        issues: list[str] = []
+        raw_secret = (self.app_secret_key or "").strip()
+        if not raw_secret or raw_secret == DEFAULT_INSECURE_APP_SECRET:
+            issues.append("APP_SECRET_KEY is using the built-in insecure development default.")
+        elif len(raw_secret) < 32:
+            issues.append("APP_SECRET_KEY is shorter than 32 characters.")
+
+        raw_enc = (self.token_encryption_key or "").strip()
+        if not raw_enc or raw_enc == DEFAULT_INSECURE_ENC_KEY:
+            issues.append("TOKEN_ENCRYPTION_KEY is using the built-in all-zero development default.")
+        return issues
+
+    @property
+    def secrets_hardened(self) -> bool:
+        return len(self.insecure_secret_issues()) == 0
+
+
+def validate_production_secrets(cfg: Settings) -> list[str]:
+    """Check secret hardening; raise RuntimeError in APP_ENV=production unless explicitly overridden."""
+    issues = cfg.insecure_secret_issues()
+    if (
+        issues
+        and (cfg.app_env or "").strip().lower() == "production"
+        and not cfg.allow_insecure_dev_secrets
+    ):
+        joined = "; ".join(issues)
+        raise RuntimeError(
+            f"Refusing to start in APP_ENV=production with insecure secrets: {joined} "
+            "Generate strong random keys via "
+            "`python3 -c 'import secrets; print(secrets.token_urlsafe(48))'` (APP_SECRET_KEY) and "
+            "`python3 -c 'import secrets; print(secrets.token_hex(32))'` (TOKEN_ENCRYPTION_KEY), "
+            "or set ALLOW_INSECURE_DEV_SECRETS=true only for isolated testing."
+        )
+    return issues
 
 
 @lru_cache(maxsize=1)

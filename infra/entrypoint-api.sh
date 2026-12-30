@@ -5,10 +5,16 @@ DATA_DIR="${INSTANCE_DATA_DIR:-/app/.data}"
 SECRETS_FILE="${DATA_DIR}/.instance_secrets"
 mkdir -p "${DATA_DIR}"
 
+# Preserve any explicitly supplied host environment secrets so partial overrides
+# (e.g., setting only APP_SECRET_KEY) are never clobbered when loading `.instance_secrets`.
+USER_APP_SECRET_KEY="${APP_SECRET_KEY:-}"
+USER_TOKEN_ENCRYPTION_KEY="${TOKEN_ENCRYPTION_KEY:-}"
+
 # Auto-generate and persist APP_SECRET_KEY + TOKEN_ENCRYPTION_KEY in shared volume when unset
 # so zero-.env Quickstart restarts keep identical encryption keys across api & worker containers.
-if [ -z "${APP_SECRET_KEY:-}" ] || [ -z "${TOKEN_ENCRYPTION_KEY:-}" ]; then
+if [ -z "${USER_APP_SECRET_KEY}" ] || [ -z "${USER_TOKEN_ENCRYPTION_KEY}" ]; then
   if [ -f "${SECRETS_FILE}" ]; then
+    chmod 0600 "${SECRETS_FILE}" 2>/dev/null || true
     # shellcheck disable=SC1090
     . "${SECRETS_FILE}"
   else
@@ -21,6 +27,7 @@ if [ -z "${APP_SECRET_KEY:-}" ] || [ -z "${TOKEN_ENCRYPTION_KEY:-}" ]; then
       done
     fi
     if [ -f "${SECRETS_FILE}" ]; then
+      chmod 0600 "${SECRETS_FILE}" 2>/dev/null || true
       # shellcheck disable=SC1090
       . "${SECRETS_FILE}"
     else
@@ -31,10 +38,18 @@ if [ -z "${APP_SECRET_KEY:-}" ] || [ -z "${TOKEN_ENCRYPTION_KEY:-}" ]; then
         echo "APP_SECRET_KEY=${GEN_APP_SECRET}"
         echo "TOKEN_ENCRYPTION_KEY=${GEN_ENC_KEY}"
       } > "${SECRETS_FILE}.tmp"
+      chmod 0600 "${SECRETS_FILE}.tmp"
       mv "${SECRETS_FILE}.tmp" "${SECRETS_FILE}"
       # shellcheck disable=SC1090
       . "${SECRETS_FILE}"
     fi
+  fi
+
+  if [ -n "${USER_APP_SECRET_KEY}" ]; then
+    APP_SECRET_KEY="${USER_APP_SECRET_KEY}"
+  fi
+  if [ -n "${USER_TOKEN_ENCRYPTION_KEY}" ]; then
+    TOKEN_ENCRYPTION_KEY="${USER_TOKEN_ENCRYPTION_KEY}"
   fi
   export APP_SECRET_KEY
   export TOKEN_ENCRYPTION_KEY

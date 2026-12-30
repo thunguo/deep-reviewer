@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from reviewer_core.config import Settings, get_settings
+from reviewer_core.config import Settings, get_settings, validate_production_secrets
 from reviewer_core.persistence import ReviewRun, ReviewStatus
 from reviewer_core.sandbox import WorkspaceRuntime
 from sqlalchemy import select, text
@@ -46,6 +46,13 @@ def create_app(
     launch_dbos: bool = False,
 ) -> FastAPI:
     cfg = settings or get_settings()
+    secret_issues = validate_production_secrets(cfg)
+    if secret_issues:
+        logger.warning(
+            "Security notice (APP_ENV=%s): %s Set strong APP_SECRET_KEY and TOKEN_ENCRYPTION_KEY before production exposure.",
+            cfg.app_env,
+            "; ".join(secret_issues),
+        )
     container: AppContainer = build_container(
         cfg, runtime_override=runtime_override, enable_dbos=launch_dbos
     )
@@ -220,6 +227,7 @@ def create_app(
             "langgraph_postgres": container.persistence.is_postgres,
             "dbos_launched": container.dbos_controller.launched,
             "zero_trust_no_merge": True,
+            "secrets_hardened": cfg.secrets_hardened,
         }
 
     @app.get("/api/health/ready", tags=["system"])
