@@ -36,7 +36,7 @@ def _reset_db(name: str = DB_CHK) -> None:
 
 def test_alembic_0006_upgrade_and_downgrade_roundtrip() -> None:
     _reset_db()
-    res = run_safe_migrate(SA_CHK, target_revision="head")
+    res = run_safe_migrate(SA_CHK, target_revision="0006_v1_8_checks_yaml")
     assert res.current_revision == "0006_v1_8_checks_yaml"
 
     ini_path = resolve_alembic_ini()
@@ -44,7 +44,7 @@ def test_alembic_0006_upgrade_and_downgrade_roundtrip() -> None:
     cfg.set_main_option("sqlalchemy.url", SA_CHK)
     command.downgrade(cfg, "0005_v1_7_api_tokens")
 
-    res2 = run_safe_migrate(SA_CHK, target_revision="head")
+    res2 = run_safe_migrate(SA_CHK, target_revision="0006_v1_8_checks_yaml")
     assert res2.previous_revision == "0005_v1_7_api_tokens"
     assert res2.current_revision == "0006_v1_8_checks_yaml"
 

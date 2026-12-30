@@ -88,6 +88,10 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     github_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
     github_login: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    auth_provider: Mapped[str] = mapped_column(String(32), default="github")
+    external_subject: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, unique=True, index=True
+    )
     name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)

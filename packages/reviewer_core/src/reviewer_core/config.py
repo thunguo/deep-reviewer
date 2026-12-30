@@ -39,12 +39,27 @@ class Settings(BaseSettings):
     langgraph_pg_uri: str = "postgresql://deepreviewer:deepreviewer@localhost:5432/deepreviewer"
     dbos_database_url: str = "postgresql://deepreviewer:deepreviewer@localhost:5432/deepreviewer"
 
-    # GitHub OAuth App (Community/Team mode) & Enterprise Forge
+    # GitHub OAuth App, GitLab OAuth2, Generic OIDC SSO (Community/Team mode) & Enterprise Forge
     forge_api_base_url: str = ""
     forge_ca_bundle: str = ""
     github_oauth_client_id: str = ""
     github_oauth_client_secret: str = ""
     github_oauth_redirect_uri: str = "http://localhost:8000/api/auth/github/callback"
+    gitlab_oauth_client_id: str = ""
+    gitlab_oauth_client_secret: str = ""
+    gitlab_oauth_base_url: str = "https://gitlab.com"
+    gitlab_oauth_redirect_uri: str = "http://localhost:8000/api/auth/gitlab/callback"
+    gitlab_oauth_scopes: str = "read_user api"
+    oidc_issuer_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = "http://localhost:8000/api/auth/oidc/callback"
+    oidc_scopes: str = "openid profile email"
+    oidc_display_name: str = "Enterprise SSO (OIDC)"
+    oidc_groups_claim: str = "groups"
+    oidc_admin_groups: str = ""
+    oidc_maintainer_groups: str = ""
+    admin_emails: str = ""
     github_webhook_secret: str = "dev-webhook-secret"
     admin_github_logins: str = ""
     contributor_daily_review_limit: int = 3
@@ -52,6 +67,30 @@ class Settings(BaseSettings):
     @property
     def admin_login_set(self) -> set[str]:
         return {x.strip().lower() for x in self.admin_github_logins.split(",") if x.strip()}
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        return {x.strip().lower() for x in self.admin_emails.split(",") if x.strip()}
+
+    @property
+    def oidc_admin_group_set(self) -> set[str]:
+        return {x.strip().lower() for x in self.oidc_admin_groups.split(",") if x.strip()}
+
+    @property
+    def oidc_maintainer_group_set(self) -> set[str]:
+        return {x.strip().lower() for x in self.oidc_maintainer_groups.split(",") if x.strip()}
+
+    @property
+    def gitlab_oauth_enabled(self) -> bool:
+        return bool(self.gitlab_oauth_client_id.strip() and self.gitlab_oauth_client_secret.strip())
+
+    @property
+    def oidc_enabled(self) -> bool:
+        return bool(self.oidc_issuer_url.strip() and self.oidc_client_id.strip())
+
+    @property
+    def has_any_oauth_provider(self) -> bool:
+        return bool(self.github_oauth_client_id.strip()) or self.gitlab_oauth_enabled or self.oidc_enabled
 
     # Multi-provider LLM Gateway (supports canonical LLM_* and legacy SUB2API_* aliases)
     llm_provider_preset: str = "custom"
