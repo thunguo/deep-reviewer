@@ -32,7 +32,11 @@ def _reset_db(name: str) -> None:
 def test_alembic_0004_fresh_upgrade_and_downgrade_roundtrip() -> None:
     _reset_db(DB_FRESH)
     url = f"postgresql+psycopg://deepreviewer:deepreviewer@localhost:5432/{DB_FRESH}"
-    res = run_safe_migrate(url, alembic_ini_path=REPO_ROOT / "alembic.ini")
+    res = run_safe_migrate(
+        url,
+        alembic_ini_path=REPO_ROOT / "alembic.ini",
+        target_revision="0004_v1_6_gitlab_resilience",
+    )
     assert res.stamped_baseline is None
     assert res.current_revision == "0004_v1_6_gitlab_resilience"
 
@@ -57,7 +61,11 @@ def test_alembic_0004_fresh_upgrade_and_downgrade_roundtrip() -> None:
     finally:
         engine.dispose()
 
-    res2 = run_safe_migrate(url, alembic_ini_path=REPO_ROOT / "alembic.ini")
+    res2 = run_safe_migrate(
+        url,
+        alembic_ini_path=REPO_ROOT / "alembic.ini",
+        target_revision="0004_v1_6_gitlab_resilience",
+    )
     assert res2.current_revision == "0004_v1_6_gitlab_resilience"
 
 
@@ -73,15 +81,24 @@ async def test_safe_migrate_handles_legacy_create_tables_db_without_duplicate_ta
     await db.close()
 
     with psycopg.connect(url.replace("postgresql+psycopg://", "postgresql://"), autocommit=True) as conn:
+        conn.execute("DROP TABLE IF EXISTS api_tokens")
         conn.execute("DROP TABLE IF EXISTS audit_logs")
         conn.execute("ALTER TABLE instance_configs DROP COLUMN IF EXISTS retention_days")
         conn.execute("ALTER TABLE github_credentials DROP COLUMN IF EXISTS encrypted_gitlab_pat_token")
 
-    res = run_safe_migrate(url, alembic_ini_path=REPO_ROOT / "alembic.ini")
+    res = run_safe_migrate(
+        url,
+        alembic_ini_path=REPO_ROOT / "alembic.ini",
+        target_revision="0004_v1_6_gitlab_resilience",
+    )
     assert res.stamped_baseline == "0003_v1_3_sandbox_network_mode"
     assert res.current_revision == "0004_v1_6_gitlab_resilience"
 
     # Re-running is completely idempotent
-    res_again = run_safe_migrate(url, alembic_ini_path=REPO_ROOT / "alembic.ini")
+    res_again = run_safe_migrate(
+        url,
+        alembic_ini_path=REPO_ROOT / "alembic.ini",
+        target_revision="0004_v1_6_gitlab_resilience",
+    )
     assert res_again.stamped_baseline is None
     assert res_again.current_revision == "0004_v1_6_gitlab_resilience"

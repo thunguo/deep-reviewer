@@ -80,6 +80,7 @@ from deepreviewer_api.deps import (
     get_user_own_decrypted_github_token,
     is_admin_user,
     is_maintainer_or_admin_user,
+    require_interactive_human_session,
     resolve_user_own_github_repo_permission,
 )
 from deepreviewer_api.publish_arbiter import PUBLISH_ARBITER
@@ -2663,7 +2664,7 @@ async def simulate_author_fix_commit(
 async def human_approve_pull_request(
     pr_id: str,
     req: ApprovePullRequestPayload,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
@@ -2840,7 +2841,7 @@ async def human_approve_pull_request(
 async def human_merge_pull_request(
     pr_id: str,
     req: MergePullRequestPayload,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
@@ -3133,7 +3134,7 @@ async def refresh_pull_request_from_github(
 @router.post("/{pr_id}/ci/approve")
 async def approve_pull_request_ci_workflows(
     pr_id: str,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
@@ -3418,7 +3419,7 @@ async def regenerate_pr_semantic_digest(
 async def push_pr_conflict_draft_to_branch(
     pr_id: str,
     conflict_id: str,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:

@@ -7,6 +7,7 @@ from reviewer_core.persistence.database import (
     normalize_async_sqlalchemy_url,
 )
 from reviewer_core.persistence.models import (
+    ApiToken,
     AuditLog,
     Base,
     ConflictResolution,
@@ -37,6 +38,7 @@ from reviewer_core.persistence.retention import (
 )
 
 __all__ = [
+    "ApiToken",
     "AuditLog",
     "Base",
     "ConflictResolution",

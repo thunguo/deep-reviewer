@@ -1,14 +1,26 @@
 """Security primitives: AES-256-GCM token encryption, JWT sessions, and scrypt secret hashing."""
 
+from reviewer_core.security.api_tokens import (
+    API_TOKEN_PREFIX,
+    DEFAULT_API_TOKEN_SCOPES,
+    generate_personal_api_token,
+    hash_api_token,
+    sanitize_api_token_scopes,
+)
 from reviewer_core.security.crypto import TokenCipher
 from reviewer_core.security.jwt_auth import create_session_token, decode_session_token
 from reviewer_core.security.passwords import generate_setup_token, hash_secret, verify_secret
 
 __all__ = [
+    "API_TOKEN_PREFIX",
+    "DEFAULT_API_TOKEN_SCOPES",
     "TokenCipher",
     "create_session_token",
     "decode_session_token",
+    "generate_personal_api_token",
     "generate_setup_token",
+    "hash_api_token",
     "hash_secret",
+    "sanitize_api_token_scopes",
     "verify_secret",
 ]

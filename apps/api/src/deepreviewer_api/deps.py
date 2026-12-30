@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
 
 from deepreviewer_worker.workflows import (
@@ -28,6 +29,7 @@ from reviewer_core.forge import (
 from reviewer_core.github_gateway import GitHubGateway, check_user_github_repo_permission
 from reviewer_core.observability import TraceEventBus
 from reviewer_core.persistence import (
+    ApiToken,
     DatabaseManager,
     GitHubCredential,
     InstanceConfig,
@@ -42,7 +44,12 @@ from reviewer_core.sandbox import (
     WorkspaceRuntime,
     build_workspace_runtime,
 )
-from reviewer_core.security import TokenCipher, decode_session_token
+from reviewer_core.security import (
+    API_TOKEN_PREFIX,
+    TokenCipher,
+    decode_session_token,
+    hash_api_token,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -156,6 +163,36 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required"
         )
+
+    # Personal API Token (`drv_...`) path for headless CLI / IDE MCP clients
+    if token.startswith(API_TOKEN_PREFIX):
+        digest = hash_api_token(token)
+        tok_row = (
+            await session.execute(select(ApiToken).where(ApiToken.token_hash == digest))
+        ).scalar_one_or_none()
+        now = datetime.now(UTC)
+        if tok_row is None or tok_row.revoked_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or revoked API token",
+            )
+        if tok_row.expires_at is not None and tok_row.expires_at <= now:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="API token has expired",
+            )
+        user = await session.get(User, tok_row.user_id)
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found"
+            )
+        tok_row.last_used_at = now
+        await session.flush()
+        request.state.auth_via_api_token = True
+        request.state.api_token_scopes = list(tok_row.scopes_json or [])
+        return user
+
+    request.state.auth_via_api_token = False
     try:
         payload = decode_session_token(token, secret_key=container.settings.app_secret_key)
         user_id = str(payload["sub"])
@@ -167,6 +204,22 @@ async def get_current_user(
     user = await session.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    return user
+
+
+async def require_interactive_human_session(
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """Block Personal API Tokens (`drv_...`) from human-only forge write or token-management endpoints."""
+    if getattr(request.state, "auth_via_api_token", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Personal API Tokens (drv_...) cannot perform human-only forge write actions "
+                "(publish, approve, merge, branch push) or manage API tokens. Sign in via the web workbench."
+            ),
+        )
     return user
 
 

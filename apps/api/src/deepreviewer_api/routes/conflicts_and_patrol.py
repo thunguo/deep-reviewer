@@ -31,6 +31,7 @@ from deepreviewer_api.deps import (
     get_db_session,
     get_optional_github_gateway,
     get_user_own_decrypted_github_token,
+    require_interactive_human_session,
     require_maintainer_or_admin,
     resolve_user_own_github_repo_permission,
 )
@@ -116,7 +117,7 @@ async def list_conflicts(
 async def publish_conflict_patch(
     conflict_id: str,
     req: ConflictPublishRequest,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:

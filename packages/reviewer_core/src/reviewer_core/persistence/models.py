@@ -520,3 +520,36 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, index=True
     )
+
+
+class ApiToken(Base):
+    """Scoped Personal API Token (`drv_...`) for headless CLI & IDE MCP clients.
+
+    Only the SHA-256 digest (`token_hash`) and display prefix (`token_prefix`) are persisted.
+    API tokens are strictly barred at the HTTP layer from human-only forge write operations
+    (publishing reviews, approving PRs/MRs, pushing branches, or merging).
+    """
+
+    __tablename__ = "api_tokens"
+    __table_args__ = (Index("ix_api_tokens_user_revoked", "user_id", "revoked_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    token_prefix: Mapped[str] = mapped_column(String(24))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    scopes_json: Mapped[list[str]] = mapped_column(
+        JSON, default=lambda: ["read", "review", "triage"]
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

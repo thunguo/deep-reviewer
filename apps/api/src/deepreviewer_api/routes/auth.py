@@ -23,6 +23,7 @@ from reviewer_core.github_gateway import (
 )
 from reviewer_core.github_gateway.client import GITHUB_API_BASE
 from reviewer_core.persistence import (
+    ApiToken,
     ConflictResolution,
     FindingResolutionStatus,
     FindingStatus,
@@ -40,12 +41,23 @@ from reviewer_core.persistence import (
     UserRole,
     Workspace,
     WorkspaceStatus,
+    record_audit_event,
 )
-from reviewer_core.security import create_session_token
+from reviewer_core.security import (
+    create_session_token,
+    generate_personal_api_token,
+    sanitize_api_token_scopes,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deepreviewer_api.deps import AppContainer, get_container, get_current_user, get_db_session
+from deepreviewer_api.deps import (
+    AppContainer,
+    get_container,
+    get_current_user,
+    get_db_session,
+    require_interactive_human_session,
+)
 from deepreviewer_api.schemas.api import DevLoginRequest, UpdateUserPreferencesRequest
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -1371,3 +1383,120 @@ async def delete_personal_gitlab_pat(
         cred.gitlab_username = None
         await session.flush()
     return {"ok": True, "user": _serialize_user_profile(user, cred)}
+
+
+class CreateApiTokenRequest(BaseModel):
+    name: str
+    scopes: list[str] | None = None
+    expires_in_days: int | None = None
+
+
+def _serialize_api_token(row: ApiToken) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "token_prefix": row.token_prefix,
+        "scopes": list(row.scopes_json or []),
+        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "revoked_at": row.revoked_at.isoformat() if row.revoked_at else None,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "active": row.revoked_at is None
+        and (row.expires_at is None or row.expires_at > datetime.now(UTC)),
+    }
+
+
+@router.get("/api-tokens")
+async def list_personal_api_tokens(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """List personal API tokens (`drv_...`) owned by the current user (never returns token secret or hash)."""
+    rows = list(
+        (
+            await session.execute(
+                select(ApiToken)
+                .where(ApiToken.user_id == user.id)
+                .order_by(ApiToken.created_at.desc())
+                .limit(50)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"tokens": [_serialize_api_token(r) for r in rows]}
+
+
+@router.post("/api-tokens")
+async def create_personal_api_token(
+    req: CreateApiTokenRequest,
+    user: Annotated[User, Depends(require_interactive_human_session)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Generate a scoped `drv_...` Personal API Token for IDE MCP / CLI clients (secret returned ONCE)."""
+    clean_name = req.name.strip()
+    if not clean_name or len(clean_name) > 120:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Token name must be between 1 and 120 characters.",
+        )
+    scopes = sanitize_api_token_scopes(req.scopes)
+    expires_at: datetime | None = None
+    if req.expires_in_days is not None:
+        if req.expires_in_days < 1 or req.expires_in_days > 365:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="expires_in_days must be between 1 and 365.",
+            )
+        expires_at = datetime.now(UTC) + timedelta(days=req.expires_in_days)
+
+    raw_token, prefix, token_hash = generate_personal_api_token()
+    row = ApiToken(
+        user_id=user.id,
+        name=clean_name,
+        token_prefix=prefix,
+        token_hash=token_hash,
+        scopes_json=scopes,
+        expires_at=expires_at,
+    )
+    session.add(row)
+    await session.flush()
+    await record_audit_event(
+        session,
+        action="api_token.create",
+        actor=user,
+        resource_type="api_token",
+        resource_id=row.id,
+        summary=f"Created personal API token '{clean_name}' ({prefix}...)",
+        metadata={"token_prefix": prefix, "scopes": scopes},
+    )
+    return {
+        "ok": True,
+        "token": raw_token,
+        "api_token": _serialize_api_token(row),
+    }
+
+
+@router.delete("/api-tokens/{token_id}")
+async def revoke_personal_api_token(
+    token_id: str,
+    user: Annotated[User, Depends(require_interactive_human_session)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Revoke a personal API token immediately and log to security audit trail."""
+    row = await session.get(ApiToken, token_id)
+    if row is None or row.user_id != user.id:
+        raise HTTPException(status_code=404, detail="API token not found")
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(UTC)
+        await session.flush()
+        await record_audit_event(
+            session,
+            action="api_token.revoke",
+            actor=user,
+            resource_type="api_token",
+            resource_id=row.id,
+            summary=f"Revoked personal API token '{row.name}' ({row.token_prefix}...)",
+            metadata={"token_prefix": row.token_prefix},
+        )
+    return {"ok": True, "api_token": _serialize_api_token(row)}

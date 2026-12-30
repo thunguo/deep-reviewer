@@ -39,6 +39,7 @@ from deepreviewer_api.deps import (
     get_current_user,
     get_db_session,
     get_optional_github_gateway,
+    require_interactive_human_session,
     resolve_user_own_github_repo_permission,
 )
 from deepreviewer_api.publish_arbiter import PUBLISH_ARBITER
@@ -507,7 +508,7 @@ def _collect_diff_right_lines(raw_diff: str) -> dict[str, set[int]]:
 async def publish_review_to_github(
     run_id: str,
     req: PublishReviewRequest,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
