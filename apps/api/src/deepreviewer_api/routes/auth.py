@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
+import secrets
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from reviewer_core.forge import (
+    GitLabForgeProvider,
+    build_httpx_ssl_verify,
     derive_forge_oauth_urls,
     normalize_github_api_base,
+    normalize_gitlab_api_base,
 )
 from reviewer_core.github_gateway import (
     GitHubGateway,
@@ -44,9 +50,18 @@ from reviewer_core.persistence import (
     record_audit_event,
 )
 from reviewer_core.security import (
+    OAUTH_STATE_COOKIE_NAME,
     create_session_token,
+    decode_and_verify_oauth_state_cookie,
+    encode_oauth_state_cookie,
+    extract_oidc_groups,
+    fetch_oidc_discovery,
     generate_personal_api_token,
+    generate_pkce_pair,
+    resolve_sso_role,
     sanitize_api_token_scopes,
+    synthesize_external_github_id,
+    verify_oidc_id_token,
 )
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -931,6 +946,10 @@ async def get_auth_config(
             )
     return {
         "github_oauth_enabled": bool(cfg.github_oauth_client_id),
+        "gitlab_oauth_enabled": cfg.gitlab_oauth_enabled,
+        "gitlab_oauth_base_url": cfg.gitlab_oauth_base_url.rstrip("/"),
+        "oidc_enabled": cfg.oidc_enabled,
+        "oidc_display_name": cfg.oidc_display_name or "Enterprise SSO (OIDC)",
         "enable_dev_auth": bool(cfg.enable_dev_auth),
         "dev_accounts": dev_accounts,
     }
@@ -1072,6 +1091,470 @@ async def github_oauth_callback(
     )
     redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
     resp = RedirectResponse(url=redirect_url)
+    resp.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    return resp
+
+
+async def _allocate_unique_sso_login(
+    session: AsyncSession,
+    preferred_login: str,
+    provider_tag: str,
+) -> str:
+    """Allocate a clean unique `github_login` handle without ever colliding with or hijacking an existing user."""
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", preferred_login.strip()).strip("-._")[:80]
+    if not base:
+        base = f"{provider_tag}-user"
+    existing = (
+        await session.execute(select(User.id).where(User.github_login == base))
+    ).scalar_one_or_none()
+    if existing is None:
+        return base
+    for suffix in (provider_tag, f"{provider_tag}-{secrets.token_hex(3)}", f"{provider_tag}-{secrets.token_hex(4)}"):
+        candidate = f"{base[:90]}-{suffix}"
+        hit = (
+            await session.execute(select(User.id).where(User.github_login == candidate))
+        ).scalar_one_or_none()
+        if hit is None:
+            return candidate
+    return f"{provider_tag}-{secrets.token_hex(6)}"
+
+
+@router.get("/gitlab/login")
+async def gitlab_oauth_login(container: Annotated[AppContainer, Depends(get_container)]):
+    """Redirect browser to GitLab.com or self-hosted GitLab OAuth2 authorize endpoint with PKCE & signed state."""
+    cfg = container.settings
+    if not cfg.gitlab_oauth_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GITLAB_OAUTH_CLIENT_ID and GITLAB_OAUTH_CLIENT_SECRET are not configured.",
+        )
+    state = secrets.token_urlsafe(24)
+    verifier, challenge = generate_pkce_pair()
+    cookie_val = encode_oauth_state_cookie(
+        provider="gitlab",
+        state=state,
+        code_verifier=verifier,
+        secret_key=cfg.app_secret_key,
+    )
+    gl_base = cfg.gitlab_oauth_base_url.strip().rstrip("/")
+    params = urllib.parse.urlencode(
+        {
+            "client_id": cfg.gitlab_oauth_client_id,
+            "redirect_uri": cfg.gitlab_oauth_redirect_uri,
+            "response_type": "code",
+            "scope": cfg.gitlab_oauth_scopes,
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+    )
+    resp = RedirectResponse(url=f"{gl_base}/oauth/authorize?{params}")
+    resp.set_cookie(
+        OAUTH_STATE_COOKIE_NAME,
+        cookie_val,
+        httponly=True,
+        samesite="lax",
+        max_age=600,
+    )
+    return resp
+
+
+@router.get("/gitlab/callback")
+async def gitlab_oauth_callback(
+    request: Request,
+    code: str,
+    state: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+):
+    """Complete GitLab OAuth2 login, store encrypted GitLab token, sync GitLab repo permissions, and issue session."""
+    cfg = container.settings
+    if not cfg.gitlab_oauth_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="GitLab OAuth2 is not configured.",
+        )
+    try:
+        state_data = decode_and_verify_oauth_state_cookie(
+            request.cookies.get(OAUTH_STATE_COOKIE_NAME),
+            expected_provider="gitlab",
+            received_state=state,
+            secret_key=cfg.app_secret_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    gl_base = cfg.gitlab_oauth_base_url.strip().rstrip("/")
+    gl_api_base = normalize_gitlab_api_base(gl_base)
+    ca_bundle = cfg.forge_ca_bundle or None
+
+    async with httpx.AsyncClient(
+        verify=build_httpx_ssl_verify(ca_bundle), timeout=20.0
+    ) as client:
+        tok_resp = await client.post(
+            f"{gl_base}/oauth/token",
+            data={
+                "client_id": cfg.gitlab_oauth_client_id,
+                "client_secret": cfg.gitlab_oauth_client_secret,
+                "code": code,
+                "grant_type": "authorization_code",
+                "redirect_uri": cfg.gitlab_oauth_redirect_uri,
+                "code_verifier": state_data["code_verifier"],
+            },
+            headers={"Accept": "application/json"},
+        )
+        if tok_resp.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"GitLab OAuth token exchange failed ({tok_resp.status_code}).",
+            )
+        token_payload = tok_resp.json()
+        access_token = str(token_payload.get("access_token") or "").strip()
+        if not access_token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="GitLab OAuth response missing access_token.",
+            )
+        user_resp = await client.get(
+            f"{gl_api_base}/user",
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+        )
+        user_resp.raise_for_status()
+        gl_user = user_resp.json()
+
+    gl_uid = str(gl_user.get("id") or "")
+    gl_username = str(gl_user.get("username") or "").strip()
+    gl_email = str(gl_user.get("email") or "").strip() or None
+    gl_name = str(gl_user.get("name") or gl_username or "GitLab User").strip()
+    gl_avatar = str(gl_user.get("avatar_url") or "").strip() or None
+    if not gl_uid or not gl_username:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="GitLab user profile missing id or username.",
+        )
+
+    ext_subject = f"gitlab:{gl_base}:{gl_uid}"
+    admin_count = int(
+        (await session.execute(select(func.count()).select_from(User).where(User.role == UserRole.ADMIN.value)))
+        .scalar_one()
+        or 0
+    )
+    resolved_role = resolve_sso_role(
+        login=gl_username,
+        email=gl_email,
+        groups=set(),
+        admin_logins=cfg.admin_login_set,
+        admin_emails=cfg.admin_email_set,
+        admin_groups=set(),
+        maintainer_groups=set(),
+        is_first_admin_bootstrap=(admin_count == 0 and not cfg.admin_login_set and not cfg.admin_email_set),
+    )
+
+    # Match strictly by `external_subject` so GitLab login can NEVER overwrite/hijack a GitHub user
+    user = (
+        await session.execute(select(User).where(User.external_subject == ext_subject))
+    ).scalar_one_or_none()
+    if user is None:
+        unique_login = await _allocate_unique_sso_login(session, gl_username, "gitlab")
+        user = User(
+            github_id=synthesize_external_github_id(ext_subject),
+            github_login=unique_login,
+            auth_provider="gitlab",
+            external_subject=ext_subject,
+            name=gl_name,
+            email=gl_email,
+            avatar_url=gl_avatar,
+            role=resolved_role,
+        )
+        session.add(user)
+        await session.flush()
+    else:
+        user.name = gl_name
+        user.email = gl_email
+        user.avatar_url = gl_avatar
+        if not user.role_override and resolved_role == UserRole.ADMIN.value:
+            user.role = UserRole.ADMIN.value
+
+    # Persist encrypted GitLab OAuth token for seamless MR sync/review under user's own GitLab identity
+    enc_gl = container.cipher.encrypt(access_token, associated_data=f"gitlab:{user.id}")
+    cred = (
+        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+    ).scalar_one_or_none()
+    if cred is None:
+        cred = GitHubCredential(
+            user_id=user.id,
+            encrypted_access_token=container.cipher.encrypt(
+                "gho_demo_gitlab_oauth", associated_data=user.id
+            ),
+            encrypted_gitlab_pat_token=enc_gl,
+            gitlab_base_url=gl_api_base,
+            gitlab_username=gl_username,
+        )
+        session.add(cred)
+    else:
+        cred.encrypted_gitlab_pat_token = enc_gl
+        cred.gitlab_base_url = gl_api_base
+        cred.gitlab_username = gl_username
+
+    # Sync real GitLab repository permissions across tracked GitLab repositories
+    gl_repos = list(
+        (await session.execute(select(Repository).where(Repository.forge_type == "gitlab")))
+        .scalars()
+        .all()
+    )
+    if gl_repos:
+        perms = dict(user.github_repo_permissions_json or {})
+        has_write = False
+        async with GitLabForgeProvider(
+            access_token, api_base_url=gl_api_base, ca_bundle=ca_bundle
+        ) as gl_provider:
+            for repo in gl_repos:
+                try:
+                    perm = await gl_provider.get_repo_permission(repo.owner, repo.name)
+                    perms[repo.full_name] = perm
+                    if perm in {"admin", "maintain", "write"}:
+                        has_write = True
+                except Exception as exc:
+                    logger.debug("GitLab permission sync skipped for %s: %s", repo.full_name, exc)
+        user.github_repo_permissions_json = perms
+        user.github_permissions_synced_at = datetime.now(UTC)
+        if user.role != UserRole.ADMIN.value and not user.role_override and has_write:
+            user.role = UserRole.MAINTAINER.value
+
+    await record_audit_event(
+        session,
+        action="auth.sso_login",
+        actor=user,
+        resource_type="user",
+        resource_id=user.id,
+        summary=f"GitLab OAuth2 login as @{user.github_login} (gitlab:{gl_username}, role={user.role})",
+        metadata={"provider": "gitlab", "gitlab_base_url": gl_base, "role": user.role},
+    )
+    await session.flush()
+
+    jwt_token = create_session_token(
+        user_id=user.id, github_login=user.github_login, secret_key=cfg.app_secret_key
+    )
+    redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
+    resp = RedirectResponse(url=redirect_url)
+    resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
+    resp.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    return resp
+
+
+@router.get("/oidc/login")
+async def oidc_sso_login(container: Annotated[AppContainer, Depends(get_container)]):
+    """Redirect browser to configured OIDC Identity Provider with PKCE, state, and nonce."""
+    cfg = container.settings
+    if not cfg.oidc_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OIDC_ISSUER_URL and OIDC_CLIENT_ID are not configured.",
+        )
+    discovery = await fetch_oidc_discovery(
+        cfg.oidc_issuer_url, ca_bundle=cfg.forge_ca_bundle or None
+    )
+    state = secrets.token_urlsafe(24)
+    nonce = secrets.token_urlsafe(24)
+    verifier, challenge = generate_pkce_pair()
+    cookie_val = encode_oauth_state_cookie(
+        provider="oidc",
+        state=state,
+        nonce=nonce,
+        code_verifier=verifier,
+        secret_key=cfg.app_secret_key,
+    )
+    params = urllib.parse.urlencode(
+        {
+            "client_id": cfg.oidc_client_id,
+            "redirect_uri": cfg.oidc_redirect_uri,
+            "response_type": "code",
+            "scope": cfg.oidc_scopes,
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+    )
+    auth_ep = str(discovery["authorization_endpoint"])
+    sep = "&" if "?" in auth_ep else "?"
+    resp = RedirectResponse(url=f"{auth_ep}{sep}{params}")
+    resp.set_cookie(
+        OAUTH_STATE_COOKIE_NAME,
+        cookie_val,
+        httponly=True,
+        samesite="lax",
+        max_age=600,
+    )
+    return resp
+
+
+@router.get("/oidc/callback")
+async def oidc_sso_callback(
+    request: Request,
+    code: str,
+    state: str,
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+):
+    """Complete Generic OIDC SSO callback with strict PyJWT JWKS cryptographic verification & group role mapping."""
+    cfg = container.settings
+    if not cfg.oidc_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Generic OIDC SSO is not configured.",
+        )
+    try:
+        state_data = decode_and_verify_oauth_state_cookie(
+            request.cookies.get(OAUTH_STATE_COOKIE_NAME),
+            expected_provider="oidc",
+            received_state=state,
+            secret_key=cfg.app_secret_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    ca_bundle = cfg.forge_ca_bundle or None
+    discovery = await fetch_oidc_discovery(cfg.oidc_issuer_url, ca_bundle=ca_bundle)
+    token_ep = str(discovery["token_endpoint"])
+    jwks_uri = str(discovery["jwks_uri"])
+    issuer = str(discovery["issuer"])
+    userinfo_ep = str(discovery.get("userinfo_endpoint") or "")
+
+    async with httpx.AsyncClient(
+        verify=build_httpx_ssl_verify(ca_bundle), timeout=20.0
+    ) as client:
+        form_data: dict[str, str] = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": cfg.oidc_redirect_uri,
+            "client_id": cfg.oidc_client_id,
+            "code_verifier": state_data["code_verifier"],
+        }
+        if cfg.oidc_client_secret:
+            form_data["client_secret"] = cfg.oidc_client_secret
+        tok_resp = await client.post(
+            token_ep, data=form_data, headers={"Accept": "application/json"}
+        )
+        if tok_resp.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"OIDC token exchange failed ({tok_resp.status_code}).",
+            )
+        token_payload = tok_resp.json()
+        id_token = str(token_payload.get("id_token") or "").strip()
+        if not id_token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="OIDC token response missing id_token.",
+            )
+
+        jwks_resp = await client.get(jwks_uri, headers={"Accept": "application/json"})
+        jwks_resp.raise_for_status()
+        jwks = jwks_resp.json()
+
+        try:
+            claims = verify_oidc_id_token(
+                id_token,
+                jwks=jwks,
+                issuer=issuer,
+                audience=cfg.oidc_client_id,
+                expected_nonce=state_data["nonce"] or None,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"OIDC ID token verification failed: {exc}",
+            ) from exc
+
+        access_token = str(token_payload.get("access_token") or "").strip()
+        if userinfo_ep and access_token:
+            try:
+                ui_resp = await client.get(
+                    userinfo_ep,
+                    headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+                )
+                if ui_resp.status_code == 200:
+                    ui_data = ui_resp.json()
+                    for k, v in ui_data.items():
+                        claims.setdefault(k, v)
+            except Exception as exc:
+                logger.debug("OIDC userinfo merge skipped: %s", exc)
+
+    sub = str(claims["sub"])
+    email = str(claims.get("email") or "").strip() or None
+    preferred_login = str(
+        claims.get("preferred_username")
+        or (email.split("@")[0] if email and "@" in email else "")
+        or sub
+    ).strip()
+    display_name = str(claims.get("name") or preferred_login).strip()
+    avatar_url = str(claims.get("picture") or "").strip() or None
+    groups = extract_oidc_groups(claims, groups_claim=cfg.oidc_groups_claim)
+
+    admin_count = int(
+        (await session.execute(select(func.count()).select_from(User).where(User.role == UserRole.ADMIN.value)))
+        .scalar_one()
+        or 0
+    )
+    resolved_role = resolve_sso_role(
+        login=preferred_login,
+        email=email,
+        groups=groups,
+        admin_logins=cfg.admin_login_set,
+        admin_emails=cfg.admin_email_set,
+        admin_groups=cfg.oidc_admin_group_set,
+        maintainer_groups=cfg.oidc_maintainer_group_set,
+        is_first_admin_bootstrap=(
+            admin_count == 0
+            and not cfg.admin_login_set
+            and not cfg.admin_email_set
+            and not cfg.oidc_admin_group_set
+        ),
+    )
+
+    ext_subject = f"oidc:{issuer.rstrip('/')}:{sub}"
+    user = (
+        await session.execute(select(User).where(User.external_subject == ext_subject))
+    ).scalar_one_or_none()
+    if user is None:
+        unique_login = await _allocate_unique_sso_login(session, preferred_login, "sso")
+        user = User(
+            github_id=synthesize_external_github_id(ext_subject),
+            github_login=unique_login,
+            auth_provider="oidc",
+            external_subject=ext_subject,
+            name=display_name,
+            email=email,
+            avatar_url=avatar_url,
+            role=resolved_role,
+        )
+        session.add(user)
+        await session.flush()
+    else:
+        user.name = display_name
+        user.email = email
+        user.avatar_url = avatar_url
+        if not user.role_override:
+            user.role = resolved_role
+
+    await record_audit_event(
+        session,
+        action="auth.sso_login",
+        actor=user,
+        resource_type="user",
+        resource_id=user.id,
+        summary=f"OIDC SSO login as @{user.github_login} (issuer={issuer}, role={user.role})",
+        metadata={"provider": "oidc", "issuer": issuer, "groups": sorted(groups), "role": user.role},
+    )
+    await session.flush()
+
+    jwt_token = create_session_token(
+        user_id=user.id, github_login=user.github_login, secret_key=cfg.app_secret_key
+    )
+    redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
+    resp = RedirectResponse(url=redirect_url)
+    resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
     resp.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
     return resp
 

@@ -83,7 +83,7 @@ async def ensure_instance_config(
     repo_count = int(
         (await session.execute(select(func.count()).select_from(Repository))).scalar_one() or 0
     )
-    oauth_configured = bool(settings.github_oauth_client_id.strip())
+    oauth_configured = settings.has_any_oauth_provider
     is_existing_community = (user_count > 0) or (repo_count > 0) or oauth_configured
 
     generated_token: str | None = None
@@ -133,6 +133,8 @@ async def get_setup_status(
         "onboarding_completed": inst.onboarding_completed,
         "requires_setup_token": not inst.onboarding_completed and bool(inst.setup_token_hash),
         "github_oauth_configured": bool(container.settings.github_oauth_client_id.strip()),
+        "gitlab_oauth_configured": container.settings.gitlab_oauth_enabled,
+        "oidc_configured": container.settings.oidc_enabled,
         "enable_dev_auth": bool(container.settings.enable_dev_auth),
         "has_llm_key": has_llm,
         "has_repo": repo_count > 0,
@@ -433,10 +435,10 @@ async def update_deployment_mode(
 ) -> dict[str, Any]:
     """Upgrade between Solo Mode and Community/Team Mode or rotate Solo admin password."""
     inst, _ = await ensure_instance_config(session, container.settings)
-    if req.deployment_mode == "community" and not container.settings.github_oauth_client_id.strip():
+    if req.deployment_mode == "community" and not container.settings.has_any_oauth_provider:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Community mode requires GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET in environment.",
+            detail="Community mode requires GitHub OAuth, GitLab OAuth2, or OIDC SSO credentials in environment.",
         )
     inst.deployment_mode = req.deployment_mode
     inst.onboarding_completed = True
