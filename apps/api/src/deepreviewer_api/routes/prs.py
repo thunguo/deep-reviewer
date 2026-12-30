@@ -30,8 +30,13 @@ from reviewer_core.forge import (
     is_live_forge_pr_url,
     normalize_github_api_base,
 )
+from reviewer_core.forge.dispatch import (
+    build_forge_client,
+    fetch_forge_pull_full_context,
+    resolve_repo_api_base,
+    resolve_repo_web_base,
+)
 from reviewer_core.github_gateway import (
-    GitHubGateway,
     approve_pr_workflow_runs,
     cap_unified_diff_cleanly,
     execute_human_github_approve_pr,
@@ -71,6 +76,7 @@ from deepreviewer_api.deps import (
     get_current_user,
     get_db_session,
     get_optional_github_gateway,
+    get_user_own_decrypted_forge_token,
     get_user_own_decrypted_github_token,
     is_admin_user,
     is_maintainer_or_admin_user,
@@ -215,12 +221,13 @@ def _schedule_staggered_repo_enrichment(
                     if idx > 0:
                         await asyncio.sleep(1.5)
                     try:
-                        snap, ci_sum, tl_data, fetched_diff = await fetch_pull_request_full_context(
-                            owner,
-                            name,
+                        snap, ci_sum, tl_data, fetched_diff = await fetch_forge_pull_full_context(
+                            repo,
                             pr_num,
                             access_token=access_token,
                             include_diff=not has_diff,
+                            default_github_api_base=container.settings.forge_api_base_url,
+                            ca_bundle=container.settings.forge_ca_bundle or None,
                             request_timeout=12.0,
                         )
                         merged_ci = preserve_fresh_diagnosis(
@@ -1661,24 +1668,23 @@ async def get_pull_request_detail(
             or ci_cached_total == 0
         )
         and is_live_forge_pr_url(
-            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+            pr.html_url,
+            api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url,
+            forge_type=repo.forge_type,
         )
         and pr.state == "open"
         and not is_demo_token
     ):
         try:
-            repo_api_base = normalize_github_api_base(
-                repo.forge_api_base_url or container.settings.forge_api_base_url
-            )
-            snap, ci_summary, timeline_data, fetched_diff = await fetch_pull_request_full_context(
-                repo.owner,
-                repo.name,
+            forge_tok = await get_user_own_decrypted_forge_token(user, repo, container, session)
+            snap, ci_summary, timeline_data, fetched_diff = await fetch_forge_pull_full_context(
+                repo,
                 pr.pr_number,
-                access_token=user_token,
+                access_token=forge_tok,
                 include_diff=not bool(pr.raw_diff_cache),
-                request_timeout=12.0,
-                api_base=repo_api_base,
+                default_github_api_base=container.settings.forge_api_base_url,
                 ca_bundle=container.settings.forge_ca_bundle or None,
+                request_timeout=12.0,
             )
             full_context_refreshed = True
             await apply_pr_terminal_state(
@@ -2043,22 +2049,25 @@ async def _execute_review_in_background(
                 return
 
             # Refresh full CI & PR timeline context before running DeepAgents
-            repo_api_base = normalize_github_api_base(
-                repo.forge_api_base_url or container.settings.forge_api_base_url
+            repo_api_base = resolve_repo_api_base(
+                repo, default_github_api_base=container.settings.forge_api_base_url
             )
-            repo_web_base = derive_forge_web_base(repo_api_base)
-            if is_live_forge_pr_url(pr.html_url, api_base_url=repo_api_base):
+            repo_web_base = resolve_repo_web_base(
+                repo, default_github_api_base=container.settings.forge_api_base_url
+            )
+            if is_live_forge_pr_url(
+                pr.html_url, api_base_url=repo_api_base, forge_type=repo.forge_type
+            ):
                 try:
                     snap, ci_summary, timeline_data, fetched_diff = (
-                        await fetch_pull_request_full_context(
-                            repo.owner,
-                            repo.name,
+                        await fetch_forge_pull_full_context(
+                            repo,
                             pr.pr_number,
                             access_token=user_github_token,
                             include_diff=(not bool(run.raw_diff) or len(run.raw_diff) == 150_000),
-                            request_timeout=12.0,
-                            api_base=repo_api_base,
+                            default_github_api_base=container.settings.forge_api_base_url,
                             ca_bundle=container.settings.forge_ca_bundle or None,
+                            request_timeout=12.0,
                         )
                     )
                     pr.ci_status = str(ci_summary.get("overall") or pr.ci_status)
@@ -2085,14 +2094,11 @@ async def _execute_review_in_background(
                 if t_setting and t_setting.encrypted_sub2api_key
                 else None
             )
-            gw = (
-                GitHubGateway(
-                    user_github_token,
-                    api_base=repo_api_base,
-                    ca_bundle=container.settings.forge_ca_bundle or None,
-                )
-                if (user_github_token and not user_github_token.startswith("gho_demo_"))
-                else None
+            gw = build_forge_client(
+                repo,
+                access_token=user_github_token,
+                default_github_api_base=container.settings.forge_api_base_url,
+                ca_bundle=container.settings.forge_ca_bundle or None,
             )
             try:
                 await container.orchestrator.execute_review_run(
@@ -2228,19 +2234,27 @@ async def start_or_rereview_pull_request(
             detail=gates["re_review_gate_reason"],
         )
 
-    # Fetch live diff from GitHub using user's own token (or public diff URL) if not cached yet
+    # Fetch live diff from forge using user's own token (or public diff URL) if not cached yet
     raw_diff = pr.raw_diff_cache
     if not raw_diff:
-        gw = await get_optional_github_gateway(user, container, session)
+        own_forge_tok = await get_user_own_decrypted_forge_token(user, repo, container, session)
+        gw = build_forge_client(
+            repo,
+            access_token=own_forge_tok,
+            default_github_api_base=container.settings.forge_api_base_url,
+            ca_bundle=container.settings.forge_ca_bundle or None,
+        )
         if gw is not None:
             try:
                 async with gw:
                     raw_diff = await gw.get_pull_diff(repo.owner, repo.name, pr.pr_number)
                     pr.raw_diff_cache = raw_diff
             except Exception as exc:
-                logger.debug("GitHub gateway diff fetch skipped for #%s: %s", pr.pr_number, exc)
+                logger.debug("Forge gateway diff fetch skipped for #%s: %s", pr.pr_number, exc)
         if not raw_diff and is_live_forge_pr_url(
-            pr.html_url, api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url
+            pr.html_url,
+            api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url,
+            forge_type=repo.forge_type,
         ):
             import httpx
 
@@ -2295,7 +2309,7 @@ async def start_or_rereview_pull_request(
     await session.flush()
 
     if run_async:
-        own_tok = await get_user_own_decrypted_github_token(user, container, session)
+        own_tok = await get_user_own_decrypted_forge_token(user, repo, container, session)
         await session.commit()
         task = asyncio.create_task(
             _execute_review_in_background(
@@ -2326,20 +2340,18 @@ async def start_or_rereview_pull_request(
     )
 
     try:
-        own_tok_sync = await get_user_own_decrypted_github_token(user, container, session)
-        repo_api_base_sync = normalize_github_api_base(
-            repo.forge_api_base_url or container.settings.forge_api_base_url
+        own_tok_sync = await get_user_own_decrypted_forge_token(user, repo, container, session)
+        repo_web_base_sync = resolve_repo_web_base(
+            repo, default_github_api_base=container.settings.forge_api_base_url
         )
-        repo_web_base_sync = derive_forge_web_base(repo_api_base_sync)
-        gw = (
-            GitHubGateway(
-                own_tok_sync,
-                api_base=repo_api_base_sync,
-                ca_bundle=container.settings.forge_ca_bundle or None,
-            )
-            if (own_tok_sync and not own_tok_sync.startswith("gho_demo_"))
-            else await get_optional_github_gateway(user, container, session)
+        gw = build_forge_client(
+            repo,
+            access_token=own_tok_sync,
+            default_github_api_base=container.settings.forge_api_base_url,
+            ca_bundle=container.settings.forge_ca_bundle or None,
         )
+        if gw is None and (repo.forge_type or "github").strip().lower() != "gitlab":
+            gw = await get_optional_github_gateway(user, container, session)
         try:
             await container.orchestrator.execute_review_run(
                 session,
@@ -3055,14 +3067,15 @@ async def refresh_pull_request_from_github(
     if not can_access_pr_for_user(user, repo, pr.author_login):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问他人 PR。")
 
-    user_token = await get_user_own_decrypted_github_token(user, container, session)
+    user_token = await get_user_own_decrypted_forge_token(user, repo, container, session)
     try:
-        snap, ci_summary, timeline_data, raw_diff = await fetch_pull_request_full_context(
-            repo.owner,
-            repo.name,
+        snap, ci_summary, timeline_data, raw_diff = await fetch_forge_pull_full_context(
+            repo,
             pr.pr_number,
             access_token=user_token,
             include_diff=True,
+            default_github_api_base=container.settings.forge_api_base_url,
+            ca_bundle=container.settings.forge_ca_bundle or None,
             request_timeout=12.0,
         )
         was_draft = bool(pr.draft)
@@ -3268,9 +3281,11 @@ async def generate_pr_conflict_resolution_draft(
         else None
     )
 
-    user_token = await get_user_own_decrypted_github_token(user, container, session, prefer_pat=True)
-    web_base = derive_forge_web_base(
-        repo.forge_api_base_url or container.settings.forge_api_base_url
+    user_token = await get_user_own_decrypted_forge_token(
+        user, repo, container, session, prefer_pat=True
+    )
+    web_base = resolve_repo_web_base(
+        repo, default_github_api_base=container.settings.forge_api_base_url
     )
     try:
         draft_res = await generate_semantic_conflict_draft(
@@ -3289,6 +3304,7 @@ async def generate_pr_conflict_resolution_draft(
             ca_bundle=container.settings.forge_ca_bundle or None,
             sandbox_mode=repo.sandbox_mode or "auto",
             sandbox_image_override=repo.sandbox_image_override,
+            forge_type=repo.forge_type or "github",
         )
     except Exception as exc:
         logger.exception("Conflict draft generation failed for %s#%d", repo.full_name, pr.pr_number)
@@ -3428,13 +3444,13 @@ async def push_pr_conflict_draft_to_branch(
             ),
         )
 
-    own_token = await get_user_own_decrypted_github_token(
-        user, container, session, prefer_pat=True
+    own_token = await get_user_own_decrypted_forge_token(
+        user, repo, container, session, prefer_pat=True
     )
     if not own_token or own_token.startswith("gho_demo_"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="请先在左下角个人菜单绑定你本人的 GitHub Classic PAT（勾选 public_repo）后再推送至 PR 分支。",
+            detail="请先在左下角个人菜单绑定你本人的 Forge PAT 后再推送至 PR 分支。",
         )
 
     async with PUBLISH_ARBITER.hold(
@@ -3465,8 +3481,8 @@ async def push_pr_conflict_draft_to_branch(
                 detail=f"该冲突消解草案已由 @{conflict.pushed_by_login or user.github_login} 推送至 PR 分支（{conflict.pushed_commit_sha or ''}），请勿重复提交。",
             )
 
-        web_base = derive_forge_web_base(
-            repo.forge_api_base_url or container.settings.forge_api_base_url
+        web_base = resolve_repo_web_base(
+            repo, default_github_api_base=container.settings.forge_api_base_url
         )
         try:
             new_sha = await push_conflict_draft_to_pr_branch(
@@ -3485,6 +3501,7 @@ async def push_pr_conflict_draft_to_branch(
                 actor_access_token=own_token,
                 forge_api_base_url=repo.forge_api_base_url or container.settings.forge_api_base_url,
                 ca_bundle=container.settings.forge_ca_bundle or None,
+                forge_type=repo.forge_type or "github",
             )
         except Exception as exc:
             msg = str(exc)

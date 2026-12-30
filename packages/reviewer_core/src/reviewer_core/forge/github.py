@@ -66,11 +66,21 @@ def build_httpx_ssl_verify(ca_bundle: str | None) -> ssl.SSLContext | bool:
     return ssl.create_default_context(cafile=str(p))
 
 
-def is_live_forge_pr_url(html_url: str | None, *, api_base_url: str | None = None) -> bool:
-    """Return True if `html_url` points to a real GitHub.com or GHES pull request (not demo/empty)."""
+def is_live_forge_pr_url(
+    html_url: str | None,
+    *,
+    api_base_url: str | None = None,
+    forge_type: str | None = None,
+) -> bool:
+    """Return True if `html_url` points to a real GitHub/GHES PR or GitLab MR (not demo/empty)."""
     url = (html_url or "").strip()
     if not url or not url.startswith(("https://", "http://")):
         return False
+    if (forge_type or "").strip().lower() == "gitlab" or "/-/merge_requests/" in url:
+        from reviewer_core.forge.gitlab import derive_gitlab_web_base
+
+        gl_base = derive_gitlab_web_base(api_base_url).rstrip("/")
+        return url.startswith("https://gitlab.com/") or url.startswith(f"{gl_base}/")
     web_base = derive_forge_web_base(api_base_url).rstrip("/")
     return url.startswith("https://github.com/") or url.startswith(f"{web_base}/")
 

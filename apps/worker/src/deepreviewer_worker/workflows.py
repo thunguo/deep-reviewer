@@ -22,12 +22,18 @@ from reviewer_core.agent import (
 )
 from reviewer_core.config import Settings
 from reviewer_core.forge import build_httpx_ssl_verify, normalize_github_api_base
+from reviewer_core.forge.dispatch import (
+    build_forge_client,
+    fetch_forge_pull_full_context,
+    is_gitlab_repo,
+    resolve_repo_api_base,
+)
+from reviewer_core.forge.gitlab import GitLabForgeProvider
 from reviewer_core.github_gateway import (
     GitHubGateway,
     NoMergeGuardTransport,
     PullRequestSnapshot,
     fetch_public_or_authed_open_pulls,
-    fetch_pull_request_full_context,
 )
 from reviewer_core.notifications import (
     NotificationDispatcher,
@@ -73,7 +79,7 @@ class PatrolService:
         session: AsyncSession,
         *,
         repository: Repository,
-        github_gateway: GitHubGateway | None = None,
+        github_gateway: GitHubGateway | GitLabForgeProvider | None = None,
         mock_prs: list[PullRequestSnapshot] | None = None,
     ) -> PatrolReport:
         profile_row = (
@@ -99,6 +105,10 @@ class PatrolService:
         prs: list[PullRequestSnapshot] = []
         if mock_prs is not None:
             prs = mock_prs
+        elif isinstance(github_gateway, GitLabForgeProvider) or (
+            github_gateway is not None and is_gitlab_repo(repository)
+        ):
+            prs = await github_gateway.list_open_pulls(repository.owner, repository.name, per_page=50)
         elif github_gateway is not None:
             # Prefer GraphQL open-PR scan so real `mergeable=CONFLICTING` & CI rollup are populated in 1 call
             gh_token = github_gateway._client.headers.get("Authorization", "").replace("Bearer ", "").strip()
@@ -386,8 +396,8 @@ class StaggeredPRMergePoller:
         closed_prs: list[str] = []
         rate_limit_stopped = False
 
-        # Cache decrypted tokens per tenant_id for this poll cycle
-        token_cache: dict[str, str | None] = {}
+        # Cache decrypted tokens per `(tenant_id, forge_type)` for this poll cycle
+        token_cache: dict[tuple[str, str], str | None] = {}
 
         for idx, ((repo_id, pr_number), workspaces) in enumerate(grouped.items()):
             repo = repos.get(repo_id)
@@ -398,19 +408,53 @@ class StaggeredPRMergePoller:
                 jitter = random.uniform(0.0, min(3.0, effective_stagger * 0.2))  # noqa: S311
                 await asyncio.sleep(effective_stagger + jitter)
 
-            if repo.tenant_id not in token_cache:
-                token_cache[repo.tenant_id] = await resolve_best_repo_github_token(
+            tok_key = (repo.tenant_id, (repo.forge_type or "github").strip().lower())
+            if tok_key not in token_cache:
+                token_cache[tok_key] = await resolve_best_repo_github_token(
                     session, self.cipher, repo
                 )
 
-            status_kind, data, remaining = await self._fetch_pr_state(
-                owner=repo.owner,
-                repo=repo.name,
-                pr_number=pr_number,
-                access_token=token_cache[repo.tenant_id],
-                client=http_client,
-                api_base=repo.forge_api_base_url,
-            )
+            status_kind: str
+            data: dict[str, Any] | None
+            remaining: int | None
+            if is_gitlab_repo(repo):
+                gl_tok = token_cache[tok_key]
+                if not gl_tok:
+                    continue
+                try:
+                    async with GitLabForgeProvider(
+                        gl_tok,
+                        api_base_url=resolve_repo_api_base(repo),
+                    ) as gl:
+                        snap = await gl.get_pull_request(repo.owner, repo.name, pr_number)
+                    status_kind = "ok"
+                    data = {
+                        "merged": snap.merged,
+                        "merged_at": snap.merged_at,
+                        "state": snap.state,
+                        "merged_by": {"login": snap.merged_by} if snap.merged_by else None,
+                        "head": {"sha": snap.head_sha},
+                        "mergeable": snap.mergeable,
+                        "mergeable_state": snap.mergeable_state,
+                    }
+                    remaining = None
+                except Exception as gl_exc:
+                    logger.debug(
+                        "GitLab MR merge poll failed for %s!%d: %s",
+                        repo.full_name,
+                        pr_number,
+                        gl_exc,
+                    )
+                    status_kind, data, remaining = "error", None, None
+            else:
+                status_kind, data, remaining = await self._fetch_pr_state(
+                    owner=repo.owner,
+                    repo=repo.name,
+                    pr_number=pr_number,
+                    access_token=token_cache[tok_key],
+                    client=http_client,
+                    api_base=repo.forge_api_base_url,
+                )
             checked_count += 1
 
             if status_kind == "rate_limited":
@@ -532,10 +576,15 @@ class DBOSRuntimeController:
                     token = await resolve_best_repo_github_token(session, cipher, repo)
                     if not token:
                         continue
-                    repo_api_base = normalize_github_api_base(
-                        repo.forge_api_base_url or self.settings.forge_api_base_url
+                    gw = build_forge_client(
+                        repo,
+                        access_token=token,
+                        default_github_api_base=self.settings.forge_api_base_url,
+                        ca_bundle=ca_bundle,
                     )
-                    async with GitHubGateway(token, api_base=repo_api_base, ca_bundle=ca_bundle) as gw:
+                    if gw is None:
+                        continue
+                    async with gw:
                         await patrol_service.run_patrol_for_repo(session, repository=repo, github_gateway=gw)
                         count += 1
             logger.info("DBOS daily PR patrol ran at %s; scanned %d repos", scheduled_time, count)
@@ -584,15 +633,13 @@ class DBOSRuntimeController:
             ca_bundle = self.settings.forge_ca_bundle or None
             async with db.session() as session:
                 repos = list((await session.execute(select(Repository))).scalars().all())
-                repo_tasks: list[tuple[str, str, str, str | None, str]] = []
+                repo_tasks: list[tuple[Repository, str | None]] = []
                 for repo in repos:
                     tok = await resolve_best_repo_github_token(session, cipher, repo)
-                    repo_api_base = normalize_github_api_base(
-                        repo.forge_api_base_url or self.settings.forge_api_base_url
-                    )
-                    repo_tasks.append((repo.id, repo.owner, repo.name, tok, repo_api_base))
+                    repo_tasks.append((repo, tok))
 
-            for repo_id, owner, name, tok, repo_api_base in repo_tasks:
+            for repo_obj, tok in repo_tasks:
+                repo_id, owner, name = repo_obj.id, repo_obj.owner, repo_obj.name
                 async with db.session() as sess:
                     open_prs = list(
                         (
@@ -617,15 +664,14 @@ class DBOSRuntimeController:
                     if idx > 0:
                         await asyncio.sleep(4.0 + random.uniform(0.0, 2.0))  # noqa: S311
                     try:
-                        snap, ci_sum, tl_data, fetched_diff = await fetch_pull_request_full_context(
-                            owner,
-                            name,
+                        snap, ci_sum, tl_data, fetched_diff = await fetch_forge_pull_full_context(
+                            repo_obj,
                             pr_num,
                             access_token=tok,
                             include_diff=False,
-                            request_timeout=12.0,
-                            api_base=repo_api_base,
+                            default_github_api_base=self.settings.forge_api_base_url,
                             ca_bundle=ca_bundle,
+                            request_timeout=12.0,
                         )
                         new_sha = snap.head_sha or head_sha
                         merged_ci = preserve_fresh_diagnosis(ci_sum, old_ci, head_sha=new_sha)

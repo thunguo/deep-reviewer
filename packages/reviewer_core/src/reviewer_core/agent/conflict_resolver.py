@@ -102,15 +102,17 @@ def _prepare_conflict_merge_worktree(
     worktree_dir: Path,
     access_token: str | None = None,
     ca_bundle: str | None = None,
+    forge_type: str = "github",
 ) -> dict[str, Any]:
-    """Fetch latest base + PR head using zero-leak ephemeral auth, checkout PR head into `worktree_dir`, and run `git merge --no-commit --no-ff`."""
+    """Fetch latest base + PR/MR head using zero-leak ephemeral auth, checkout head into `worktree_dir`, and run `git merge --no-commit --no-ff`."""
     mirror = git_manager.ensure_mirror(
         repo_full_name,
         repo_url,
         access_token=access_token,
         ca_bundle=ca_bundle,
+        forge_type=forge_type,
     )
-    auth_args = build_ephemeral_git_auth_args(repo_url, access_token)
+    auth_args = build_ephemeral_git_auth_args(repo_url, access_token, forge_type=forge_type)
 
     _run_git(
         ["fetch", "origin", f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"],
@@ -120,8 +122,13 @@ def _prepare_conflict_merge_worktree(
         ca_bundle=ca_bundle,
     )
     pr_ref = f"refs/remotes/origin/pr/{pr_number}"
+    remote_pr_ref = (
+        f"refs/merge-requests/{pr_number}/head"
+        if (forge_type or "github").strip().lower() == "gitlab"
+        else f"refs/pull/{pr_number}/head"
+    )
     _run_git(
-        ["fetch", "origin", f"+refs/pull/{pr_number}/head:{pr_ref}"],
+        ["fetch", "origin", f"+{remote_pr_ref}:{pr_ref}"],
         cwd=mirror,
         check=True,
         auth_args=auth_args,
@@ -344,8 +351,9 @@ async def generate_semantic_conflict_draft(
     ca_bundle: str | None = None,
     sandbox_mode: str = "auto",
     sandbox_image_override: str | None = None,
+    forge_type: str = "github",
 ) -> SemanticConflictDraftResult:
-    """Resolve PR vs latest base_branch conflicts semantically in an isolated temp worktree and return a verified DRAFT (never pushes)."""
+    """Resolve PR/MR vs latest base_branch conflicts semantically in an isolated temp worktree and return a verified DRAFT (never pushes)."""
     tmp_root = Path(tempfile.mkdtemp(prefix=f"dr-conflict-pr{pr_number}-"))
     worktree_dir = tmp_root / "repo"
     mirror: Path | None = None
@@ -361,6 +369,7 @@ async def generate_semantic_conflict_draft(
             worktree_dir=worktree_dir,
             access_token=access_token,
             ca_bundle=ca_bundle,
+            forge_type=forge_type,
         )
         mirror = prep["mirror"]
         base_sha: str = prep["base_sha"]
@@ -522,8 +531,9 @@ async def push_conflict_draft_to_pr_branch(
     actor_access_token: str,
     forge_api_base_url: str | None = None,
     ca_bundle: str | None = None,
+    forge_type: str = "github",
 ) -> str:
-    """Human-confirmed push of a reviewed conflict-resolution merge commit strictly onto the PR's head branch (GHES & zero-leak header safe)."""
+    """Human-confirmed push of a reviewed conflict-resolution merge commit strictly onto the PR/MR head branch (GHES/GitLab & zero-leak header safe)."""
     if not head_repo_full_name or not head_branch:
         raise RuntimeError("Missing PR head repository metadata; please refresh the PR and retry.")
     if head_repo_full_name.lower() == base_repo_full_name.lower():
@@ -532,7 +542,7 @@ async def push_conflict_draft_to_pr_branch(
             raise RuntimeError("Safety guard: direct push to target base branch is forbidden.")
     if not actor_access_token or actor_access_token.startswith("gho_demo_"):
         raise RuntimeError(
-            "A real personal GitHub Classic PAT is required to push conflict resolution commits."
+            "A real personal forge PAT is required to push conflict resolution commits."
         )
 
     tmp_root = Path(tempfile.mkdtemp(prefix=f"dr-push-pr{pr_number}-"))
@@ -550,6 +560,7 @@ async def push_conflict_draft_to_pr_branch(
             worktree_dir=worktree_dir,
             access_token=actor_access_token,
             ca_bundle=ca_bundle,
+            forge_type=forge_type,
         )
         mirror = prep["mirror"]
         if head_sha and prep["head_sha"] != head_sha:
@@ -598,10 +609,17 @@ async def push_conflict_draft_to_pr_branch(
             await asyncio.to_thread(_run_git, ["rev-parse", "HEAD"], cwd=worktree_dir)
         ).stdout.strip()
 
-        # Zero-leak ephemeral HTTP header push supporting both github.com and GHES!
-        web_base = derive_forge_web_base(forge_api_base_url)
+        # Zero-leak ephemeral HTTP header push supporting github.com, GHES, and GitLab!
+        if (forge_type or "github").strip().lower() == "gitlab":
+            from reviewer_core.forge.gitlab import derive_gitlab_web_base
+
+            web_base = derive_gitlab_web_base(forge_api_base_url)
+        else:
+            web_base = derive_forge_web_base(forge_api_base_url)
         push_url = f"{web_base}/{head_repo_full_name}.git"
-        push_auth_args = build_ephemeral_git_auth_args(push_url, actor_access_token)
+        push_auth_args = build_ephemeral_git_auth_args(
+            push_url, actor_access_token, forge_type=forge_type
+        )
         push_proc = await asyncio.to_thread(
             _run_git,
             ["push", push_url, f"HEAD:refs/heads/{head_branch}"],

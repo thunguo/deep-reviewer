@@ -116,9 +116,9 @@ else
   echo "    Sandbox image already present (pass --rebuild-sandbox to rebuild)."
 fi
 
-echo "==> [4/6] Syncing Python 3.12 virtualenv & running Alembic migrations"
+echo "==> [4/6] Syncing Python 3.12 virtualenv & running safe Alembic migrations"
 uv sync --python 3.12 --no-dev
-.venv/bin/alembic upgrade head
+.venv/bin/python scripts/safe_migrate.py
 
 if [[ "$SKIP_WEB_BUILD" != "true" ]]; then
   echo "==> [5/6] Building Next.js production bundle (NEXT_PUBLIC_API_BASE_URL=${API_BASE_URL})"

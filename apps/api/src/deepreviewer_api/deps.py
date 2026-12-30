@@ -270,6 +270,23 @@ async def get_user_own_decrypted_gitlab_token(
     return (pat or None), (cred.gitlab_base_url or None)
 
 
+async def get_user_own_decrypted_forge_token(
+    user: User,
+    repo: Repository,
+    container: AppContainer,
+    session: AsyncSession,
+    *,
+    prefer_pat: bool = False,
+) -> str | None:
+    """Return `user`'s own decrypted GitHub or GitLab token matching `repo.forge_type`."""
+    if (repo.forge_type or "github").strip().lower() == "gitlab":
+        gl_token, _ = await get_user_own_decrypted_gitlab_token(user, container, session)
+        return gl_token
+    return await get_user_own_decrypted_github_token(
+        user, container, session, prefer_pat=prefer_pat
+    )
+
+
 async def get_optional_forge_provider(
     user: User,
     repo: Repository,

@@ -150,10 +150,11 @@ class GitMirrorWorktreeManager:
         *,
         access_token: str | None = None,
         ca_bundle: str | None = None,
+        forge_type: str = "github",
     ) -> Path:
-        """Clone or fetch the latest bare mirror for a repository (public, private HTTPS, GHES, or local path)."""
+        """Clone or fetch the latest bare mirror for a repository (public, private HTTPS, GHES, GitLab, or local path)."""
         mirror_path = self.mirror_root / f"{_sanitize_key(repo_full_name)}.git"
-        auth_args = build_ephemeral_git_auth_args(repo_url, access_token)
+        auth_args = build_ephemeral_git_auth_args(repo_url, access_token, forge_type=forge_type)
         if not mirror_path.exists():
             logger.info("Cloning bare mirror for %s from %s", repo_full_name, repo_url)
             self._run_git(
@@ -181,11 +182,21 @@ class GitMirrorWorktreeManager:
         repo_url: str = "",
         access_token: str | None = None,
         ca_bundle: str | None = None,
+        forge_type: str = "github",
     ) -> str:
-        """Fetch a GitHub/GHES PR ref (or local branch ref) into the mirror and return its commit SHA."""
+        """Fetch a GitHub/GHES PR ref or GitLab MR ref (or local branch ref) into the mirror and return its commit SHA."""
         target_local = f"refs/pr/{pr_number}"
-        src_ref = pr_ref or f"refs/pull/{pr_number}/head"
-        auth_args = build_ephemeral_git_auth_args(repo_url, access_token) if repo_url else []
+        default_ref = (
+            f"refs/merge-requests/{pr_number}/head"
+            if (forge_type or "github").strip().lower() == "gitlab"
+            else f"refs/pull/{pr_number}/head"
+        )
+        src_ref = pr_ref or default_ref
+        auth_args = (
+            build_ephemeral_git_auth_args(repo_url, access_token, forge_type=forge_type)
+            if repo_url
+            else []
+        )
         proc = self._run_git(
             ["fetch", "origin", f"+{src_ref}:{target_local}"],
             cwd=mirror_path,
@@ -225,13 +236,15 @@ class GitMirrorWorktreeManager:
         pr_ref: str | None = None,
         access_token: str | None = None,
         ca_bundle: str | None = None,
+        forge_type: str = "github",
     ) -> MergePreparationResult:
-        """Sync latest base branch, create isolated worktree, and trial-merge PR onto latest base."""
+        """Sync latest base branch, create isolated worktree, and trial-merge PR/MR onto latest base."""
         mirror_path = self.ensure_mirror(
             repo_full_name,
             repo_url,
             access_token=access_token,
             ca_bundle=ca_bundle,
+            forge_type=forge_type,
         )
         base_sha = self._run_git(
             ["rev-parse", "--verify", f"refs/heads/{base_branch}"], cwd=mirror_path
@@ -244,6 +257,7 @@ class GitMirrorWorktreeManager:
             repo_url=repo_url,
             access_token=access_token,
             ca_bundle=ca_bundle,
+            forge_type=forge_type,
         )
 
         worktree_path = self.workspace_root / f"ws-{_sanitize_key(workspace_id)}" / "repo"
@@ -299,9 +313,10 @@ class GitMirrorWorktreeManager:
         pr_ref: str | None = None,
         access_token: str | None = None,
         ca_bundle: str | None = None,
+        forge_type: str = "github",
     ) -> MergePreparationResult:
-        """Refresh a reactivated worktree with latest base branch and PR head while keeping build caches."""
-        auth_args = build_ephemeral_git_auth_args(repo_url, access_token)
+        """Refresh a reactivated worktree with latest base branch and PR/MR head while keeping build caches."""
+        auth_args = build_ephemeral_git_auth_args(repo_url, access_token, forge_type=forge_type)
         self._run_git(["remote", "set-url", "origin", repo_url], cwd=mirror_path)
         self._run_git(
             ["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"],
@@ -320,6 +335,7 @@ class GitMirrorWorktreeManager:
             repo_url=repo_url,
             access_token=access_token,
             ca_bundle=ca_bundle,
+            forge_type=forge_type,
         )
 
         self._run_git(["merge", "--abort"], cwd=worktree_path, check=False)

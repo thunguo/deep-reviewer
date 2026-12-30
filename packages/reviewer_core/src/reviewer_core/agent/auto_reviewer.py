@@ -19,15 +19,19 @@ from reviewer_core.agent.deep_reviewer import (
 )
 from reviewer_core.config import Settings
 from reviewer_core.forge import (
-    derive_forge_web_base,
     is_live_forge_pr_url,
-    normalize_github_api_base,
+)
+from reviewer_core.forge.dispatch import (
+    build_forge_client,
+    fetch_forge_open_pulls,
+    fetch_forge_pull_full_context,
+    fetch_forge_single_pull,
+    is_gitlab_repo,
+    resolve_repo_api_base,
+    resolve_repo_web_base,
 )
 from reviewer_core.github_gateway import (
-    GitHubGateway,
     PullRequestSnapshot,
-    fetch_public_or_authed_open_pulls,
-    fetch_pull_request_full_context,
     fetch_single_pull_state_summary,
 )
 from reviewer_core.notifications import (
@@ -68,7 +72,47 @@ async def resolve_best_repo_github_token(
     cipher: TokenCipher,
     repo: Repository,
 ) -> str | None:
-    """Resolve the best live GitHub token for background polling (prefers Classic PAT over OAuth token)."""
+    """Resolve the best live forge token for background polling (GitLab PAT for GitLab repos; GitHub Classic PAT/OAuth for GitHub repos)."""
+    if is_gitlab_repo(repo):
+        tenant_cred = (
+            await session.execute(
+                select(GitHubCredential).where(GitHubCredential.user_id == repo.tenant_id)
+            )
+        ).scalar_one_or_none()
+
+        def _extract_gitlab_token(cred: GitHubCredential | None, user_id: str) -> str | None:
+            if cred is None or not cred.encrypted_gitlab_pat_token:
+                return None
+            try:
+                pat = cipher.decrypt(
+                    cred.encrypted_gitlab_pat_token, associated_data=f"gitlab:{user_id}"
+                )
+                return pat or None
+            except Exception as exc:
+                logger.debug("Failed to decrypt GitLab PAT for user %s: %s", user_id, exc)
+                return None
+
+        token = _extract_gitlab_token(tenant_cred, repo.tenant_id)
+        if token:
+            return token
+        rows = (
+            await session.execute(
+                select(GitHubCredential, User.id)
+                .join(User, User.id == GitHubCredential.user_id)
+                .where(
+                    User.role.in_(["admin", "maintainer"]),
+                    GitHubCredential.encrypted_gitlab_pat_token.is_not(None),
+                )
+                .order_by(GitHubCredential.updated_at.desc())
+                .limit(5)
+            )
+        ).all()
+        for cred, uid in rows:
+            fallback_tok = _extract_gitlab_token(cred, uid)
+            if fallback_tok:
+                return fallback_tok
+        return None
+
     tenant_cred = (
         await session.execute(
             select(GitHubCredential).where(GitHubCredential.user_id == repo.tenant_id)
@@ -217,13 +261,22 @@ async def reconcile_closed_or_merged_prs(
         if idx > 0:
             await asyncio.sleep(0.35)
         try:
-            snap = await fetch_single_pull_state_summary(
-                repo.owner,
-                repo.name,
-                pr_rec.pr_number,
-                access_token=access_token,
-                request_timeout=10.0,
-            )
+            snap: PullRequestSnapshot | None
+            if is_gitlab_repo(repo):
+                snap = await fetch_forge_single_pull(
+                    repo,
+                    pr_rec.pr_number,
+                    access_token=access_token,
+                    request_timeout=10.0,
+                )
+            else:
+                snap = await fetch_single_pull_state_summary(
+                    repo.owner,
+                    repo.name,
+                    pr_rec.pr_number,
+                    access_token=access_token,
+                    request_timeout=10.0,
+                )
             checked += 1
             if snap is None:
                 continue
@@ -267,9 +320,8 @@ async def sync_open_prs_for_repository(
     """Sync live open PRs (including new PRs, new commits, AND PRs merged/closed on GitHub)."""
     per_page = 100
     max_pages = 5
-    snaps = await fetch_public_or_authed_open_pulls(
-        repo.owner,
-        repo.name,
+    snaps = await fetch_forge_open_pulls(
+        repo,
         access_token=access_token,
         per_page=per_page,
         max_pages=max_pages,
@@ -595,22 +647,23 @@ async def run_proactive_auto_review_batch(
                         continue
 
                     # Refresh full CI + timeline + diff right before reviewing
-                    repo_api_base = normalize_github_api_base(
-                        repo_row.forge_api_base_url or settings.forge_api_base_url
+                    repo_api_base = resolve_repo_api_base(
+                        repo_row, default_github_api_base=settings.forge_api_base_url
                     )
                     if tok and is_live_forge_pr_url(
-                        pr_item.html_url, api_base_url=repo_api_base
+                        pr_item.html_url,
+                        api_base_url=repo_api_base,
+                        forge_type=repo_row.forge_type,
                     ):
                         try:
-                            snap, ci_sum, tl_data, raw_diff = await fetch_pull_request_full_context(
-                                repo_row.owner,
-                                repo_row.name,
+                            snap, ci_sum, tl_data, raw_diff = await fetch_forge_pull_full_context(
+                                repo_row,
                                 pr_item.pr_number,
                                 access_token=tok,
                                 include_diff=True,
-                                request_timeout=15.0,
-                                api_base=repo_api_base,
+                                default_github_api_base=settings.forge_api_base_url,
                                 ca_bundle=settings.forge_ca_bundle or None,
+                                request_timeout=15.0,
                             )
                             merged_ci = preserve_fresh_diagnosis(
                                 ci_sum, pr_item.ci_summary_json, head_sha=snap.head_sha or pr_item.head_sha
@@ -696,18 +749,14 @@ async def run_proactive_auto_review_batch(
                         (t_setting.model_overrides_json if t_setting and t_setting.model_overrides_json else None)
                         or (inst_row.model_overrides_json if inst_row else None)
                     )
-                    repo_api_base = normalize_github_api_base(
-                        repo_row.forge_api_base_url or settings.forge_api_base_url
+                    repo_web_base = resolve_repo_web_base(
+                        repo_row, default_github_api_base=settings.forge_api_base_url
                     )
-                    repo_web_base = derive_forge_web_base(repo_api_base)
-                    gw = (
-                        GitHubGateway(
-                            tok,
-                            api_base=repo_api_base,
-                            ca_bundle=settings.forge_ca_bundle or None,
-                        )
-                        if tok
-                        else None
+                    gw = build_forge_client(
+                        repo_row,
+                        access_token=tok,
+                        default_github_api_base=settings.forge_api_base_url,
+                        ca_bundle=settings.forge_ca_bundle or None,
                     )
                     try:
                         await orchestrator.execute_review_run(

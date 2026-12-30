@@ -41,8 +41,8 @@ if [ -z "${APP_SECRET_KEY:-}" ] || [ -z "${TOKEN_ENCRYPTION_KEY:-}" ]; then
 fi
 
 if [ "${RUN_DB_MIGRATIONS:-false}" = "true" ]; then
-  echo "[entrypoint] Running Alembic migrations..."
-  uv run --no-sync alembic upgrade head
+  echo "[entrypoint] Running safe Alembic migrations..."
+  uv run --no-sync python scripts/safe_migrate.py
 fi
 
 exec "$@"

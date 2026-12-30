@@ -70,8 +70,12 @@ class WorkspaceLifecycleService:
         sandbox_network_mode_override: str | None = None,
         git_access_token: str | None = None,
         ca_bundle: str | None = None,
+        forge_type: str | None = None,
     ) -> tuple[Workspace, SandboxHandle, MergePreparationResult]:
         """Activate a SUSPENDED workspace (warm resume) or provision/rehydrate a fresh one from latest base."""
+        resolved_forge_type = (
+            forge_type or getattr(repository, "forge_type", None) or "github"
+        ).strip().lower()
         stmt = (
             select(Workspace)
             .where(
@@ -101,6 +105,7 @@ class WorkspaceLifecycleService:
                     repo_url,
                     access_token=git_access_token,
                     ca_bundle=ca_bundle,
+                    forge_type=resolved_forge_type,
                 )
                 merge_res = await self.git_manager.async_existing_worktree(
                     mirror_path=mirror_path,
@@ -111,6 +116,7 @@ class WorkspaceLifecycleService:
                     pr_ref=pr_ref,
                     access_token=git_access_token,
                     ca_bundle=ca_bundle,
+                    forge_type=resolved_forge_type,
                 )
 
                 existing.status = WorkspaceStatus.ACTIVE.value
@@ -140,6 +146,7 @@ class WorkspaceLifecycleService:
                     repo_url,
                     access_token=git_access_token,
                     ca_bundle=ca_bundle,
+                    forge_type=resolved_forge_type,
                 )
                 merge_res = await self.git_manager.async_existing_worktree(
                     mirror_path=mirror_path,
@@ -150,6 +157,7 @@ class WorkspaceLifecycleService:
                     pr_ref=pr_ref,
                     access_token=git_access_token,
                     ca_bundle=ca_bundle,
+                    forge_type=resolved_forge_type,
                 )
                 existing.base_sha = merge_res.base_sha
                 existing.head_sha = merge_res.head_sha
@@ -184,6 +192,7 @@ class WorkspaceLifecycleService:
                 pr_ref=pr_ref,
                 access_token=git_access_token,
                 ca_bundle=ca_bundle,
+                forge_type=resolved_forge_type,
             )
 
             # Resolve 3-tier adaptive sandbox plan once worktree is checked out

@@ -83,7 +83,6 @@ from reviewer_core.agent.review_planner import (
 from reviewer_core.agent.schemas import FindingItem, SixDimensionScorecard
 from reviewer_core.config import Settings
 from reviewer_core.github_gateway import (
-    GitHubGateway,
     cap_unified_diff_cleanly,
     extract_go_symbols,
     find_enclosing_go_symbols,
@@ -971,7 +970,7 @@ class ReviewPipelineOrchestrator:
         repo_url: str,
         pr_ref: str | None = None,
         pr_labels: list[str] | None = None,
-        github_gateway: GitHubGateway | None = None,
+        github_gateway: Any | None = None,
         pr_timeline: dict[str, Any] | None = None,
         tenant_sub2api_url: str | None = None,
         tenant_sub2api_key: str | None = None,
@@ -1058,6 +1057,7 @@ class ReviewPipelineOrchestrator:
                 sandbox_network_mode_override=effective_net_mode,
                 git_access_token=effective_git_token,
                 ca_bundle=self.settings.forge_ca_bundle or None,
+                forge_type=getattr(repository, "forge_type", "github") or "github",
             )
 
             # SECURITY: Load `.deepreviewer/` and `AGENTS.md`/`CLAUDE.md` STRICTLY from trusted `base_sha`,
