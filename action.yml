@@ -1,0 +1,168 @@
+name: "DeepReviewer Code Audit"
+description: "Zero-server PR code review ($0 deterministic checks.yaml + detect-secrets + 5-lang AST + optional BYOK LLM) with SARIF 2.1.0 & Job Summary."
+author: "DeepReviewer"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  mode:
+    description: "Review mode: 'deterministic' ($0 static checks.yaml + secrets + AST, default) or 'llm' (adds BYOK LLM pass)."
+    required: false
+    default: "deterministic"
+  base-ref:
+    description: "Git base ref to diff against (defaults to PR base SHA or origin/<base_ref>)."
+    required: false
+    default: ""
+  fail-on:
+    description: "Minimum severity to fail the workflow step: p0 | p1 | p2 | none."
+    required: false
+    default: "p0"
+  preflight:
+    description: "Run local 5-language deterministic pre-flight compile/lint checks ('true' or 'false')."
+    required: false
+    default: "false"
+  sarif-file:
+    description: "Path to write SARIF 2.1.0 report for GitHub Code Scanning (leave empty to skip)."
+    required: false
+    default: "deepreviewer.sarif"
+  write-summary:
+    description: "Write Markdown audit report to $GITHUB_STEP_SUMMARY ('true' or 'false')."
+    required: false
+    default: "true"
+  provider:
+    description: "Optional LLM provider preset when mode='llm' (openai, anthropic, google_genai, deepseek, openrouter, ollama, custom)."
+    required: false
+    default: ""
+  tier:
+    description: "LLM routing tier when mode='llm' (economy | balanced | deep)."
+    required: false
+    default: "balanced"
+  base-url:
+    description: "Optional custom OpenAI-compatible LLM base URL."
+    required: false
+    default: ""
+  api-key:
+    description: "Optional LLM API key when mode='llm' (pass via GitHub Secrets)."
+    required: false
+    default: ""
+  lang:
+    description: "Review output language (auto | en | zh)."
+    required: false
+    default: "auto"
+
+outputs:
+  sarif-file:
+    description: "Generated SARIF 2.1.0 report file path."
+    value: ${{ steps.audit.outputs.sarif_file }}
+  verdict:
+    description: "DeepReviewer merge verdict (READY_TO_MERGE, NEEDS_AUTHOR_CHANGES, etc.)."
+    value: ${{ steps.audit.outputs.verdict }}
+  exit-code:
+    description: "Raw DeepReviewer CLI exit code before gating."
+    value: ${{ steps.audit.outputs.exit_code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up uv
+      uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: true
+
+    - name: Run DeepReviewer Audit
+      id: audit
+      shell: bash
+      env:
+        DR_MODE: ${{ inputs.mode }}
+        DR_BASE_REF: ${{ inputs.base-ref }}
+        DR_FAIL_ON: ${{ inputs.fail-on }}
+        DR_PREFLIGHT: ${{ inputs.preflight }}
+        DR_SARIF_FILE: ${{ inputs.sarif-file }}
+        DR_WRITE_SUMMARY: ${{ inputs.write-summary }}
+        DR_PROVIDER: ${{ inputs.provider }}
+        DR_TIER: ${{ inputs.tier }}
+        DR_BASE_URL: ${{ inputs.base-url }}
+        DR_API_KEY: ${{ inputs.api-key }}
+        DR_LANG: ${{ inputs.lang }}
+        GH_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        GH_PR_BASE_REF: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+
+        TARGET_REPO="$(pwd)"
+        uv sync --project "${GITHUB_ACTION_PATH}" --python 3.12 --no-dev --frozen
+
+        BASE_REF="${DR_BASE_REF}"
+        if [ -z "${BASE_REF}" ]; then
+          if [ -n "${GH_PR_BASE_SHA}" ] && git rev-parse --verify "${GH_PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+            BASE_REF="${GH_PR_BASE_SHA}"
+          elif [ -n "${GH_PR_BASE_REF}" ] && git rev-parse --verify "origin/${GH_PR_BASE_REF}^{commit}" >/dev/null 2>&1; then
+            BASE_REF="origin/${GH_PR_BASE_REF}"
+          else
+            BASE_REF="HEAD~1"
+          fi
+        fi
+
+        COMMON_ARGS=(
+          "--local"
+          "--path" "${TARGET_REPO}"
+          "--base" "${BASE_REF}"
+          "--fail-on" "${DR_FAIL_ON}"
+          "--lang" "${DR_LANG}"
+          "--tier" "${DR_TIER}"
+        )
+        if [ "${DR_MODE}" != "llm" ]; then
+          COMMON_ARGS+=("--no-llm")
+        fi
+        if [ "${DR_PREFLIGHT}" = "true" ]; then
+          COMMON_ARGS+=("--preflight")
+        fi
+        if [ -n "${DR_PROVIDER}" ]; then
+          COMMON_ARGS+=("--provider" "${DR_PROVIDER}")
+        fi
+        if [ -n "${DR_BASE_URL}" ]; then
+          COMMON_ARGS+=("--base-url" "${DR_BASE_URL}")
+        fi
+        if [ -n "${DR_API_KEY}" ]; then
+          COMMON_ARGS+=("--api-key" "${DR_API_KEY}")
+        fi
+
+        JSON_OUT="$(mktemp)"
+        set +e
+        uv run --project "${GITHUB_ACTION_PATH}" --no-sync deepreviewer review \
+          "${COMMON_ARGS[@]}" \
+          --format json \
+          --output "${JSON_OUT}"
+        RC=$?
+        set -e
+
+        VERDICT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict","UNKNOWN"))' "${JSON_OUT}" || echo "UNKNOWN")"
+        echo "verdict=${VERDICT}" >> "${GITHUB_OUTPUT}"
+        echo "exit_code=${RC}" >> "${GITHUB_OUTPUT}"
+
+        if [ -n "${DR_SARIF_FILE}" ]; then
+          set +e
+          uv run --project "${GITHUB_ACTION_PATH}" --no-sync deepreviewer review \
+            "${COMMON_ARGS[@]}" \
+            --fail-on none \
+            --format sarif \
+            --output "${DR_SARIF_FILE}" >/dev/null
+          set -e
+          echo "sarif_file=${DR_SARIF_FILE}" >> "${GITHUB_OUTPUT}"
+        else
+          echo "sarif_file=" >> "${GITHUB_OUTPUT}"
+        fi
+
+        if [ "${DR_WRITE_SUMMARY}" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          set +e
+          uv run --project "${GITHUB_ACTION_PATH}" --no-sync deepreviewer review \
+            "${COMMON_ARGS[@]}" \
+            --fail-on none \
+            --format markdown >> "${GITHUB_STEP_SUMMARY}"
+          set -e
+        fi
+
+        rm -f "${JSON_OUT}"
+        exit "${RC}"

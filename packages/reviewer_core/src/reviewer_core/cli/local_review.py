@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,11 +11,12 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from pack_sdk import PackRegistry
+from reviewer_core import __version__ as DEEPRV_VERSION
 from reviewer_core.agent.deep_reviewer import (
     FindingItem,
     compute_verdict_and_scorecard,
@@ -44,7 +46,7 @@ from reviewer_core.sandbox.preflight import (
 )
 from reviewer_core.sandbox.runtime import LocalWorktreeSandbox
 
-OutputFormat = Literal["terminal", "markdown", "json", "sarif"]
+OutputFormat = Literal["terminal", "markdown", "json", "sarif", "gitlab-codequality"]
 FailOnLevel = Literal["p0", "p1", "p2", "none"]
 
 _REMOTE_REPO_RE = re.compile(r"[:/]([^/:]+/[^/]+?)(?:\.git)?$")
@@ -476,8 +478,47 @@ def run_local_review(opts: LocalReviewOptions) -> LocalReviewResult:
             shutil.rmtree(trusted_tmp, ignore_errors=True)
 
 
+_GITLAB_CQ_SEVERITY: dict[str, str] = {
+    "P0": "blocker",
+    "P1": "major",
+    "P2": "minor",
+    "INFO": "info",
+}
+
+
+def render_gitlab_codequality(findings: list[FindingItem]) -> list[dict[str, Any]]:
+    """Render findings as a standard GitLab Code Quality JSON array (Code Climate subset)."""
+    entries: list[dict[str, Any]] = []
+    for f in findings:
+        path = (f.file_path or "").strip().lstrip("./") or "README.md"
+        begin_line = max(1, int(f.line_start or 1))
+        raw_fp = f"{f.rule_id}:{path}:{begin_line}:{f.title}"
+        fingerprint = hashlib.sha256(raw_fp.encode("utf-8")).hexdigest()
+        desc = f"[{f.severity}] {f.title}"
+        if f.body_markdown:
+            first_line = f.body_markdown.strip().splitlines()[0]
+            if first_line and first_line != f.title:
+                desc = f"{desc} — {first_line[:240]}"
+        entries.append(
+            {
+                "description": desc,
+                "check_name": f.rule_id,
+                "fingerprint": fingerprint,
+                "severity": _GITLAB_CQ_SEVERITY.get(str(f.severity).upper(), "minor"),
+                "location": {
+                    "path": path,
+                    "lines": {"begin": begin_line},
+                },
+            }
+        )
+    return entries
+
+
 def format_local_review_output(result: LocalReviewResult, output_format: OutputFormat) -> str:
-    """Format a `LocalReviewResult` into `terminal`, `markdown`, `json`, or `sarif` (SARIF 2.1.0)."""
+    """Format a `LocalReviewResult` into `terminal`, `markdown`, `json`, `sarif`, or `gitlab-codequality`."""
+    if output_format == "gitlab-codequality":
+        return json.dumps(render_gitlab_codequality(result.findings), indent=2, ensure_ascii=False) + "\n"
+
     if output_format == "sarif":
         sarif = render_sarif_2_1_0(
             result.findings,
@@ -549,7 +590,7 @@ def format_local_review_output(result: LocalReviewResult, output_format: OutputF
 
     # Default crisp terminal output
     lines = [
-        f"DeepReviewer v1.4 — {result.repo_full_name} ({result.diff_mode})",
+        f"DeepReviewer v{DEEPRV_VERSION} — {result.repo_full_name} ({result.diff_mode})",
         f"Pack: {result.pack_id} ({result.pack_source}) | Files: {len(result.changed_files)} | Verdict: {result.verdict}",
         f"Findings: P0={p0}  P1={p1}  P2={p2}  (total={len(result.findings)})",
     ]

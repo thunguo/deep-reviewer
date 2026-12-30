@@ -142,9 +142,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rev.add_argument(
         "--format",
-        choices=("terminal", "markdown", "json", "sarif"),
+        choices=("terminal", "markdown", "json", "sarif", "gitlab-codequality"),
         default="terminal",
-        help="Output format (default: terminal). Use `sarif` for GitHub Code Scanning (SARIF 2.1.0).",
+        help="Output format (default: terminal). Use `sarif` for GitHub Code Scanning or `gitlab-codequality` for GitLab MR widgets.",
     )
     rev.add_argument(
         "--output",

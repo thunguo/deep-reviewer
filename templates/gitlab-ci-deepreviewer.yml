@@ -1,0 +1,35 @@
+# Reusable GitLab CI template for zero-server DeepReviewer $0 PR/MR auditing.
+#
+# Usage in your repository's `.gitlab-ci.yml`:
+#   include:
+#     - remote: "https://raw.githubusercontent.com/thunguo/deep-reviewer/dev/templates/gitlab-ci-deepreviewer.yml"
+#
+# Renders `.deepreviewer/checks.yaml`, detect-secrets, and 5-language AST findings natively
+# inside GitLab's Merge Request Code Quality widget with zero webhooks and $0 LLM cost.
+
+deepreviewer_audit:
+  stage: test
+  image: ghcr.io/thunguo/deep-reviewer-api:latest
+  variables:
+    GIT_DEPTH: "0"
+    DEEPREVIEWER_FAIL_ON: "p0"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - git fetch origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" --depth=50 || true
+    - |
+      BASE_REF="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+      if ! git rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+        BASE_REF="HEAD~1"
+      fi
+      deepreviewer review --local \
+        --base "${BASE_REF}" \
+        --no-llm \
+        --fail-on "${DEEPREVIEWER_FAIL_ON}" \
+        --format gitlab-codequality \
+        --output gl-code-quality-report.json
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      codequality: gl-code-quality-report.json
