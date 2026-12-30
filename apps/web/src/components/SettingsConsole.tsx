@@ -5,17 +5,21 @@ import {
   Bell,
   BookOpen,
   Box,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
   Database,
   DollarSign,
   FolderGit2,
+  KeyRound,
   Layers,
   Plus,
   RefreshCw,
   Send,
   ShieldCheck,
+  Terminal,
   Trash2,
   Webhook,
   Zap,
@@ -29,6 +33,7 @@ import type {
   AuditLogItem,
   LLMProviderPresetItem,
   NotificationChannelItem,
+  PersonalApiTokenItem,
   RepositoryItem,
   SkillPackItem,
   TenantSettingsData,
@@ -131,6 +136,12 @@ export function SettingsConsole({
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditActionFilter, setAuditActionFilter] = useState("");
   const [auditLoading, setAuditLoading] = useState(false);
+  const [apiTokens, setApiTokens] = useState<PersonalApiTokenItem[]>([]);
+  const [newTokenName, setNewTokenName] = useState("");
+  const [newTokenExpiry, setNewTokenExpiry] = useState("");
+  const [tokenBusy, setTokenBusy] = useState<string | null>(null);
+  const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [dailyBudget, setDailyBudget] = useState("");
   const [monthlyBudget, setMonthlyBudget] = useState("");
   const [contributorLimit, setContributorLimit] = useState("3");
@@ -162,6 +173,15 @@ export function SettingsConsole({
     }
   }, []);
 
+  const loadApiTokens = useCallback(async () => {
+    try {
+      const res = await api.listApiTokens();
+      setApiTokens(res.tokens || []);
+    } catch {
+      // Ignore quietly if unauthenticated
+    }
+  }, []);
+
   useEffect(() => {
     api
       .listLLMPresets()
@@ -176,8 +196,76 @@ export function SettingsConsole({
   useEffect(() => {
     if (currentSection === "sandboxes") {
       void loadAuditLogs(auditActionFilter);
+      void loadApiTokens();
     }
-  }, [currentSection, auditActionFilter, loadAuditLogs]);
+  }, [currentSection, auditActionFilter, loadAuditLogs, loadApiTokens]);
+
+  async function handleCopyText(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      toast.success(t("settings.mcpCopied"));
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 2000);
+    } catch {
+      toast.error(t("toast.opFail", { err: "Clipboard unavailable" }));
+    }
+  }
+
+  async function handleCreateApiToken() {
+    if (!newTokenName.trim()) return;
+    setTokenBusy("create");
+    try {
+      const res = await api.createApiToken({
+        name: newTokenName.trim(),
+        expires_in_days: newTokenExpiry ? Number(newTokenExpiry) : null,
+      });
+      setRevealedToken(res.token);
+      setNewTokenName("");
+      toast.success(t("toast.apiTokenCreated"));
+      await loadApiTokens();
+      void loadAuditLogs(auditActionFilter);
+    } catch (err) {
+      toast.error(t("toast.opFail", { err: (err as Error).message }));
+    } finally {
+      setTokenBusy(null);
+    }
+  }
+
+  async function handleRevokeApiToken(tokenId: string) {
+    setTokenBusy(tokenId);
+    try {
+      await api.revokeApiToken(tokenId);
+      toast.success(t("toast.apiTokenRevoked"));
+      await loadApiTokens();
+      void loadAuditLogs(auditActionFilter);
+    } catch (err) {
+      toast.error(t("toast.opFail", { err: (err as Error).message }));
+    } finally {
+      setTokenBusy(null);
+    }
+  }
+
+  const workbenchOrigin =
+    typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+  const mcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        deepreviewer: {
+          command: "deepreviewer",
+          args: ["mcp"],
+          env: {
+            DEEPREVIEWER_URL: workbenchOrigin,
+            DEEPREVIEWER_API_TOKEN: revealedToken || "<YOUR_DRV_TOKEN>",
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+  const installHookCommand = "deepreviewer install-hooks --hook pre-commit --fail-on p0";
 
   async function handlePruneRetention() {
     setPruningData(true);
@@ -1265,6 +1353,223 @@ export function SettingsConsole({
                 )}
               </section>
 
+              {/* IDE & MCP Access (Personal API Tokens) */}
+              <section className="surface-card space-y-5 rounded-xl p-6">
+                <div className="border-b border-border pb-4">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="h-4 w-4 text-[var(--ai-accent)]" />
+                    <h2 className="text-base font-semibold text-foreground">
+                      {t("settings.mcpTitle")}
+                    </h2>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {t("settings.mcpDesc")}
+                  </p>
+                </div>
+
+                {/* Create token row */}
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="min-w-[220px] flex-1 space-y-1">
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings.mcpTokenNameLabel")}
+                    </span>
+                    <Input
+                      value={newTokenName}
+                      onChange={(e) => setNewTokenName(e.target.value)}
+                      placeholder={t("settings.mcpTokenNamePlaceholder")}
+                      className="h-8.5 text-xs"
+                    />
+                  </label>
+                  <label className="w-40 space-y-1">
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings.mcpExpiryLabel")}
+                    </span>
+                    <select
+                      value={newTokenExpiry}
+                      onChange={(e) => setNewTokenExpiry(e.target.value)}
+                      className="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                    >
+                      <option value="">{t("settings.mcpExpiryNever")}</option>
+                      <option value="30">{t("settings.mcpExpiry30d")}</option>
+                      <option value="90">{t("settings.mcpExpiry90d")}</option>
+                      <option value="180">{t("settings.mcpExpiry180d")}</option>
+                    </select>
+                  </label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={tokenBusy === "create" || !newTokenName.trim()}
+                    onClick={handleCreateApiToken}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>
+                      {tokenBusy === "create"
+                        ? t("settings.mcpGenerating")
+                        : t("settings.mcpGenerateBtn")}
+                    </span>
+                  </Button>
+                </div>
+
+                {/* One-time plaintext secret reveal */}
+                {revealedToken && (
+                  <div className="space-y-2 rounded-xl border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[var(--tone-emerald-fg)]">
+                        {t("settings.mcpRevealTitle")}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void handleCopyText("token", revealedToken)}
+                      >
+                        {copiedKey === "token" ? (
+                          <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t("settings.mcpCopyToken")}</span>
+                      </Button>
+                    </div>
+                    <code className="block break-all rounded-md border border-border bg-background/90 px-3 py-2 font-mono-code text-xs text-foreground">
+                      {revealedToken}
+                    </code>
+                  </div>
+                )}
+
+                {/* Existing tokens table */}
+                {apiTokens.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border py-7 text-center text-xs text-muted-foreground">
+                    {t("settings.mcpTokensEmpty")}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-border">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border bg-rail/60 text-muted-foreground">
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.mcpColName")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.mcpColPrefix")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.mcpColScopes")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.mcpColLastUsed")}
+                          </th>
+                          <th className="px-3.5 py-2.5 font-medium">
+                            {t("settings.mcpColStatus")}
+                          </th>
+                          <th className="px-3.5 py-2.5 text-right font-medium" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {apiTokens.map((tok) => (
+                          <tr key={tok.id} className="hover:bg-accent/30">
+                            <td className="px-3.5 py-2.5 font-medium text-foreground">
+                              {tok.name}
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5 font-mono-code text-muted-foreground">
+                              {tok.token_prefix}...
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              <div className="flex flex-wrap gap-1">
+                                {tok.scopes.map((sc) => (
+                                  <QuietBadge key={sc} tone="neutral" className="font-mono-code">
+                                    {sc}
+                                  </QuietBadge>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5 font-mono-code tabular-nums text-muted-foreground">
+                              {tok.last_used_at
+                                ? new Date(tok.last_used_at).toLocaleString()
+                                : t("settings.mcpNeverUsed")}
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5">
+                              <QuietBadge tone={tok.active ? "emerald" : "scarlet"}>
+                                {tok.active
+                                  ? t("settings.mcpStatusActive")
+                                  : t("settings.mcpStatusRevoked")}
+                              </QuietBadge>
+                            </td>
+                            <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                              {tok.active && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={tokenBusy === tok.id}
+                                  onClick={() => void handleRevokeApiToken(tok.id)}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-[var(--tone-rose-fg)]" />
+                                  <span>{t("settings.mcpRevokeBtn")}</span>
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* One-click IDE MCP JSON & Git Hook snippets */}
+                <div className="grid gap-4 border-t border-border pt-4 lg:grid-cols-2">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
+                        {t("settings.mcpSnippetTitle")}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void handleCopyText("mcp-json", mcpConfigJson)}
+                      >
+                        {copiedKey === "mcp-json" ? (
+                          <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t("settings.mcpCopyJson")}</span>
+                      </Button>
+                    </div>
+                    <pre className="overflow-x-auto rounded-lg border border-border bg-rail/60 p-3 font-mono-code text-[11px] leading-relaxed text-foreground">
+                      {mcpConfigJson}
+                    </pre>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
+                        {t("settings.mcpHookTitle")}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => void handleCopyText("git-hook", installHookCommand)}
+                      >
+                        {copiedKey === "git-hook" ? (
+                          <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t("settings.mcpCopyHook")}</span>
+                      </Button>
+                    </div>
+                    <pre className="overflow-x-auto rounded-lg border border-border bg-rail/60 p-3 font-mono-code text-[11px] leading-relaxed text-foreground">
+                      {installHookCommand}
+                    </pre>
+                  </div>
+                </div>
+              </section>
+
               {/* Data Retention & Pruning */}
               <section className="surface-card space-y-4 rounded-xl p-6">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
@@ -1356,6 +1661,8 @@ export function SettingsConsole({
                       <option value="RETENTION_PRUNED">RETENTION_PRUNED</option>
                       <option value="PR_APPROVED">PR_APPROVED</option>
                       <option value="PR_MERGED">PR_MERGED</option>
+                      <option value="api_token.create">api_token.create</option>
+                      <option value="api_token.revoke">api_token.revoke</option>
                     </select>
                     <Button
                       type="button"

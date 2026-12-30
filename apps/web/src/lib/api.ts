@@ -9,6 +9,7 @@ import type {
   LLMProviderPresetItem,
   NotificationChannelItem,
   PatrolReportItem,
+  PersonalApiTokenItem,
   PullRequestDetailResponse,
   PullRequestItem,
   RepoSkillEntry,
@@ -644,4 +645,28 @@ export const api = {
     if (action) qs.set("action", action);
     return apiFetch<{ logs: AuditLogItem[] }>(`/api/admin/audit-logs?${qs.toString()}`);
   },
+
+  listApiTokens: () =>
+    apiFetch<{ tokens: PersonalApiTokenItem[] }>("/api/auth/api-tokens"),
+
+  createApiToken: (payload: {
+    name: string;
+    scopes?: string[];
+    expires_in_days?: number | null;
+  }) =>
+    apiFetch<{ ok: boolean; token: string; api_token: PersonalApiTokenItem }>(
+      "/api/auth/api-tokens",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  revokeApiToken: (tokenId: string) =>
+    apiFetch<{ ok: boolean; api_token: PersonalApiTokenItem }>(
+      `/api/auth/api-tokens/${encodeURIComponent(tokenId)}`,
+      {
+        method: "DELETE",
+      }
+    ),
 };

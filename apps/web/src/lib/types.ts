@@ -724,3 +724,15 @@ export interface AuditLogItem {
   ip_address?: string | null;
   created_at: string;
 }
+
+export interface PersonalApiTokenItem {
+  id: string;
+  name: string;
+  token_prefix: string;
+  scopes: string[];
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string | null;
+  active: boolean;
+}
