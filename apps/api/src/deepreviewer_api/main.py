@@ -7,6 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -133,8 +134,61 @@ def create_app(
         allow_headers=["*"],
     )
 
+    _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+    def _normalize_origin(raw: str) -> str:
+        text_val = (raw or "").strip()
+        if not text_val or text_val.lower() == "null":
+            return ""
+        parsed = urlparse(text_val)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+    def _allowed_csrf_origins(request: Request) -> set[str]:
+        origins: set[str] = set()
+        web_norm = _normalize_origin(cfg.web_base_url)
+        if web_norm:
+            origins.add(web_norm)
+        if cfg.enable_dev_auth:
+            origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+        for hdr in ("host", "x-forwarded-host"):
+            raw_host = (request.headers.get(hdr) or "").split(",")[0].strip().lower()
+            if raw_host:
+                origins.add(f"http://{raw_host}")
+                origins.add(f"https://{raw_host}")
+        return origins
+
     @app.middleware("http")
-    async def _security_headers_middleware(request: Request, call_next: Any) -> Any:
+    async def _csrf_and_security_headers_middleware(request: Request, call_next: Any) -> Any:
+        # Browser-grade Cookie CSRF Origin/Referer/Sec-Fetch-Site protection on mutating requests.
+        if (
+            request.method.upper() in _MUTATING_METHODS
+            and not request.url.path.startswith("/api/webhooks/")
+            and request.cookies.get("dr_session")
+            and not (request.headers.get("authorization") or "").strip()
+        ):
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": "CSRF check failed: cross-site cookie mutation rejected."},
+                )
+            allowed = _allowed_csrf_origins(request)
+            origin_hdr = request.headers.get("origin")
+            referer_hdr = request.headers.get("referer")
+            if origin_hdr is not None:
+                if _normalize_origin(origin_hdr) not in allowed:
+                    return JSONResponse(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        content={"detail": "CSRF check failed: disallowed Origin header."},
+                    )
+            elif referer_hdr is not None and _normalize_origin(referer_hdr) not in allowed:
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": "CSRF check failed: disallowed Referer header."},
+                )
+
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")

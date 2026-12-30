@@ -6,6 +6,20 @@ import asyncio
 from typing import Any
 
 _ACTIVE_REVIEW_TASKS: dict[str, asyncio.Task[Any]] = {}
+_PR_REVIEW_LOCKS: dict[str, asyncio.Lock] = {}
+_MAX_CACHED_PR_LOCKS = 2048
+
+
+def get_pr_review_lock(pr_id: str) -> asyncio.Lock:
+    """Return a single-flight `asyncio.Lock` per PR to prevent concurrent duplicate review launches."""
+    lock = _PR_REVIEW_LOCKS.get(pr_id)
+    if lock is None:
+        if len(_PR_REVIEW_LOCKS) >= _MAX_CACHED_PR_LOCKS:
+            for key in [k for k, v in _PR_REVIEW_LOCKS.items() if not v.locked()][:512]:
+                _PR_REVIEW_LOCKS.pop(key, None)
+        lock = asyncio.Lock()
+        _PR_REVIEW_LOCKS[pr_id] = lock
+    return lock
 
 
 def register_review_task(run_id: str, task: asyncio.Task[Any]) -> None:

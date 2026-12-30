@@ -70,7 +70,11 @@ from reviewer_core.persistence import (
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deepreviewer_api.active_reviews import register_review_task, unregister_review_task
+from deepreviewer_api.active_reviews import (
+    get_pr_review_lock,
+    register_review_task,
+    unregister_review_task,
+)
 from deepreviewer_api.deps import (
     AppContainer,
     can_access_pr_for_user,
@@ -2246,6 +2250,46 @@ async def start_or_rereview_pull_request(
             detail="社区贡献者 (contributor) 不可对他人提交的 Pull Request 发起审查。",
         )
 
+    async with get_pr_review_lock(pr_id):
+        active_existing = (
+            await session.execute(
+                select(ReviewRun.id)
+                .where(
+                    ReviewRun.repository_id == repo.id,
+                    ReviewRun.pr_number == pr.pr_number,
+                    ReviewRun.status.in_(
+                        [ReviewStatus.QUEUED.value, ReviewStatus.RUNNING.value]
+                    ),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if active_existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An AI review is already in progress for this pull request.",
+            )
+
+        return await _start_or_rereview_locked(
+            pr=pr,
+            repo=repo,
+            user=user,
+            container=container,
+            session=session,
+            run_async=run_async,
+        )
+
+
+async def _start_or_rereview_locked(
+    *,
+    pr: PullRequestRecord,
+    repo: Repository,
+    user: User,
+    container: AppContainer,
+    session: AsyncSession,
+    run_async: bool,
+) -> dict[str, Any]:
+    """Execute gated review creation strictly under the per-PR single-flight lock."""
     runs = list(
         (
             await session.execute(
