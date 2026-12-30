@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -15,7 +17,7 @@ from reviewer_core.notifications.formatters import (
     build_notification_request,
 )
 from reviewer_core.persistence import NotificationChannel, NotificationDelivery
-from reviewer_core.security import TokenCipher
+from reviewer_core.security import SSRFBlockedError, TokenCipher, validate_outbound_webhook_url
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +32,20 @@ def build_web_deep_link(web_base_url: str, path: str = "/") -> str:
 class NotificationDispatcher:
     """Delivers high-signal events to configured Slack/Discord/Feishu/Telegram/Webhook channels with strict idempotency."""
 
-    def __init__(self, *, cipher: TokenCipher, timeout_seconds: float = 10.0) -> None:
+    def __init__(
+        self,
+        *,
+        cipher: TokenCipher,
+        timeout_seconds: float = 10.0,
+        allow_private_targets: bool = False,
+        max_attempts: int = 3,
+        backoff_seconds: tuple[float, ...] = (0.5, 1.5),
+    ) -> None:
         self.cipher = cipher
         self.timeout_seconds = timeout_seconds
+        self.allow_private_targets = allow_private_targets
+        self.max_attempts = max(1, int(max_attempts))
+        self.backoff_seconds = backoff_seconds
 
     async def _deliver_to_channel(
         self,
@@ -43,7 +56,7 @@ class NotificationDispatcher:
         idempotency_key: str,
         http_client: httpx.AsyncClient | None = None,
     ) -> dict[str, Any]:
-        # Strict idempotency check per (channel_id, idempotency_key)
+        # Strict idempotency check per (channel_id, idempotency_key): only skip already-SENT deliveries.
         per_channel_key = f"{channel.id}:{idempotency_key}"
         existing = (
             await session.execute(
@@ -52,7 +65,7 @@ class NotificationDispatcher:
                 .limit(1)
             )
         ).scalar_one_or_none()
-        if existing is not None:
+        if existing is not None and existing.status == "SENT":
             return {
                 "channel_id": channel.id,
                 "channel_name": channel.name,
@@ -78,39 +91,90 @@ class NotificationDispatcher:
         # For generic HMAC webhooks, send the exact canonical JSON string that was signed
         raw_body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
-        owns_client = http_client is None
-        client = http_client or httpx.AsyncClient(timeout=self.timeout_seconds)
         delivery_status = "FAILED"
         http_status: int | None = None
         err_msg: str | None = None
+        attempts_made = 0
+
+        # Defense-in-depth SSRF validation immediately prior to network dispatch (guards against DNS rebinding).
         try:
-            resp = await client.post(target_url, content=raw_body, headers=headers)
-            http_status = resp.status_code
-            if 200 <= resp.status_code < 300:
-                delivery_status = "SENT"
-            else:
-                err_msg = f"HTTP {resp.status_code}: {resp.text[:240]}"
-        except Exception as exc:
-            err_msg = str(exc)[:300]
+            validate_outbound_webhook_url(
+                target_url,
+                allow_private=self.allow_private_targets,
+                resolve_dns=(http_client is None),
+            )
+        except SSRFBlockedError as ssrf_exc:
+            err_msg = f"SSRF blocked: {ssrf_exc}"[:300]
             logger.warning(
-                "Notification delivery failed for channel %s (%s): %s",
+                "Blocked unsafe outbound webhook for channel %s (%s): %s",
                 channel.name,
                 channel.channel_type,
                 err_msg,
             )
-        finally:
-            if owns_client:
-                await client.aclose()
+        else:
+            owns_client = http_client is None
+            client = http_client or httpx.AsyncClient(
+                timeout=self.timeout_seconds,
+                follow_redirects=False,
+            )
+            try:
+                for attempt_idx in range(self.max_attempts):
+                    attempts_made = attempt_idx + 1
+                    retryable = False
+                    try:
+                        resp = await client.post(target_url, content=raw_body, headers=headers)
+                        http_status = resp.status_code
+                        if 200 <= resp.status_code < 300:
+                            delivery_status = "SENT"
+                            err_msg = None
+                            break
+                        err_msg = f"HTTP {resp.status_code}: {resp.text[:240]}"
+                        retryable = resp.status_code == 429 or 500 <= resp.status_code < 600
+                    except (httpx.TimeoutException, httpx.NetworkError, httpx.ConnectError) as exc:
+                        err_msg = str(exc)[:300]
+                        retryable = True
+                    except Exception as exc:
+                        err_msg = str(exc)[:300]
+                        retryable = False
 
-        delivery = NotificationDelivery(
-            channel_id=channel.id,
-            event_type=event.event_type,
-            idempotency_key=per_channel_key,
-            status=delivery_status,
-            http_status=http_status,
-            error_message=err_msg,
-        )
-        session.add(delivery)
+                    if not retryable or attempt_idx + 1 >= self.max_attempts:
+                        logger.warning(
+                            "Notification delivery failed for channel %s (%s) after %d attempt(s): %s",
+                            channel.name,
+                            channel.channel_type,
+                            attempts_made,
+                            err_msg,
+                        )
+                        break
+                    delay = (
+                        self.backoff_seconds[attempt_idx]
+                        if attempt_idx < len(self.backoff_seconds)
+                        else self.backoff_seconds[-1]
+                        if self.backoff_seconds
+                        else 0.0
+                    )
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+            finally:
+                if owns_client:
+                    await client.aclose()
+
+        if existing is not None:
+            existing.status = delivery_status
+            existing.http_status = http_status
+            existing.error_message = err_msg
+            existing.created_at = datetime.now(UTC)
+            delivery = existing
+        else:
+            delivery = NotificationDelivery(
+                channel_id=channel.id,
+                event_type=event.event_type,
+                idempotency_key=per_channel_key,
+                status=delivery_status,
+                http_status=http_status,
+                error_message=err_msg,
+            )
+            session.add(delivery)
         await session.flush()
         return {
             "channel_id": channel.id,
@@ -120,6 +184,7 @@ class NotificationDispatcher:
             "delivery_id": delivery.id,
             "http_status": http_status,
             "error_message": err_msg,
+            "attempts": attempts_made,
         }
 
     async def dispatch_event(

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from reviewer_core.notifications import NotificationDispatcher
 from reviewer_core.persistence import NotificationChannel, NotificationDelivery, User
+from reviewer_core.security import SSRFBlockedError, validate_outbound_webhook_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,6 +83,15 @@ async def create_notification_channel(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     container: Annotated[AppContainer, Depends(get_container)],
 ) -> dict[str, Any]:
+    try:
+        clean_url = validate_outbound_webhook_url(
+            body.target_url,
+            allow_private=container.settings.allow_private_webhook_targets,
+            resolve_dns=False,
+        )
+    except SSRFBlockedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     filtered_events = [e for e in body.events if e in VALID_EVENTS] or list(VALID_EVENTS)
     ch = NotificationChannel(
         repository_id=body.repository_id,
@@ -95,7 +105,7 @@ async def create_notification_channel(
     await session.flush()
 
     ch.encrypted_target_url = container.cipher.encrypt(
-        body.target_url.strip(), associated_data=f"notify:{ch.id}"
+        clean_url, associated_data=f"notify:{ch.id}"
     )
     if body.signing_secret and body.signing_secret.strip():
         ch.encrypted_signing_secret = container.cipher.encrypt(
@@ -120,8 +130,16 @@ async def update_notification_channel(
     if body.name is not None and body.name.strip():
         ch.name = body.name.strip()
     if body.target_url is not None and body.target_url.strip():
+        try:
+            clean_url = validate_outbound_webhook_url(
+                body.target_url,
+                allow_private=container.settings.allow_private_webhook_targets,
+                resolve_dns=False,
+            )
+        except SSRFBlockedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         ch.encrypted_target_url = container.cipher.encrypt(
-            body.target_url.strip(), associated_data=f"notify:{ch.id}"
+            clean_url, associated_data=f"notify:{ch.id}"
         )
     if body.signing_secret is not None:
         ch.encrypted_signing_secret = (
@@ -165,7 +183,10 @@ async def test_notification_channel(
     if ch is None:
         raise HTTPException(status_code=404, detail="Notification channel not found")
 
-    dispatcher = NotificationDispatcher(cipher=container.cipher)
+    dispatcher = NotificationDispatcher(
+        cipher=container.cipher,
+        allow_private_targets=container.settings.allow_private_webhook_targets,
+    )
     res = await dispatcher.send_test_notification(
         session,
         channel=ch,

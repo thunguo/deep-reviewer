@@ -491,7 +491,10 @@ async def run_proactive_auto_review_batch(
             )
             try:
                 today_key = datetime.now(UTC).strftime("%Y-%m-%d")
-                dispatcher = NotificationDispatcher(cipher=cipher)
+                dispatcher = NotificationDispatcher(
+                    cipher=cipher,
+                    allow_private_targets=settings.allow_private_webhook_targets,
+                )
                 await dispatcher.dispatch_event(
                     session,
                     event=NotificationEvent(
@@ -785,7 +788,10 @@ async def run_proactive_auto_review_batch(
 
                     # Dispatch high-signal review_draft_ready notification (idempotent per run_id)
                     try:
-                        dispatcher = NotificationDispatcher(cipher=cipher)
+                        dispatcher = NotificationDispatcher(
+                            cipher=cipher,
+                            allow_private_targets=settings.allow_private_webhook_targets,
+                        )
                         await dispatcher.dispatch_event(
                             exec_sess,
                             event=NotificationEvent(

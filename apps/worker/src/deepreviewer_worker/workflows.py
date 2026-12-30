@@ -227,7 +227,12 @@ class PatrolService:
 
         # Dispatch high-signal daily patrol summary notification (idempotent per repo+date)
         try:
-            dispatcher = NotificationDispatcher(cipher=self.cipher)
+            from reviewer_core.config import get_settings
+
+            dispatcher = NotificationDispatcher(
+                cipher=self.cipher,
+                allow_private_targets=get_settings().allow_private_webhook_targets,
+            )
             await dispatcher.dispatch_event(
                 session,
                 event=NotificationEvent(

@@ -22,11 +22,13 @@ from reviewer_core.security.oidc import (
     verify_oidc_id_token,
 )
 from reviewer_core.security.passwords import generate_setup_token, hash_secret, verify_secret
+from reviewer_core.security.url_guard import SSRFBlockedError, validate_outbound_webhook_url
 
 __all__ = [
     "API_TOKEN_PREFIX",
     "DEFAULT_API_TOKEN_SCOPES",
     "OAUTH_STATE_COOKIE_NAME",
+    "SSRFBlockedError",
     "TokenCipher",
     "create_session_token",
     "decode_and_verify_oauth_state_cookie",
@@ -43,6 +45,7 @@ __all__ = [
     "resolve_sso_role",
     "sanitize_api_token_scopes",
     "synthesize_external_github_id",
+    "validate_outbound_webhook_url",
     "verify_oidc_id_token",
     "verify_secret",
 ]
