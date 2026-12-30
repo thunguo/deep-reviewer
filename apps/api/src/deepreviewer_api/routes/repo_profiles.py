@@ -12,8 +12,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pack_sdk.checks_engine import DEFAULT_CHECKS_YAML_TEMPLATE, parse_checks_yaml
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pack_sdk.models import SkillPackManifest
 from pydantic import BaseModel, Field
 from reviewer_core.agent.model_router import ModelRouterFactory
@@ -22,8 +21,10 @@ from reviewer_core.agent.repo_bootstrap import (
     RepoBootstrapWorkflow,
     build_deepreviewer_zip,
 )
+from reviewer_core.github_gateway import parse_unified_diff
 from reviewer_core.persistence import (
     InstanceConfig,
+    PullRequestRecord,
     Repository,
     RepoSkillProfile,
     TenantSetting,
@@ -36,8 +37,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from deepreviewer_api.deps import (
     AppContainer,
     get_container,
+    get_current_user,
     get_db_session,
+    is_maintainer_or_admin_user,
     require_admin,
+)
+from pack_sdk import (
+    DEFAULT_CHECKS_YAML_TEMPLATE,
+    evaluate_policy_checks,
+    extract_inline_suppressions,
+    filter_suppressed_findings,
+    parse_checks_yaml,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,6 +68,12 @@ class UpdateRepoProfileRequest(BaseModel):
 
 class UpdateRepoMemoryRequest(BaseModel):
     content: str = ""
+
+
+class DryRunChecksRequest(BaseModel):
+    checks_yaml: str = ""
+    pr_id: str | None = None
+    diff_text: str | None = None
 
 
 def _serialize_profile(
@@ -508,4 +524,78 @@ async def update_repo_memory(
         "full_name": repo.full_name,
         "content": (cleaned + "\n") if cleaned else "",
         "modified_at": now_iso,
+    }
+
+
+@router.post("/{repo_id}/checks/dry-run")
+async def dry_run_repo_policy_checks(
+    repo_id: str,
+    body: DryRunChecksRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Validate and execute draft `.deepreviewer/checks.yaml` at $0 cost against a synced PR or pasted diff."""
+    if not is_maintainer_or_admin_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only repository maintainers or admins can dry-run policy checks.",
+        )
+    repo = await _get_accessible_repo(session, user=user, repo_id=repo_id)
+
+    try:
+        policy = parse_checks_yaml(body.checks_yaml)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "valid_yaml": False,
+            "validation_error": str(exc),
+            "rules_count": 0,
+            "files_scanned": 0,
+            "source_label": "",
+            "findings": [],
+            "suppressed_count": 0,
+            "suppressed_findings": [],
+        }
+
+    raw_diff = ""
+    source_label = "Custom Diff"
+    if body.pr_id and body.pr_id.strip():
+        pr_row = await session.get(PullRequestRecord, body.pr_id.strip())
+        if pr_row is None or pr_row.repository_id != repo.id:
+            raise HTTPException(status_code=404, detail="Pull Request not found in this repository")
+        raw_diff = pr_row.raw_diff_cache or ""
+        prefix = "!" if (repo.forge_type or "").lower() == "gitlab" else "#"
+        source_label = f"{prefix}{pr_row.pr_number} {pr_row.title[:60]}"
+    elif body.diff_text:
+        raw_diff = body.diff_text[:500_000]
+
+    parsed_files = parse_unified_diff(raw_diff) if raw_diff.strip() else []
+    raw_findings = (
+        evaluate_policy_checks(policy, parsed_files=parsed_files) if parsed_files else []
+    )
+    directives = extract_inline_suppressions(parsed_files) if parsed_files else {}
+    kept_findings, suppressed_records = filter_suppressed_findings(raw_findings, directives)
+
+    return {
+        "ok": True,
+        "valid_yaml": True,
+        "validation_error": None,
+        "rules_count": len([r for r in policy.checks if r.enabled]),
+        "files_scanned": len(parsed_files),
+        "source_label": source_label,
+        "findings": [
+            {
+                "rule_id": f.rule_id,
+                "severity": f.severity,
+                "category": f.category,
+                "title": f.title,
+                "message": f.message,
+                "file_path": f.file_path,
+                "line": f.line,
+                "suggestion": f.suggestion,
+            }
+            for f in kept_findings
+        ],
+        "suppressed_count": len(suppressed_records),
+        "suppressed_findings": suppressed_records,
     }

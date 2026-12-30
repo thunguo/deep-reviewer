@@ -298,6 +298,40 @@ export const api = {
         body: JSON.stringify({ content }),
       }
     ),
+  dryRunRepoChecks: (
+    repoId: string,
+    payload: { checks_yaml: string; pr_id?: string | null; diff_text?: string | null }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      valid_yaml: boolean;
+      validation_error: string | null;
+      rules_count: number;
+      files_scanned: number;
+      source_label: string;
+      findings: {
+        rule_id: string;
+        severity: string;
+        category: string;
+        title: string;
+        message: string;
+        file_path: string;
+        line: number;
+        suggestion?: string | null;
+      }[];
+      suppressed_count: number;
+      suppressed_findings: {
+        rule_id: string;
+        file_path: string;
+        line_start: number;
+        title: string;
+        suppression_line: number;
+        reason: string;
+      }[];
+    }>(`/api/repos/${repoId}/checks/dry-run`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   deleteRepo: (repoId: string) =>
     apiFetch<{ ok: boolean }>(`/api/repos/${repoId}`, { method: "DELETE" }),
 
