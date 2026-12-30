@@ -1521,13 +1521,14 @@ export function SettingsConsole({
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
-                        {t("settings.mcpSnippetTitle")}
+                        <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span>{t("settings.mcpSnippetTitle")}</span>
                       </span>
                       <Button
                         type="button"
                         variant="outline"
                         size="xs"
+                        className="shrink-0"
                         onClick={() => void handleCopyText("mcp-json", mcpConfigJson)}
                       >
                         {copiedKey === "mcp-json" ? (
@@ -1546,13 +1547,14 @@ export function SettingsConsole({
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
-                        {t("settings.mcpHookTitle")}
+                        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span>{t("settings.mcpHookTitle")}</span>
                       </span>
                       <Button
                         type="button"
                         variant="outline"
                         size="xs"
+                        className="shrink-0"
                         onClick={() => void handleCopyText("git-hook", installHookCommand)}
                       >
                         {copiedKey === "git-hook" ? (
