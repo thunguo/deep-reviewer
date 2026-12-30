@@ -317,8 +317,8 @@ jobs:
 
           # 数据库迁移（仅 migrations 变更时执行）
           if [[ "$MIGRATIONS_CHANGED" == "true" ]]; then
-            echo "==> [2.5/6] Running Alembic migrations"
-            .venv/bin/alembic upgrade head
+            echo "==> [2.5/6] Running safe Alembic migrations"
+            .venv/bin/deepreviewer db-migrate
           fi
 
           # 可选重建沙箱镜像（仅 Dockerfile.sandbox 变更或手动触发）

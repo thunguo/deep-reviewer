@@ -39,6 +39,7 @@ def _serialize_admin_user(user: User, has_cred: bool) -> dict[str, Any]:
         "id": user.id,
         "github_id": user.github_id,
         "github_login": user.github_login,
+        "auth_provider": getattr(user, "auth_provider", "github") or "github",
         "name": user.name,
         "email": user.email,
         "avatar_url": user.avatar_url,

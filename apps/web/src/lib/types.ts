@@ -115,6 +115,7 @@ export interface AdminUserItem {
   id: string;
   github_id: number;
   github_login: string;
+  auth_provider?: "github" | "gitlab" | "oidc" | "solo" | string;
   name?: string | null;
   email?: string | null;
   avatar_url?: string | null;

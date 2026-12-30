@@ -57,7 +57,7 @@ def _make_rsa_keypair() -> tuple[rsa.RSAPrivateKey, dict[str, object]]:
 
 def test_alembic_0007_upgrade_and_downgrade_roundtrip() -> None:
     _reset_db()
-    res = run_safe_migrate(SA_SSO, target_revision="head")
+    res = run_safe_migrate(SA_SSO, target_revision="0007_v1_9_sso_identities")
     assert res.current_revision == "0007_v1_9_sso_identities"
 
     ini_path = resolve_alembic_ini()
@@ -65,7 +65,7 @@ def test_alembic_0007_upgrade_and_downgrade_roundtrip() -> None:
     cfg.set_main_option("sqlalchemy.url", SA_SSO)
     command.downgrade(cfg, "0006_v1_8_checks_yaml")
 
-    res_up = run_safe_migrate(SA_SSO, target_revision="head")
+    res_up = run_safe_migrate(SA_SSO, target_revision="0007_v1_9_sso_identities")
     assert res_up.previous_revision == "0006_v1_8_checks_yaml"
     assert res_up.current_revision == "0007_v1_9_sso_identities"
 

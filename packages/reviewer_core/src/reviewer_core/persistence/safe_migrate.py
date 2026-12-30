@@ -40,6 +40,13 @@ def _detect_legacy_revision(conn: sa.Connection) -> str | None:
 
     # Determine highest revision already materialized by SQLAlchemy `create_tables()`
     user_cols = {c["name"] for c in insp.get_columns("users")}
+    cred_cols_top = (
+        {c["name"] for c in insp.get_columns("github_credentials")}
+        if insp.has_table("github_credentials")
+        else set()
+    )
+    if "encrypted_gitlab_refresh_token" in cred_cols_top and "external_subject" in user_cols:
+        return "0008_v1_10_gitlab_refresh"
     if "external_subject" in user_cols and insp.has_table("api_tokens"):
         return "0007_v1_9_sso_identities"
     if insp.has_table("repo_skill_profiles"):

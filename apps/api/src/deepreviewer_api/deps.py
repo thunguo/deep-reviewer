@@ -49,6 +49,7 @@ from reviewer_core.security import (
     TokenCipher,
     decode_session_token,
     hash_api_token,
+    refresh_gitlab_oauth_token_if_needed,
 )
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -311,15 +312,24 @@ async def get_user_own_decrypted_gitlab_token(
     container: AppContainer,
     session: AsyncSession,
 ) -> tuple[str | None, str | None]:
-    """Return `(gitlab_pat, gitlab_base_url)` belonging strictly to `user`."""
+    """Return `(gitlab_pat_or_oauth, gitlab_base_url)` belonging strictly to `user` (auto-refreshing OAuth2 if near expiry)."""
     cred = (
         await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
     ).scalar_one_or_none()
     if cred is None or not cred.encrypted_gitlab_pat_token:
         return None, None
-    pat = container.cipher.decrypt(
-        cred.encrypted_gitlab_pat_token, associated_data=f"gitlab:{user.id}"
+    cfg = container.settings
+    pat = await refresh_gitlab_oauth_token_if_needed(
+        cred=cred,
+        user_id=user.id,
+        cipher=container.cipher,
+        gitlab_oauth_base_url=cfg.gitlab_oauth_base_url,
+        gitlab_oauth_client_id=cfg.gitlab_oauth_client_id,
+        gitlab_oauth_client_secret=cfg.gitlab_oauth_client_secret,
+        gitlab_oauth_redirect_uri=cfg.gitlab_oauth_redirect_uri,
+        ca_bundle=cfg.forge_ca_bundle or None,
     )
+    await session.flush()
     return (pat or None), (cred.gitlab_base_url or None)
 
 

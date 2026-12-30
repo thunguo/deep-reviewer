@@ -98,6 +98,18 @@ export function AdminUsersView({
                             <span className="font-mono-code font-medium text-foreground">
                               @{u.github_login}
                             </span>
+                            <QuietBadge
+                              tone={
+                                u.auth_provider === "gitlab"
+                                  ? "amber"
+                                  : u.auth_provider === "oidc"
+                                    ? "emerald"
+                                    : "neutral"
+                              }
+                              className="font-mono-code uppercase"
+                            >
+                              {u.auth_provider || "github"}
+                            </QuietBadge>
                             {isSelf && (
                               <QuietBadge tone="cobalt">
                                 {t("users.currentAccount")}

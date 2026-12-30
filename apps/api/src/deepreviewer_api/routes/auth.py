@@ -908,6 +908,7 @@ def _serialize_user_profile(user: User, cred: GitHubCredential | None) -> dict[s
         "has_gitlab_pat": bool(cred and cred.encrypted_gitlab_pat_token),
         "gitlab_base_url": cred.gitlab_base_url if cred else None,
         "gitlab_username": cred.gitlab_username if cred else None,
+        "auth_provider": getattr(user, "auth_provider", "github") or "github",
         "rate_limit_remaining": cred.rate_limit_remaining if cred else 0,
         "github_repo_permissions": user.github_repo_permissions_json or {},
         "can_manage_platform": user.role == UserRole.ADMIN.value,
@@ -1275,8 +1276,20 @@ async def gitlab_oauth_callback(
         if not user.role_override and resolved_role == UserRole.ADMIN.value:
             user.role = UserRole.ADMIN.value
 
-    # Persist encrypted GitLab OAuth token for seamless MR sync/review under user's own GitLab identity
+    # Persist encrypted GitLab OAuth token (+ refresh_token & expiry for automatic rotation)
     enc_gl = container.cipher.encrypt(access_token, associated_data=f"gitlab:{user.id}")
+    raw_refresh = str(token_payload.get("refresh_token") or "").strip()
+    enc_gl_refresh = (
+        container.cipher.encrypt(raw_refresh, associated_data=f"gitlab_refresh:{user.id}")
+        if raw_refresh
+        else None
+    )
+    raw_expires_in = token_payload.get("expires_in")
+    gl_expires_at = (
+        datetime.now(UTC) + timedelta(seconds=int(raw_expires_in))
+        if isinstance(raw_expires_in, (int, float)) and raw_expires_in > 0
+        else None
+    )
     cred = (
         await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
     ).scalar_one_or_none()
@@ -1287,12 +1300,17 @@ async def gitlab_oauth_callback(
                 "gho_demo_gitlab_oauth", associated_data=user.id
             ),
             encrypted_gitlab_pat_token=enc_gl,
+            encrypted_gitlab_refresh_token=enc_gl_refresh,
+            gitlab_token_expires_at=gl_expires_at,
             gitlab_base_url=gl_api_base,
             gitlab_username=gl_username,
         )
         session.add(cred)
     else:
         cred.encrypted_gitlab_pat_token = enc_gl
+        if enc_gl_refresh is not None:
+            cred.encrypted_gitlab_refresh_token = enc_gl_refresh
+        cred.gitlab_token_expires_at = gl_expires_at
         cred.gitlab_base_url = gl_api_base
         cred.gitlab_username = gl_username
 

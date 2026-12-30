@@ -207,3 +207,76 @@ def resolve_sso_role(
     if groups & maintainer_groups:
         return "maintainer"
     return "contributor"
+
+
+async def refresh_gitlab_oauth_token_if_needed(
+    *,
+    cred: Any,
+    user_id: str,
+    cipher: Any,
+    gitlab_oauth_base_url: str,
+    gitlab_oauth_client_id: str,
+    gitlab_oauth_client_secret: str,
+    gitlab_oauth_redirect_uri: str = "",
+    ca_bundle: str | None = None,
+    skew_seconds: int = 300,
+) -> str | None:
+    """Return decrypted GitLab token, transparently rotating expired OAuth2 tokens via `refresh_token`."""
+    if cred is None or not getattr(cred, "encrypted_gitlab_pat_token", None):
+        return None
+    current_tok = cipher.decrypt(
+        cred.encrypted_gitlab_pat_token, associated_data=f"gitlab:{user_id}"
+    )
+    expires_at = getattr(cred, "gitlab_token_expires_at", None)
+    enc_refresh = getattr(cred, "encrypted_gitlab_refresh_token", None)
+    if (
+        expires_at is None
+        or not enc_refresh
+        or not gitlab_oauth_client_id.strip()
+        or not gitlab_oauth_client_secret.strip()
+    ):
+        return current_tok or None
+
+    now = datetime.now(UTC)
+    exp_utc = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+    if exp_utc > now + timedelta(seconds=skew_seconds):
+        return current_tok or None
+
+    refresh_tok = cipher.decrypt(enc_refresh, associated_data=f"gitlab_refresh:{user_id}")
+    if not refresh_tok:
+        return current_tok or None
+
+    gl_base = gitlab_oauth_base_url.strip().rstrip("/")
+    async with httpx.AsyncClient(
+        verify=build_httpx_ssl_verify(ca_bundle), timeout=15.0
+    ) as client:
+        resp = await client.post(
+            f"{gl_base}/oauth/token",
+            data={
+                "client_id": gitlab_oauth_client_id,
+                "client_secret": gitlab_oauth_client_secret,
+                "refresh_token": refresh_tok,
+                "grant_type": "refresh_token",
+                "redirect_uri": gitlab_oauth_redirect_uri,
+            },
+            headers={"Accept": "application/json"},
+        )
+        if resp.status_code >= 400:
+            return current_tok or None
+        payload = resp.json()
+
+    new_access = str(payload.get("access_token") or "").strip()
+    if not new_access:
+        return current_tok or None
+    cred.encrypted_gitlab_pat_token = cipher.encrypt(
+        new_access, associated_data=f"gitlab:{user_id}"
+    )
+    new_refresh = str(payload.get("refresh_token") or "").strip()
+    if new_refresh:
+        cred.encrypted_gitlab_refresh_token = cipher.encrypt(
+            new_refresh, associated_data=f"gitlab_refresh:{user_id}"
+        )
+    raw_exp = payload.get("expires_in")
+    if isinstance(raw_exp, (int, float)) and raw_exp > 0:
+        cred.gitlab_token_expires_at = datetime.now(UTC) + timedelta(seconds=int(raw_exp))
+    return new_access

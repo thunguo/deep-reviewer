@@ -126,6 +126,10 @@ class GitHubCredential(Base):
     encrypted_pat_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     pat_scopes: Mapped[str] = mapped_column(String(500), default="")
     encrypted_gitlab_pat_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_gitlab_refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gitlab_token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     gitlab_base_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     gitlab_username: Mapped[str | None] = mapped_column(String(120), nullable=True)
     token_type: Mapped[str] = mapped_column(String(32), default="bearer")
