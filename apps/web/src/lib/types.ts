@@ -696,6 +696,7 @@ export interface AnalyticsSummaryData {
   total_reviews: number;
   completed_reviews: number;
   failed_reviews: number;
+  cancelled_reviews?: number;
   avg_duration_seconds: number;
   total_cost_usd: number;
   avg_cost_per_review_usd: number;

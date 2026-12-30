@@ -699,6 +699,30 @@ export const api = {
     if (action) qs.set("action", action);
     return apiFetch<{ logs: AuditLogItem[] }>(`/api/admin/audit-logs?${qs.toString()}`);
   },
+  downloadAuditLogsExport: async (
+    format: "csv" | "jsonl",
+    action?: string | null
+  ) => {
+    const qs = new URLSearchParams({ format });
+    if (action) qs.set("action", action);
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/api/admin/audit-logs/export?${qs.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: "include",
+    });
+    if (!res.ok) {
+      throw new Error(`Export failed (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `deepreviewer-audit-logs.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 
   listApiTokens: () =>
     apiFetch<{ tokens: PersonalApiTokenItem[] }>("/api/auth/api-tokens"),

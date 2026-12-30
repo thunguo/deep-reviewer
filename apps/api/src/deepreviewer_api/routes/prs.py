@@ -1042,10 +1042,12 @@ def _compute_pr_gates(
     failed_blocking = [c for c in merge_gate_checks if c["blocking"] and not c["passed"]]
     can_merge = len(failed_blocking) == 0
     if can_merge:
-        is_gl = "/-/merge_requests/" in (pr.html_url or "") or (
-            isinstance(pr.timeline_json, dict)
-            and isinstance(pr.timeline_json.get("merge_gate"), dict)
-            and str(pr.timeline_json["merge_gate"].get("forge_type") or "").lower() == "gitlab"
+        pr_html_url = str(getattr(pr, "html_url", None) or "")
+        pr_tl = getattr(pr, "timeline_json", None)
+        is_gl = "/-/merge_requests/" in pr_html_url or (
+            isinstance(pr_tl, dict)
+            and isinstance(pr_tl.get("merge_gate"), dict)
+            and str(pr_tl["merge_gate"].get("forge_type") or "").lower() == "gitlab"
         )
         forge_label = "GitLab" if is_gl else "GitHub"
         merge_reason = (

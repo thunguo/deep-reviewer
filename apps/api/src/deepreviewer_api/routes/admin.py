@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import logging
-from datetime import UTC, datetime
-from typing import Annotated, Any
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from reviewer_core.forge import normalize_github_api_base
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from reviewer_core.forge import GitLabForgeProvider, normalize_github_api_base
+from reviewer_core.forge.dispatch import is_gitlab_repo, resolve_repo_api_base
 from reviewer_core.github_gateway import check_user_github_repo_permission
 from reviewer_core.persistence import (
     GitHubCredential,
@@ -24,7 +28,7 @@ from deepreviewer_api.deps import (
     AppContainer,
     get_container,
     get_db_session,
-    get_user_own_decrypted_github_token,
+    get_user_own_decrypted_forge_token,
     require_admin,
 )
 from deepreviewer_api.rate_limit import extract_client_ip
@@ -139,6 +143,83 @@ async def list_audit_logs(
     return {"logs": logs}
 
 
+def _sanitize_csv_cell(value: Any) -> str:
+    """Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, tab, CR) in exported CSV cells."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
+
+
+@router.get("/audit-logs/export")
+async def export_audit_logs(
+    _admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    format: Annotated[Literal["csv", "jsonl"], Query()] = "csv",
+    action: Annotated[str | None, Query()] = None,
+    actor: Annotated[str | None, Query()] = None,
+    days: Annotated[int | None, Query(ge=1, le=365)] = None,
+    limit: Annotated[int, Query(ge=1, le=5000)] = 2000,
+) -> Response:
+    """Export filtered security & governance audit logs as CSV or JSONL for compliance."""
+    since = (datetime.now(UTC) - timedelta(days=days)) if days is not None else None
+    logs = await query_audit_logs(
+        session,
+        action=action,
+        actor_login=actor,
+        since=since,
+        limit=limit,
+        max_limit=5000,
+    )
+    if format == "jsonl":
+        body = "\n".join(json.dumps(row, ensure_ascii=False) for row in logs)
+        if body:
+            body += "\n"
+        return Response(
+            content=body.encode("utf-8"),
+            media_type="application/x-ndjson; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="deepreviewer-audit-logs.jsonl"'
+            },
+        )
+
+    buf = io.StringIO()
+    fieldnames = [
+        "created_at",
+        "actor_login",
+        "action",
+        "resource_type",
+        "resource_id",
+        "summary",
+        "ip_address",
+        "metadata",
+    ]
+    writer = csv.DictWriter(buf, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in logs:
+        writer.writerow(
+            {
+                "created_at": _sanitize_csv_cell(row.get("created_at")),
+                "actor_login": _sanitize_csv_cell(row.get("actor_login")),
+                "action": _sanitize_csv_cell(row.get("action")),
+                "resource_type": _sanitize_csv_cell(row.get("resource_type")),
+                "resource_id": _sanitize_csv_cell(row.get("resource_id")),
+                "summary": _sanitize_csv_cell(row.get("summary")),
+                "ip_address": _sanitize_csv_cell(row.get("ip_address") or ""),
+                "metadata": _sanitize_csv_cell(
+                    json.dumps(row.get("metadata") or {}, ensure_ascii=False)
+                ),
+            }
+        )
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="deepreviewer-audit-logs.csv"'
+        },
+    )
+
+
 @router.post("/users/{target_user_id}/sync-permissions")
 async def sync_user_github_repo_permissions(
     target_user_id: str,
@@ -146,39 +227,71 @@ async def sync_user_github_repo_permissions(
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
-    """Query GitHub API using `target`'s own OAuth token to refresh real repository permissions."""
+    """Query GitHub and GitLab APIs using `target`'s own credentials to refresh real repository permissions."""
     target = await session.get(User, target_user_id)
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    token = await get_user_own_decrypted_github_token(target, container, session)
     repos = list((await session.execute(select(Repository))).scalars().all())
     perms = dict(target.github_repo_permissions_json or {})
-    source = "cached"
-    if token and not token.startswith("gho_demo_"):
-        has_any_write = False
-        for r in repos:
-            try:
+    synced_forges: set[str] = set()
+    has_any_write = False
+    has_any_token = False
+
+    for r in repos:
+        tok = await get_user_own_decrypted_forge_token(target, r, container, session)
+        if not tok or tok.startswith("gho_demo_"):
+            continue
+        has_any_token = True
+        try:
+            if is_gitlab_repo(r):
+                gl_api_base = resolve_repo_api_base(
+                    r, default_github_api_base=container.settings.forge_api_base_url
+                )
+                async with GitLabForgeProvider(
+                    tok,
+                    api_base_url=gl_api_base,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
+                ) as gl:
+                    perm = await gl.get_repo_permission(r.owner, r.name)
+                synced_forges.add("gitlab")
+            else:
                 api_base = normalize_github_api_base(
                     r.forge_api_base_url or container.settings.forge_api_base_url or None
                 )
                 perm = await check_user_github_repo_permission(
-                    r.owner, r.name, access_token=token, api_base=api_base
+                    r.owner, r.name, access_token=tok, api_base=api_base
                 )
-                perms[r.full_name] = perm
-                if perm in {"admin", "maintain", "write"}:
-                    has_any_write = True
-                source = "github_live"
-            except Exception as exc:
-                logger.debug("Permission check skipped for %s on %s: %s", target.github_login, r.full_name, exc)
+                synced_forges.add("github")
+            perms[r.full_name] = perm
+            if perm in {"admin", "maintain", "write"}:
+                has_any_write = True
+        except Exception as exc:
+            logger.debug(
+                "Permission check skipped for %s on %s: %s",
+                target.github_login,
+                r.full_name,
+                exc,
+            )
+
+    if synced_forges:
         target.github_repo_permissions_json = perms
         target.github_permissions_synced_at = datetime.now(UTC)
         if target.role != UserRole.ADMIN.value and not target.role_override:
             target.role = UserRole.MAINTAINER.value if has_any_write else UserRole.CONTRIBUTOR.value
         await session.flush()
 
+    if len(synced_forges) > 1:
+        source = "multi_forge_live"
+    elif "gitlab" in synced_forges:
+        source = "gitlab_live"
+    elif "github" in synced_forges:
+        source = "github_live"
+    else:
+        source = "cached"
+
     return {
         "ok": True,
         "source": source,
-        "user": _serialize_admin_user(target, token is not None),
+        "user": _serialize_admin_user(target, has_any_token),
     }

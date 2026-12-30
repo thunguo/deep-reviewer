@@ -61,6 +61,7 @@ async def get_analytics_summary(
             "total_reviews": 0,
             "completed_reviews": 0,
             "failed_reviews": 0,
+            "cancelled_reviews": 0,
             "avg_duration_seconds": 0.0,
             "total_cost_usd": 0.0,
             "avg_cost_per_review_usd": 0.0,
@@ -119,6 +120,7 @@ async def get_analytics_summary(
     total_reviews = len(runs)
     completed_reviews = 0
     failed_reviews = 0
+    cancelled_reviews = 0
     durations: list[float] = []
     total_cost_usd = 0.0
     total_tokens = 0
@@ -150,6 +152,8 @@ async def get_analytics_summary(
             completed_reviews += 1
         elif r.status == ReviewStatus.FAILED.value:
             failed_reviews += 1
+        elif r.status == ReviewStatus.CANCELLED.value:
+            cancelled_reviews += 1
 
         if r.started_at and r.completed_at:
             s_ts = r.started_at if r.started_at.tzinfo else r.started_at.replace(tzinfo=UTC)
@@ -316,6 +320,7 @@ async def get_analytics_summary(
         "total_reviews": total_reviews,
         "completed_reviews": completed_reviews,
         "failed_reviews": failed_reviews,
+        "cancelled_reviews": cancelled_reviews,
         "avg_duration_seconds": round(sum(durations) / len(durations), 1)
         if durations
         else 0.0,

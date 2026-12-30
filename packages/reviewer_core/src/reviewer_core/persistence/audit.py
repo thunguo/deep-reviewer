@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import desc, select
@@ -46,7 +47,9 @@ async def query_audit_logs(
     *,
     action: str | None = None,
     actor_login: str | None = None,
+    since: datetime | None = None,
     limit: int = 100,
+    max_limit: int = 500,
 ) -> list[dict[str, Any]]:
     """Query recent audit log entries newest-first."""
     stmt = select(AuditLog).order_by(desc(AuditLog.created_at))
@@ -54,7 +57,9 @@ async def query_audit_logs(
         stmt = stmt.where(AuditLog.action == action.strip())
     if actor_login and actor_login.strip():
         stmt = stmt.where(AuditLog.actor_login == actor_login.strip())
-    stmt = stmt.limit(max(1, min(limit, 500)))
+    if since is not None:
+        stmt = stmt.where(AuditLog.created_at >= since)
+    stmt = stmt.limit(max(1, min(limit, max_limit)))
     rows = list((await session.execute(stmt)).scalars().all())
     return [
         {

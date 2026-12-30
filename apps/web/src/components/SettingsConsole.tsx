@@ -12,6 +12,7 @@ import {
   Cpu,
   Database,
   DollarSign,
+  Download,
   FolderGit2,
   KeyRound,
   Layers,
@@ -1667,7 +1668,46 @@ export function SettingsConsole({
                       <option value="api_token.revoke">api_token.revoke</option>
                       <option value="auth.sso_login">auth.sso_login</option>
                       <option value="webhook.chatops">webhook.chatops</option>
+                      <option value="review.cancelled">review.cancelled</option>
                     </select>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        void api
+                          .downloadAuditLogsExport("csv", auditActionFilter || null)
+                          .catch((err) =>
+                            toast.error(
+                              t("settings.auditExportFail", {
+                                err: (err as Error).message,
+                              })
+                            )
+                          );
+                      }}
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>{t("settings.auditExportCsv")}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        void api
+                          .downloadAuditLogsExport("jsonl", auditActionFilter || null)
+                          .catch((err) =>
+                            toast.error(
+                              t("settings.auditExportFail", {
+                                err: (err as Error).message,
+                              })
+                            )
+                          );
+                      }}
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>{t("settings.auditExportJsonl")}</span>
+                    </Button>
                     <Button
                       type="button"
                       variant="outline"
