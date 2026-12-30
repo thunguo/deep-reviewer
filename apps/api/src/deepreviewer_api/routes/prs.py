@@ -3897,7 +3897,7 @@ async def reply_to_pr_review_thread(
     pr_id: str,
     thread_id: str,
     req: ReplyReviewThreadRequest,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:
@@ -3971,7 +3971,7 @@ async def resolve_pr_review_thread(
     pr_id: str,
     thread_id: str,
     req: ResolveReviewThreadRequest,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_interactive_human_session)],
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> dict[str, Any]:

@@ -71,6 +71,7 @@ from deepreviewer_api.deps import (
     get_container,
     get_current_user,
     get_db_session,
+    is_https_web_origin,
     require_interactive_human_session,
 )
 from deepreviewer_api.schemas.api import DevLoginRequest, UpdateUserPreferencesRequest
@@ -964,24 +965,53 @@ async def github_oauth_login(container: Annotated[AppContainer, Depends(get_cont
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="GITHUB_OAUTH_CLIENT_ID is not configured. Use /api/auth/dev-login in local development.",
         )
+    state = secrets.token_urlsafe(24)
+    cookie_val = encode_oauth_state_cookie(
+        provider="github",
+        state=state,
+        code_verifier="",
+        secret_key=cfg.app_secret_key,
+    )
     params = urllib.parse.urlencode(
         {
             "client_id": cfg.github_oauth_client_id,
             "redirect_uri": cfg.github_oauth_redirect_uri,
             "scope": "public_repo read:user user:email workflow",
+            "state": state,
         }
     )
     authorize_url, _ = derive_forge_oauth_urls(cfg.forge_api_base_url)
-    return RedirectResponse(url=f"{authorize_url}?{params}")
+    resp = RedirectResponse(url=f"{authorize_url}?{params}")
+    resp.set_cookie(
+        OAUTH_STATE_COOKIE_NAME,
+        cookie_val,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(cfg),
+        max_age=600,
+    )
+    return resp
 
 
 @router.get("/github/callback")
 async def github_oauth_callback(
+    request: Request,
     code: str,
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    state: str | None = None,
 ):
     cfg = container.settings
+    try:
+        decode_and_verify_oauth_state_cookie(
+            request.cookies.get(OAUTH_STATE_COOKIE_NAME),
+            expected_provider="github",
+            received_state=state,
+            secret_key=cfg.app_secret_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
     _, token_url = derive_forge_oauth_urls(cfg.forge_api_base_url)
     api_base = normalize_github_api_base(cfg.forge_api_base_url)
     ca_bundle = cfg.forge_ca_bundle or None
@@ -1092,7 +1122,15 @@ async def github_oauth_callback(
     )
     redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
     resp = RedirectResponse(url=redirect_url)
-    resp.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
+    resp.set_cookie(
+        "dr_session",
+        jwt_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(cfg),
+        max_age=86400 * 7,
+    )
     return resp
 
 
@@ -1155,6 +1193,7 @@ async def gitlab_oauth_login(container: Annotated[AppContainer, Depends(get_cont
         cookie_val,
         httponly=True,
         samesite="lax",
+        secure=is_https_web_origin(cfg),
         max_age=600,
     )
     return resp
@@ -1356,7 +1395,14 @@ async def gitlab_oauth_callback(
     redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
     resp = RedirectResponse(url=redirect_url)
     resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
-    resp.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    resp.set_cookie(
+        "dr_session",
+        jwt_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(cfg),
+        max_age=86400 * 7,
+    )
     return resp
 
 
@@ -1402,6 +1448,7 @@ async def oidc_sso_login(container: Annotated[AppContainer, Depends(get_containe
         cookie_val,
         httponly=True,
         samesite="lax",
+        secure=is_https_web_origin(cfg),
         max_age=600,
     )
     return resp
@@ -1573,7 +1620,14 @@ async def oidc_sso_callback(
     redirect_url = f"{cfg.web_base_url.rstrip('/')}/?token={urllib.parse.quote(jwt_token)}"
     resp = RedirectResponse(url=redirect_url)
     resp.delete_cookie(OAUTH_STATE_COOKIE_NAME)
-    resp.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    resp.set_cookie(
+        "dr_session",
+        jwt_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(cfg),
+        max_age=86400 * 7,
+    )
     return resp
 
 
@@ -1626,7 +1680,14 @@ async def dev_login(
         github_login=user.github_login,
         secret_key=container.settings.app_secret_key,
     )
-    response.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    response.set_cookie(
+        "dr_session",
+        jwt_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(container.settings),
+        max_age=86400 * 7,
+    )
     return {
         "access_token": jwt_token,
         "token_type": "bearer",

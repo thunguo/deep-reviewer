@@ -60,6 +60,11 @@ _bearer = HTTPBearer(auto_error=False)
 logger = logging.getLogger(__name__)
 
 
+def is_https_web_origin(cfg: Settings) -> bool:
+    """Return True when the configured public web base URL uses HTTPS (enforces `Secure` cookies)."""
+    return (cfg.web_base_url or "").strip().lower().startswith("https://")
+
+
 @dataclass
 class AppContainer:
     settings: Settings

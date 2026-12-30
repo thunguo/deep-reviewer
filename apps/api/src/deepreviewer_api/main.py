@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import FastAPI, status
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from reviewer_core.config import Settings, get_settings
@@ -121,7 +121,7 @@ def create_app(
 
     app = FastAPI(
         title="DeepReviewer API",
-        version="1.0.0",
+        version=DEEPRV_VERSION,
         description="Self-Hosted Zero-Webhook OSS AI Code Review Workbench",
         lifespan=lifespan,
     )
@@ -132,6 +132,14 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def _security_headers_middleware(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
 
     async def _probe_db() -> tuple[bool, float, str | None]:
         t0 = time.monotonic()

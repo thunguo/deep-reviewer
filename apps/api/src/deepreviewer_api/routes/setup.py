@@ -42,6 +42,7 @@ from deepreviewer_api.deps import (
     AppContainer,
     get_container,
     get_db_session,
+    is_https_web_origin,
     require_admin,
 )
 from deepreviewer_api.rate_limit import AUTH_RATE_LIMITER, extract_client_ip
@@ -356,7 +357,14 @@ async def initialize_solo_instance(
         github_login=user.github_login,
         secret_key=container.settings.app_secret_key,
     )
-    response.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    response.set_cookie(
+        "dr_session",
+        jwt_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(container.settings),
+        max_age=86400 * 7,
+    )
     return {
         "ok": True,
         "access_token": jwt_token,
@@ -416,7 +424,14 @@ async def solo_password_login(
         github_login=owner.github_login,
         secret_key=container.settings.app_secret_key,
     )
-    response.set_cookie("dr_session", jwt_token, httponly=True, samesite="lax", max_age=86400 * 7)
+    response.set_cookie(
+        "dr_session",
+        jwt_token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_web_origin(container.settings),
+        max_age=86400 * 7,
+    )
     return {
         "ok": True,
         "access_token": jwt_token,
