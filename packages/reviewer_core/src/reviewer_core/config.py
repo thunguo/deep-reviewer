@@ -114,6 +114,7 @@ class Settings(BaseSettings):
     daily_budget_usd: float | None = None
     monthly_budget_usd: float | None = None
     budget_alert_ratio: float = 0.8
+    metrics_bearer_token: str = ""
 
     # Sandbox & Workspace Runtime
     sandbox_driver: Literal["docker_isolated_pod", "opensandbox", "local_worktree"] = "docker_isolated_pod"
