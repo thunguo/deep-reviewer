@@ -980,6 +980,9 @@ export const zhCN = {
   "profile.checksDesc": "纯声明式 $0 静态策略规则（added_line_regex / protected_paths / required_companion / forbidden_files / pr_size_limit），零 Shell 执行风险，云端审查、本地 CLI、Git Hooks、MCP 与 CI 五端 100% 一致。",
   "profile.checksInsertTemplate": "插入示例模板",
   "profile.checksPlaceholder": "version: 1\nchecks:\n  - id: no-debug-print\n    type: added_line_regex\n    severity: P1\n    ...",
+
+  "auth.gitlabOAuthBtn": "使用 GitLab 登录",
+  "auth.oidcSsoBtn": "使用 {provider} 登录",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

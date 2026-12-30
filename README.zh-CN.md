@@ -23,12 +23,13 @@
 
 ---
 
-## DeepReviewer v1.8 核心特性
+## DeepReviewer v1.9 核心特性
 
 - **双代码托管平台全链路闭环（GitHub / GHES + GitLab CE/EE）**：零 Webhook ETag 错峰轮询为默认一等公民（`304 Not Modified` 不消耗限流配额），也支持按仓库单独开启 GitHub / GitLab Webhook；私有仓库通过瞬时认证头拉取（GitHub `x-access-token:` / GitLab `oauth2:` + `refs/merge-requests/<iid>/head`，绝不落盘 `.git/config`），支持自签名根证书 `FORGE_CA_BUNDLE`。
 - **声明式 `$0` 自定义策略规则引擎（`.deepreviewer/checks.yaml`）**：纯 Python 零 Shell 执行面，支持 5 大原语（`added_line_regex`、`protected_paths`、`required_companion`、`forbidden_files`、`pr_size_limit`），严格从可信 `base_sha` 加载防 Fork PR 投毒；一份规则在**云端审查、本地 CLI、Git Hooks、IDE MCP、CI Action 五端 100% 一致**，并支持在 Web「仓库规则与记忆」编辑器在线校验与 `.deepreviewer.zip` 导出。
 - **研发左移：双模 `deepreviewer mcp` + 无损 Git Hooks**：基于官方 `mcp` Python SDK 打造 stdio MCP Server，零配置即可向 Cursor / Claude Code / Antigravity / Windsurf 暴露 `.deepreviewer/` + `AGENTS.md` + `checks.yaml` 规范与本地 `$0` 预审；配置 `drv_...` 个人 API Token 后还可直接拉取远端 PR 审查发现并在编辑器内修复与标记状态；`deepreviewer install-hooks` 采用 marker block 无损挂载 `pre-commit`/`pre-push`，绝不破坏已有 husky 钩子。
 - **极速人机共治审查台（真路径路由 + 全键盘流 + 真实个人身份发评）**：支持直链分享（`/prs/<id>`、`/rules`、`/patrol`、`/settings/*`）、全局仓库切换与纯键盘审查流（`j`/`k`、`a`/`w`、`c`、`?`）；支持增量提交复审、行内编辑 AI 草案、人工新增评论、直接回复/AI 拟稿/Resolve 讨论串，并**严格以你本人的 GitHub/GitLab 账号**提交评审与合并。
+- **企业级多人身份认证（GitHub OAuth + GitLab OAuth2 + 通用 OIDC SSO）**：支持 Keycloak / Okta / Authentik / Authelia / 自托管 GitLab 一键多人登录，基于 `PyJWT` 完成 RS256/ES256 JWKS 公钥校验与无状态签名 Cookie (`state`/`nonce`/PKCE `S256`)，支持 GitLab 仓库权限自动同步、OIDC Groups/Email 角色映射、防跨提供商账号劫持隔离及 `auth.sso_login` 审计留痕。
 - **纵深零信任安全与治理审计**：`NoMergeGuardTransport` 物理阻断 GitHub / GHES / GitLab 全部 AI 合并与受保护分支提交；`drv_...` 个人 API Token 仅存 SHA-256 哈希并在 HTTP 层对所有对外发评/Approve/Merge 硬返回 `403`；基于 `detect-secrets` 实现 `$0` 密钥泄露扫描与脱敏；内置追加式 **安全与治理审计日志（AuditLog）**。
 - **7 套主流 LLM 预设 + 自动容灾 Failover + 预算与效能看板**：原生支持 OpenAI、Anthropic、Gemini、DeepSeek、OpenRouter、本地 Ollama 与 Custom 网关；内置 `ResilientChatModel` 自动备用厂商容灾（429/超时/5xx 无缝切换）、日/月预算熔断与可导出 Markdown/CSV 的效能与误报率看板。
 - **自托管运维加固**：幂等安全迁移脚本 `scripts/safe_migrate.py`（`deepreviewer db-migrate`）自动识别并安全升级历史 `create_tables()` 存量库；DBOS 每日数据留存自动裁剪（清理过期 Trace/旧 Diff，永久保留 Finding 与 `AGENTS.md` 记忆）；三层自适应沙箱支持单仓 `none` 强断网与免 Docker `readonly_no_sandbox`。

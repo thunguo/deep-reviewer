@@ -62,6 +62,10 @@ export interface BudgetSnapshotData {
 
 export interface AuthConfigData {
   github_oauth_enabled: boolean;
+  gitlab_oauth_enabled?: boolean;
+  gitlab_oauth_base_url?: string;
+  oidc_enabled?: boolean;
+  oidc_display_name?: string;
   enable_dev_auth: boolean;
   dev_accounts: DevAccountItem[];
 }

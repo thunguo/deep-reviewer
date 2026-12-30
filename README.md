@@ -23,7 +23,7 @@ Use DeepReviewer progressively — start with a **zero-server `$0` GitHub Action
 
 ---
 
-## Why DeepReviewer v1.8?
+## Why DeepReviewer v1.9?
 
 | Pain Point with SaaS Review Bots | How DeepReviewer v1.8 Solves It |
 | --- | --- |
@@ -142,7 +142,7 @@ Open **`http://localhost:3000`** and complete the 4-step Onboarding Stepper:
 3. Choose from **7 LLM presets** (plus optional Secondary Failover provider) and test connectivity live.
 4. Add your first repository — DeepReviewer syncs open PRs/MRs immediately with zero webhook configuration.
 
-> **Upgrading to Community / Team Mode**: Configure GitHub OAuth credentials anytime to enable multi-user login with automatic per-repository permission sync (`admin`/`maintain`/`write` → Maintainer; `read` → Contributor with daily self-review quotas).
+> **Upgrading to Community / Team Mode**: Configure **GitHub OAuth**, **GitLab OAuth2** (`GITLAB_OAUTH_CLIENT_ID` / `GITLAB_OAUTH_CLIENT_SECRET`), or **Generic OIDC SSO** (`OIDC_ISSUER_URL` / `OIDC_CLIENT_ID` / `OIDC_ADMIN_GROUPS` / `OIDC_MAINTAINER_GROUPS` for Keycloak, Okta, Authentik, Authelia) anytime to enable multi-user login with PKCE, JWKS cryptographic verification, automatic forge permission sync, and OIDC group-to-role mapping.
 
 ---
 

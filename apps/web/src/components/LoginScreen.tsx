@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, GitBranch, Globe, Lock, Moon, Sun } from "lucide-react";
+import { ArrowRight, GitBranch, Globe, KeyRound, Lock, Moon, ShieldCheck, Sun } from "lucide-react";
 import { API_BASE } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { AuthConfigData, SetupStatusData } from "@/lib/types";
@@ -37,7 +37,10 @@ export function LoginScreen({
     ? authConfig.dev_accounts
     : [];
   const showSoloForm = setupStatus?.deployment_mode === "solo" && setupStatus?.onboarding_completed;
-  const showGithubOAuth = Boolean(authConfig?.github_oauth_enabled || !showSoloForm);
+  const showGithubOAuth = Boolean(authConfig?.github_oauth_enabled);
+  const showGitlabOAuth = Boolean(authConfig?.gitlab_oauth_enabled);
+  const showOidcSso = Boolean(authConfig?.oidc_enabled);
+  const hasAnySso = showGithubOAuth || showGitlabOAuth || showOidcSso;
 
   async function handleSoloSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -135,16 +138,48 @@ export function LoginScreen({
             </form>
           )}
 
-          {/* Primary GitHub OAuth Sign-In */}
-          {showGithubOAuth && authConfig?.github_oauth_enabled && (
-            <div className={showSoloForm ? "mt-4 border-t border-border pt-4" : "mt-6"}>
-              <a
-                href={`${API_BASE}/api/auth/github/login`}
-                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-              >
-                <GitBranch className="h-4 w-4" />
-                <span>{t("auth.githubOAuthBtn")}</span>
-              </a>
+          {/* Multi-Provider OAuth2 / OIDC Sign-In (GitHub / GitLab / Enterprise OIDC) */}
+          {hasAnySso && (
+            <div className={showSoloForm ? "mt-4 space-y-2.5 border-t border-border pt-4" : "mt-6 space-y-2.5"}>
+              {showGithubOAuth && (
+                <a
+                  href={`${API_BASE}/api/auth/github/login`}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                >
+                  <GitBranch className="h-4 w-4 shrink-0" />
+                  <span>{t("auth.githubOAuthBtn")}</span>
+                </a>
+              )}
+              {showGitlabOAuth && (
+                <a
+                  href={`${API_BASE}/api/auth/gitlab/login`}
+                  className={
+                    showGithubOAuth
+                      ? "inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-medium text-foreground transition-colors hover:border-[var(--border-strong)] hover:bg-accent"
+                      : "inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                  }
+                >
+                  <KeyRound className="h-4 w-4 shrink-0" />
+                  <span>{t("auth.gitlabOAuthBtn")}</span>
+                </a>
+              )}
+              {showOidcSso && (
+                <a
+                  href={`${API_BASE}/api/auth/oidc/login`}
+                  className={
+                    showGithubOAuth || showGitlabOAuth
+                      ? "inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-medium text-foreground transition-colors hover:border-[var(--border-strong)] hover:bg-accent"
+                      : "inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                  }
+                >
+                  <ShieldCheck className="h-4 w-4 shrink-0" />
+                  <span>
+                    {t("auth.oidcSsoBtn", {
+                      provider: authConfig?.oidc_display_name || "Enterprise SSO (OIDC)",
+                    })}
+                  </span>
+                </a>
+              )}
             </div>
           )}
 
