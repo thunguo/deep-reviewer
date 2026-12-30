@@ -4,28 +4,28 @@ import { useMemo } from "react";
 import {
   Activity,
   BarChart3,
-  BookOpen,
+  FolderGit2,
   GitPullRequest,
+  Inbox,
   Moon,
   RefreshCw,
   Settings,
-  ShieldCheck,
+  ShieldAlert,
   Sun,
-  Users,
 } from "lucide-react";
 import { CommandPalette as AstryxCommandPalette } from "@astryxdesign/core/CommandPalette";
-import { Badge } from "@astryxdesign/core/Badge";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { createStaticSource, type SearchableItem } from "@astryxdesign/core/Typeahead";
-import type { PullRequestItem, UserRole } from "@/lib/types";
+import type { PullRequestItem, RepositoryItem, UserRole } from "@/lib/types";
+import type { InboxQueueId, WorkspaceViewId } from "@/lib/routes";
 import { formatPrNumber, getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { isViewAllowedForRole, type WorkspaceViewId } from "@/components/AppShell";
+import { isViewAllowedForRole } from "@/shell/ReviewOSShell";
 
 interface PaletteItem extends SearchableItem {
   auxiliaryData: {
     group: string;
-    kind: "pr" | "nav" | "action";
+    kind: "pr" | "repo" | "nav" | "action";
     subtitle?: string;
     badge?: string;
     dotVariant?: "success" | "warning" | "error" | "accent" | "neutral";
@@ -38,10 +38,12 @@ interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   prs: PullRequestItem[];
+  repositories: RepositoryItem[];
   userRole: UserRole;
   darkTheme: boolean;
   onSelectPr: (prId: string) => void;
-  onSwitchView: (view: WorkspaceViewId) => void;
+  onSelectRepo: (repoId: string) => void;
+  onSwitchView: (view: WorkspaceViewId, queue?: InboxQueueId) => void;
   onSyncPrs: () => void;
   onReReview?: () => void;
   onToggleTrace: () => void;
@@ -50,16 +52,14 @@ interface CommandPaletteProps {
 
 function renderPaletteIcon(key: string) {
   switch (key) {
-    case "prs":
-      return <GitPullRequest className="h-4 w-4 text-muted-foreground" />;
+    case "inbox":
+      return <Inbox className="h-4 w-4 text-muted-foreground" />;
     case "patrol":
-      return <ShieldCheck className="h-4 w-4 text-muted-foreground" />;
-    case "analytics":
+      return <ShieldAlert className="h-4 w-4 text-muted-foreground" />;
+    case "repos":
+      return <FolderGit2 className="h-4 w-4 text-muted-foreground" />;
+    case "insights":
       return <BarChart3 className="h-4 w-4 text-muted-foreground" />;
-    case "rules":
-      return <BookOpen className="h-4 w-4 text-muted-foreground" />;
-    case "users":
-      return <Users className="h-4 w-4 text-muted-foreground" />;
     case "settings":
       return <Settings className="h-4 w-4 text-muted-foreground" />;
     case "sync":
@@ -79,9 +79,11 @@ export function CommandPalette({
   open,
   onOpenChange,
   prs,
+  repositories,
   userRole,
   darkTheme,
   onSelectPr,
+  onSelectRepo,
   onSwitchView,
   onSyncPrs,
   onReReview,
@@ -114,38 +116,83 @@ export function CommandPalette({
           subtitle: `${pr.repository_full_name} · @${pr.author_login}`,
           badge: sm.label,
           dotVariant,
-          iconKey: "prs",
-          action: () => {
-            onSelectPr(pr.id);
-            onSwitchView("studio");
-          },
+          iconKey: "pr",
+          action: () => onSelectPr(pr.id),
         },
       });
     }
 
-    const navDefs: { id: WorkspaceViewId; label: string; iconKey: string }[] = [
-      {
-        id: "prs",
-        label: userRole === "contributor" ? t("nav.myPrs") : t("nav.reviewQueue"),
-        iconKey: "prs",
-      },
-      { id: "patrol", label: t("nav.patrol"), iconKey: "patrol" },
-      { id: "analytics", label: t("nav.insights"), iconKey: "analytics" },
-      { id: "rules", label: t("nav.repositories"), iconKey: "rules" },
-      { id: "users", label: t("nav.users"), iconKey: "users" },
-      { id: "settings", label: t("nav.workspaceSettings"), iconKey: "settings" },
-    ];
+    if (isViewAllowedForRole("repositories", userRole)) {
+      for (const repo of repositories) {
+        out.push({
+          id: `repo:${repo.id}`,
+          label: repo.full_name,
+          auxiliaryData: {
+            group: t("v3.nav.repositories"),
+            kind: "repo",
+            subtitle: `${repo.forge_type === "gitlab" ? "GitLab" : "GitHub"} · ${repo.default_branch}`,
+            iconKey: "repos",
+            action: () => onSelectRepo(repo.id),
+          },
+        });
+      }
+    }
 
-    for (const nav of navDefs) {
-      if (!isViewAllowedForRole(nav.id, userRole)) continue;
+    out.push({
+      id: "nav:inbox",
+      label: userRole === "contributor" ? t("nav.myPrs") : t("v3.nav.inbox"),
+      auxiliaryData: {
+        group: t("cmd.navAndActions"),
+        kind: "nav",
+        iconKey: "inbox",
+        action: () => onSwitchView("inbox", "all"),
+      },
+    });
+    if (isViewAllowedForRole("insights", userRole)) {
       out.push({
-        id: `nav:${nav.id}`,
-        label: nav.label,
+        id: "nav:patrol",
+        label: `${t("v3.nav.inbox")} · ${t("v3.inbox.queuePatrol")}`,
         auxiliaryData: {
           group: t("cmd.navAndActions"),
           kind: "nav",
-          iconKey: nav.iconKey,
-          action: () => onSwitchView(nav.id),
+          iconKey: "patrol",
+          action: () => onSwitchView("inbox", "patrol"),
+        },
+      });
+    }
+    if (isViewAllowedForRole("repositories", userRole)) {
+      out.push({
+        id: "nav:repositories",
+        label: t("v3.nav.repositories"),
+        auxiliaryData: {
+          group: t("cmd.navAndActions"),
+          kind: "nav",
+          iconKey: "repos",
+          action: () => onSwitchView("repositories"),
+        },
+      });
+    }
+    if (isViewAllowedForRole("insights", userRole)) {
+      out.push({
+        id: "nav:insights",
+        label: t("v3.nav.insights"),
+        auxiliaryData: {
+          group: t("cmd.navAndActions"),
+          kind: "nav",
+          iconKey: "insights",
+          action: () => onSwitchView("insights"),
+        },
+      });
+    }
+    if (isViewAllowedForRole("settings", userRole)) {
+      out.push({
+        id: "nav:settings",
+        label: t("v3.nav.settings"),
+        auxiliaryData: {
+          group: t("cmd.navAndActions"),
+          kind: "nav",
+          iconKey: "settings",
+          action: () => onSwitchView("settings"),
         },
       });
     }
@@ -196,11 +243,13 @@ export function CommandPalette({
     return out;
   }, [
     prs,
+    repositories,
     locale,
     userRole,
     darkTheme,
     t,
     onSelectPr,
+    onSelectRepo,
     onSwitchView,
     onSyncPrs,
     onReReview,
@@ -250,7 +299,9 @@ export function CommandPalette({
             </div>
           </div>
           {item.auxiliaryData.badge && (
-            <Badge variant="neutral" label={item.auxiliaryData.badge} />
+            <span className="shrink-0 font-mono-code text-[11px] text-muted-foreground">
+              {item.auxiliaryData.badge}
+            </span>
           )}
         </div>
       )}

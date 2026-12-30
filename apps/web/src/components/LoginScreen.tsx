@@ -23,7 +23,7 @@ import { API_BASE } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { AuthConfigData, SetupStatusData } from "@/lib/types";
 import { getRoleMeta } from "@/lib/format";
-import { DeepReviewerLogoMark } from "@/components/AppShell";
+import { DeepReviewerLogoMark } from "@/shell/ReviewOSShell";
 
 interface LoginScreenProps {
   darkTheme: boolean;

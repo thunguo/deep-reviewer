@@ -4,18 +4,17 @@ import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
-  BookOpen,
-  GitPullRequest,
+  FolderGit2,
   Globe,
+  Inbox,
   Moon,
   RefreshCw,
   Search,
   Settings,
-  ShieldCheck,
   Sun,
-  Users,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Button } from "@astryxdesign/core/Button";
 import type { FindingResolutionStatus, UserRole } from "@/lib/types";
 import { api, getStoredToken, setStoredToken } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -24,25 +23,25 @@ import { getRoleMeta, getVerdictMeta } from "@/lib/format";
 import {
   buildAppUrl,
   parseAppLocation,
+  type InboxQueueId,
+  type RepoWorkspaceTabId,
   type SettingsSectionId,
+  type StudioLensId,
   type StudioTabId,
   type WorkspaceViewId,
 } from "@/lib/routes";
+import { ReviewOSShell, isViewAllowedForRole } from "@/shell/ReviewOSShell";
+import { CommandPalette } from "@/shell/CommandPalette";
+import { DecisionInboxView } from "@/views/inbox/DecisionInboxView";
 import { AdminUsersView } from "@/components/AdminUsersView";
 import { AnalyticsDashboard } from "@/components/AnalyticsDashboard";
-import { MatrixLoader } from "@/components/beautifului/primitives";
-import { AppShellFrame, isViewAllowedForRole } from "@/components/AppShell";
-import { CommandPalette } from "@/components/CommandPalette";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { GitHubPATDialog } from "@/components/GitHubPATDialog";
 import { LoginScreen } from "@/components/LoginScreen";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
-import { PatrolDashboard } from "@/components/PatrolDashboard";
-import { PullRequestDirectory } from "@/components/PullRequestDirectory";
 import { ReviewStudio } from "@/components/ReviewStudio";
 import { RulesWorkspace } from "@/components/RulesWorkspace";
 import { SettingsConsole } from "@/components/SettingsConsole";
-import { Button } from "@/components/ui/button";
 
 export function WorkbenchApp() {
   const qc = useQueryClient();
@@ -51,8 +50,11 @@ export function WorkbenchApp() {
   const [token, setToken] = useState<string | null>(null);
   const [authHydrated, setAuthHydrated] = useState(false);
 
-  const [activeView, setActiveView] = useState<WorkspaceViewId>("prs");
-  const [studioTab, setStudioTab] = useState<StudioTabId>("overview");
+  const [activeView, setActiveView] = useState<WorkspaceViewId>("inbox");
+  const [inboxQueue, setInboxQueue] = useState<InboxQueueId>("all");
+  const [studioLens, setStudioLens] = useState<StudioLensId>("code");
+  const [studioTab, setStudioTab] = useState<StudioTabId>("diff");
+  const [repoTab, setRepoTab] = useState<RepoWorkspaceTabId>("prs");
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("ai");
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
   const [analyticsDays, setAnalyticsDays] = useState<number>(30);
@@ -64,8 +66,9 @@ export function WorkbenchApp() {
     Record<string, CIDiagnosisResult>
   >({});
 
-  // Clean spacious defaults: right AI drawer closed until toggled
+  // Auto-zen collapse: sidebar collapses smoothly when entering Zen Review Studio
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [preZenSidebarCollapsed, setPreZenSidebarCollapsed] = useState(false);
   const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [patDialogOpen, setPatDialogOpen] = useState(false);
@@ -74,21 +77,41 @@ export function WorkbenchApp() {
     (
       next: {
         view: WorkspaceViewId;
+        inboxQueue?: InboxQueueId;
         prId?: string | null;
+        studioLens?: StudioLensId;
         studioTab?: StudioTabId;
-        settingsSection?: SettingsSectionId;
         repoId?: string | null;
+        repoTab?: RepoWorkspaceTabId;
+        settingsSection?: SettingsSectionId;
       },
       options?: { replace?: boolean }
     ) => {
+      // Auto-collapse sidebar on entering Zen Studio, restore on exit
+      if (next.view === "studio" && activeView !== "studio") {
+        setPreZenSidebarCollapsed(sidebarCollapsed);
+        setSidebarCollapsed(true);
+      } else if (next.view !== "studio" && activeView === "studio") {
+        setSidebarCollapsed(preZenSidebarCollapsed);
+      }
+
       setActiveView(next.view);
+      if (next.inboxQueue !== undefined) {
+        setInboxQueue(next.inboxQueue);
+      }
       if (next.view === "studio" && next.prId !== undefined) {
         setSelectedPrId(next.prId);
+      }
+      if (next.studioLens !== undefined) {
+        setStudioLens(next.studioLens);
       }
       if (next.studioTab !== undefined) {
         setStudioTab(next.studioTab);
       } else if (next.view !== "studio") {
-        setStudioTab("overview");
+        setStudioTab("diff");
+      }
+      if (next.repoTab !== undefined) {
+        setRepoTab(next.repoTab);
       }
       if (next.settingsSection !== undefined) {
         setSettingsSection(next.settingsSection);
@@ -99,10 +122,13 @@ export function WorkbenchApp() {
       if (typeof window !== "undefined") {
         const targetUrl = buildAppUrl({
           view: next.view,
+          inboxQueue: next.inboxQueue ?? inboxQueue,
           prId: next.prId !== undefined ? next.prId : selectedPrId,
-          studioTab: next.studioTab ?? (next.view === "studio" ? studioTab : "overview"),
-          settingsSection: next.settingsSection ?? settingsSection,
+          studioLens: next.studioLens ?? (next.view === "studio" ? studioLens : "code"),
+          studioTab: next.studioTab ?? (next.view === "studio" ? studioTab : "diff"),
           repoId: next.repoId !== undefined ? next.repoId : selectedRepoId,
+          repoTab: next.repoTab ?? repoTab,
+          settingsSection: next.settingsSection ?? settingsSection,
         });
         const currentUrl = `${window.location.pathname}${window.location.search}`;
         if (currentUrl !== targetUrl) {
@@ -114,7 +140,18 @@ export function WorkbenchApp() {
         }
       }
     },
-    [selectedPrId, studioTab, settingsSection, selectedRepoId]
+    [
+      activeView,
+      sidebarCollapsed,
+      preZenSidebarCollapsed,
+      inboxQueue,
+      selectedPrId,
+      studioLens,
+      studioTab,
+      selectedRepoId,
+      repoTab,
+      settingsSection,
+    ]
   );
 
   useEffect(() => {
@@ -123,14 +160,17 @@ export function WorkbenchApp() {
     setToken(getStoredToken());
     const parsed = parseAppLocation(window.location.pathname, window.location.search);
     setActiveView(parsed.view);
+    setInboxQueue(parsed.inboxQueue);
     if (parsed.prId) setSelectedPrId(parsed.prId);
+    setStudioLens(parsed.studioLens);
     setStudioTab(parsed.studioTab);
+    setRepoTab(parsed.repoTab);
     setSettingsSection(parsed.settingsSection);
     if (parsed.repoId) setSelectedRepoId(parsed.repoId);
-    // Normalize legacy `/?pr=<id>` or `/` to canonical path cleanly without adding history entry
+    if (parsed.view === "studio") setSidebarCollapsed(true);
     const canonical = buildAppUrl(parsed);
     const current = `${window.location.pathname}${window.location.search}`;
-    if (params.get("pr") || current === "/") {
+    if (params.get("pr") || current === "/" || current === "/prs") {
       window.history.replaceState({}, "", canonical);
     }
     setAuthHydrated(true);
@@ -141,8 +181,11 @@ export function WorkbenchApp() {
     const onPopState = () => {
       const parsed = parseAppLocation(window.location.pathname, window.location.search);
       setActiveView(parsed.view);
+      setInboxQueue(parsed.inboxQueue);
       if (parsed.prId) setSelectedPrId(parsed.prId);
+      setStudioLens(parsed.studioLens);
       setStudioTab(parsed.studioTab);
+      setRepoTab(parsed.repoTab);
       setSettingsSection(parsed.settingsSection);
       if (parsed.repoId !== null) setSelectedRepoId(parsed.repoId);
     };
@@ -226,7 +269,7 @@ export function WorkbenchApp() {
 
   useEffect(() => {
     if (user && !isViewAllowedForRole(activeView, user.role)) {
-      navigateTo({ view: "prs" }, { replace: true });
+      navigateTo({ view: "inbox" }, { replace: true });
     }
     if (user?.ui_language === "zh-CN" || user?.ui_language === "en-US") {
       setLocale(user.ui_language);
@@ -266,7 +309,10 @@ export function WorkbenchApp() {
   const analyticsQuery = useQuery({
     queryKey: ["analytics", selectedRepoId, analyticsDays, token, userRole],
     queryFn: () => api.getAnalyticsSummary(selectedRepoId, analyticsDays),
-    enabled: isMaintainerOrAdmin && activeView === "analytics",
+    enabled:
+      isMaintainerOrAdmin &&
+      (activeView === "insights" ||
+        (activeView === "repositories" && repoTab === "health")),
   });
 
   const packsQuery = useQuery({
@@ -342,7 +388,7 @@ export function WorkbenchApp() {
       setToken(res.access_token);
       setSelectedPrId(null);
       setSelectedRunHistoryId(null);
-      setActiveView("prs");
+      setActiveView("inbox");
       toast.success(
         t("toast.loggedIn", {
           login: res.user.github_login,
@@ -365,7 +411,7 @@ export function WorkbenchApp() {
       setToken(res.access_token);
       setSelectedPrId(null);
       setSelectedRunHistoryId(null);
-      setActiveView("prs");
+      setActiveView("inbox");
       toast.success(t("toast.loggedInSimple", { login: res.github_login }));
     } finally {
       setBusyAction(null);
@@ -378,7 +424,7 @@ export function WorkbenchApp() {
     setToken(accessToken);
     setSelectedPrId(null);
     setSelectedRunHistoryId(null);
-    setActiveView("prs");
+    setActiveView("inbox");
     toast.success(t("toast.initDone"));
   };
 
@@ -786,17 +832,18 @@ export function WorkbenchApp() {
     }
   };
 
-  const handleApprovePullRequest = async (body = "") => {
-    if (!activePr) return;
-    setBusyAction(`approve-pr-${activePr.id}`);
+  const handleApprovePullRequestById = async (targetPrId: string, body = "") => {
+    const targetPr = prs.find((p) => p.id === targetPrId) || activePr;
+    setBusyAction(`approve-pr-${targetPrId}`);
     try {
-      const res = await api.approvePullRequest(activePr.id, body);
+      const res = await api.approvePullRequest(targetPrId, body);
       await qc.invalidateQueries({ queryKey: ["prs"] });
-      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      await qc.invalidateQueries({ queryKey: ["pr-detail", targetPrId] });
+      await qc.invalidateQueries({ queryKey: ["inbox-preview", targetPrId] });
       toast.success(
         t("toast.prApproved", {
           login: res.approved_by_login,
-          number: activePr.pr_number,
+          number: targetPr?.pr_number || 0,
         })
       );
     } catch (e) {
@@ -810,18 +857,27 @@ export function WorkbenchApp() {
     }
   };
 
-  const handleMergePullRequest = async (method: "squash" | "merge" | "rebase") => {
+  const handleApprovePullRequest = async (body = "") => {
     if (!activePr) return;
-    setBusyAction(`merge-pr-${activePr.id}`);
+    await handleApprovePullRequestById(activePr.id, body);
+  };
+
+  const handleMergePullRequestById = async (
+    targetPrId: string,
+    method: "squash" | "merge" | "rebase"
+  ) => {
+    const targetPr = prs.find((p) => p.id === targetPrId) || activePr;
+    setBusyAction(`merge-pr-${targetPrId}`);
     try {
-      const res = await api.mergePullRequest(activePr.id, method);
+      const res = await api.mergePullRequest(targetPrId, method);
       await qc.invalidateQueries({ queryKey: ["prs"] });
-      await qc.invalidateQueries({ queryKey: ["pr-detail", activePr.id] });
+      await qc.invalidateQueries({ queryKey: ["pr-detail", targetPrId] });
+      await qc.invalidateQueries({ queryKey: ["inbox-preview", targetPrId] });
       await qc.invalidateQueries({ queryKey: ["workspaces"] });
       toast.success(
         t("toast.prMerged", {
           login: res.merged_by_login,
-          number: activePr.pr_number,
+          number: targetPr?.pr_number || 0,
         })
       );
     } catch (e) {
@@ -833,6 +889,11 @@ export function WorkbenchApp() {
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleMergePullRequest = async (method: "squash" | "merge" | "rebase") => {
+    if (!activePr) return;
+    await handleMergePullRequestById(activePr.id, method);
   };
 
   const handlePublishSelected = async (event: "COMMENT" | "REQUEST_CHANGES") => {
@@ -1105,8 +1166,8 @@ export function WorkbenchApp() {
 
   if (!authHydrated || meQuery.isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-shell text-foreground">
-        <MatrixLoader label={t("brand.loading")} />
+      <div className="flex min-h-screen items-center justify-center bg-shell text-sm text-muted-foreground">
+        {t("brand.loading")}
       </div>
     );
   }
@@ -1153,24 +1214,24 @@ export function WorkbenchApp() {
   const mobileNavItems = (
     [
       {
-        id: "prs" as WorkspaceViewId,
-        label: userRole === "contributor" ? t("nav.myPrs") : t("nav.pullRequests"),
-        icon: GitPullRequest,
+        id: "inbox" as WorkspaceViewId,
+        label: userRole === "contributor" ? t("nav.myPrs") : t("v3.nav.inbox"),
+        icon: Inbox,
       },
-      { id: "patrol" as WorkspaceViewId, label: t("nav.patrolShort"), icon: ShieldCheck },
-      { id: "analytics" as WorkspaceViewId, label: t("nav.analyticsShort"), icon: BarChart3 },
-      { id: "rules" as WorkspaceViewId, label: t("nav.rulesShort"), icon: BookOpen },
-      { id: "users" as WorkspaceViewId, label: t("nav.usersShort"), icon: Users },
-      { id: "settings" as WorkspaceViewId, label: t("nav.settingsShort"), icon: Settings },
+      { id: "repositories" as WorkspaceViewId, label: t("v3.nav.repositories"), icon: FolderGit2 },
+      { id: "insights" as WorkspaceViewId, label: t("v3.nav.insights"), icon: BarChart3 },
+      { id: "settings" as WorkspaceViewId, label: t("v3.nav.settings"), icon: Settings },
     ] as const
   ).filter((it) => isViewAllowedForRole(it.id, userRole));
 
-  const filteredPatrolReports = selectedRepoId
-    ? patrolReports.filter((r) => r.repository_id === selectedRepoId)
-    : patrolReports;
+  const legacySettingsSectionMap = (sec: SettingsSectionId) => {
+    if (sec === "notifications") return "notifications" as const;
+    if (sec === "developer" || sec === "ops") return "sandboxes" as const;
+    return "ai" as const;
+  };
 
   return (
-    <AppShellFrame
+    <ReviewOSShell
       activeView={activeView}
       onSelectView={(view, sec) =>
         navigateTo({ view, settingsSection: sec ?? settingsSection })
@@ -1178,18 +1239,11 @@ export function WorkbenchApp() {
       collapsed={sidebarCollapsed}
       onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
       repositories={repositories}
-      selectedRepoId={selectedRepoId}
-      onSelectRepoId={(rid) => {
-        setSelectedRepoId(rid);
-        if (activeView === "rules") {
-          navigateTo({ view: "rules", repoId: rid }, { replace: true });
-        }
-      }}
       prs={prs}
       activePrId={activePrId}
       onSelectPr={(id) => {
         setSelectedRunHistoryId(null);
-        navigateTo({ view: "studio", prId: id, studioTab: "overview" });
+        navigateTo({ view: "studio", prId: id, studioLens: "code", studioTab: "diff" });
       }}
       health={healthQuery.data}
       budget={settingsQuery.data?.budget_snapshot}
@@ -1213,51 +1267,41 @@ export function WorkbenchApp() {
       }}
     >
       {/* Mobile Compact Header (< lg) */}
-      <header className="flex items-center justify-between gap-2 border-b border-border bg-background px-4 py-3 lg:hidden">
+      <header className="flex items-center justify-between gap-2 border-b border-border bg-background px-4 py-2.5 lg:hidden">
         <span className="text-sm font-semibold">DeepReviewer</span>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <Button
-            type="button"
             variant="ghost"
             size="sm"
+            label={locale === "zh-CN" ? "EN" : "中文"}
+            icon={<Globe className="h-3.5 w-3.5" />}
             onClick={toggleLocale}
-            className="gap-1 font-mono-code text-xs"
-            aria-label={t("common.language")}
-          >
-            <Globe className="h-3.5 w-3.5" />
-            <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
-          </Button>
+          />
           <Button
-            type="button"
             variant="ghost"
-            size="icon"
+            size="sm"
+            isIconOnly
+            label={t("common.search")}
+            icon={<Search className="h-4 w-4" />}
             onClick={() => setCommandOpen(true)}
-            aria-label={t("common.search")}
-          >
-            <Search className="h-4 w-4" />
-          </Button>
+          />
           <Button
-            type="button"
             variant="ghost"
-            size="icon"
+            size="sm"
+            isIconOnly
+            label={t("common.toggleTheme")}
+            icon={darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             onClick={toggleTheme}
-            aria-label={t("common.toggleTheme")}
-          >
-            {darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </Button>
+          />
           <Button
-            type="button"
             variant="secondary"
-            size="xs"
-            disabled={busyAction === "sync-prs"}
+            size="sm"
+            label={t("common.sync")}
+            isLoading={busyAction === "sync-prs"}
+            icon={<RefreshCw className="h-3.5 w-3.5" />}
             onClick={handleSyncPullRequests}
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${busyAction === "sync-prs" ? "animate-spin" : ""}`}
-            />
-            <span>{t("common.sync")}</span>
-          </Button>
+          />
         </div>
       </header>
 
@@ -1266,7 +1310,7 @@ export function WorkbenchApp() {
         {mobileNavItems.map((it) => {
           const Icon = it.icon;
           const active =
-            activeView === it.id || (it.id === "prs" && activeView === "studio");
+            activeView === it.id || (it.id === "inbox" && activeView === "studio");
           return (
             <button
               key={it.id}
@@ -1283,39 +1327,36 @@ export function WorkbenchApp() {
         })}
       </nav>
 
-      {/* Main Workspace Surface */}
+      {/* Main Full-Bleed Workspace Surface */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
-        {activeView === "prs" && (
-          <div className="flex-1 overflow-y-auto">
-            <PullRequestDirectory
-              prs={prs}
-              repositories={repositories}
-              selectedRepoId={selectedRepoId}
-              onSelectRepoId={setSelectedRepoId}
-              user={user}
-              isSyncing={busyAction === "sync-prs"}
-              isScanningAutoReview={busyAction === "auto-review-scan"}
-              isBatchReviewing={busyAction === "batch-review"}
-              busyPrId={
-                busyAction?.startsWith("review-pr-")
-                  ? busyAction.replace("review-pr-", "")
-                  : null
-              }
-              onSyncPullRequests={handleSyncPullRequests}
-              onTriggerAutoReviewScan={handleTriggerAutoReviewScan}
-              onBatchReview={handleBatchReviewPullRequests}
-              onOpenPullRequest={(prId) => {
-                setSelectedRunHistoryId(null);
-                navigateTo({ view: "studio", prId, studioTab: "overview" });
-              }}
-              onQuickStartReview={(prId) => handleStartOrReReviewPr(prId)}
-              onAddRepository={
-                isAdmin
-                  ? () => navigateTo({ view: "settings", settingsSection: "repos" })
-                  : undefined
-              }
-            />
-          </div>
+        {activeView === "inbox" && (
+          <DecisionInboxView
+            prs={prs}
+            repositories={repositories}
+            patrolReports={patrolReports}
+            selectedRepoId={selectedRepoId}
+            onSelectRepoId={setSelectedRepoId}
+            activeQueue={inboxQueue}
+            onChangeQueue={(q) => navigateTo({ view: "inbox", inboxQueue: q })}
+            user={user}
+            busyAction={busyAction}
+            onSyncPullRequests={handleSyncPullRequests}
+            onTriggerAutoReviewScan={handleTriggerAutoReviewScan}
+            onRunPatrol={handleRunPatrol}
+            onBatchReview={handleBatchReviewPullRequests}
+            onOpenDeepReview={(prId) => {
+              setSelectedRunHistoryId(null);
+              navigateTo({ view: "studio", prId, studioLens: "code", studioTab: "diff" });
+            }}
+            onQuickStartReview={(prId) => handleStartOrReReviewPr(prId)}
+            onApprovePr={(prId) => void handleApprovePullRequestById(prId)}
+            onMergePr={(prId, method) => void handleMergePullRequestById(prId, method)}
+            onConnectRepository={
+              isAdmin
+                ? () => navigateTo({ view: "repositories", repoId: null })
+                : undefined
+            }
+          />
         )}
 
         {activeView === "studio" && (
@@ -1332,12 +1373,18 @@ export function WorkbenchApp() {
                 traceDrawerOpen={traceDrawerOpen}
                 activeTab={studioTab}
                 onTabChange={(nextTab) =>
-                  navigateTo({ view: "studio", prId: activePr.id, studioTab: nextTab })
+                  navigateTo({
+                    view: "studio",
+                    prId: activePr.id,
+                    studioLens:
+                      nextTab === "conflicts" || nextTab === "timeline" ? "checks" : "code",
+                    studioTab: nextTab,
+                  })
                 }
                 ciDiagnosis={ciDiagnosisByPr[activePr.id] || null}
                 isDiagnosingCI={busyAction === `ci-diag-${activePr.id}`}
                 isApprovingCI={busyAction === `ci-approve-${activePr.id}`}
-                onBackToDirectory={() => navigateTo({ view: "prs" })}
+                onBackToDirectory={() => navigateTo({ view: "inbox" })}
                 onToggleTraceDrawer={() => setTraceDrawerOpen((v) => !v)}
                 onSetTraceDrawerOpen={setTraceDrawerOpen}
                 onSelectRunHistory={(runId) => setSelectedRunHistoryId(runId)}
@@ -1378,38 +1425,17 @@ export function WorkbenchApp() {
                   {t("toast.noPrSelected")}
                 </p>
                 <Button
-                  type="button"
                   size="sm"
-                  onClick={() => navigateTo({ view: "prs" })}
-                >
-                  {t("toast.backToPrList")}
-                </Button>
+                  variant="primary"
+                  label={t("toast.backToPrList")}
+                  onClick={() => navigateTo({ view: "inbox" })}
+                />
               </div>
             )}
           </div>
         )}
 
-        {activeView === "patrol" && isMaintainerOrAdmin && (
-          <div className="flex-1 overflow-y-auto">
-            <PatrolDashboard
-              reports={filteredPatrolReports}
-              repositories={repositories}
-              busyAction={busyAction}
-              onRunPatrol={handleRunPatrol}
-              onOpenPrByNumber={(prNum) => {
-                const match = prs.find((p) => p.pr_number === prNum);
-                if (match) {
-                  setSelectedRunHistoryId(null);
-                  navigateTo({ view: "studio", prId: match.id, studioTab: "overview" });
-                } else {
-                  navigateTo({ view: "prs" });
-                }
-              }}
-            />
-          </div>
-        )}
-
-        {activeView === "analytics" && isMaintainerOrAdmin && (
+        {activeView === "insights" && isMaintainerOrAdmin && (
           <div className="flex-1 overflow-y-auto">
             <AnalyticsDashboard
               data={analyticsQuery.data}
@@ -1423,72 +1449,78 @@ export function WorkbenchApp() {
               onRefresh={() => {
                 void qc.invalidateQueries({ queryKey: ["analytics"] });
               }}
-              onOpenPrs={() => navigateTo({ view: "prs" })}
+              onOpenPrs={() => navigateTo({ view: "inbox" })}
             />
           </div>
         )}
 
-        {activeView === "rules" && isAdmin && (
+        {activeView === "repositories" && isMaintainerOrAdmin && (
           <div className="flex-1 overflow-y-auto">
             <RulesWorkspace
               repositories={repositories}
               selectedRepoId={selectedRepoId}
               onSelectRepoId={(rid) => {
                 setSelectedRepoId(rid);
-                navigateTo({ view: "rules", repoId: rid }, { replace: true });
+                navigateTo({ view: "repositories", repoId: rid, repoTab: "rules" }, { replace: true });
               }}
-              onOpenPrs={() => navigateTo({ view: "prs" })}
+              onOpenPrs={() => navigateTo({ view: "inbox" })}
               onOpenAddRepo={() =>
-                navigateTo({ view: "settings", settingsSection: "repos" })
+                navigateTo({ view: "settings", settingsSection: "ai" })
               }
-            />
-          </div>
-        )}
-
-        {activeView === "users" && isAdmin && (
-          <div className="flex-1 overflow-y-auto">
-            <AdminUsersView
-              users={adminUsers}
-              repositories={repositories}
-              currentUser={user}
-              enableDevAuth={Boolean(authConfigQuery.data?.enable_dev_auth)}
-              busyUserId={
-                busyAction?.startsWith("role-")
-                  ? busyAction.replace("role-", "")
-                  : null
-              }
-              onUpdateRole={handleUpdateUserRole}
-              onSyncPermissions={handleSyncUserPermissions}
             />
           </div>
         )}
 
         {activeView === "settings" && isAdmin && (
           <div className="flex-1 overflow-y-auto">
-            <SettingsConsole
-              repositories={repositories}
-              packs={packsQuery.data?.packs || []}
-              workspaces={workspaces}
-              settings={settingsQuery.data}
-              activeSection={settingsSection}
-              onSelectSection={(sec) =>
-                navigateTo({ view: "settings", settingsSection: sec })
-              }
-              onOpenRulesForRepo={(rid) =>
-                navigateTo({ view: "rules", repoId: rid })
-              }
-              busyAction={busyAction}
-              onAddRepo={handleAddRepo}
-              onUpdateRepo={handleUpdateRepo}
-              onDeleteRepo={handleDeleteRepo}
-              onSaveSettings={handleSaveSettings}
-              onDestroyWorkspace={(wsId) => handleWorkspaceAction(wsId, "destroy")}
-              onReapExpiredWorkspaces={async () => {
-                const res = await api.reapExpiredWorkspaces();
-                await qc.invalidateQueries({ queryKey: ["workspaces"] });
-                toast.success(t("toast.reapedWorkspaces", { count: res.count }));
-              }}
-            />
+            {settingsSection === "members" ? (
+              <AdminUsersView
+                users={adminUsers}
+                repositories={repositories}
+                currentUser={user}
+                enableDevAuth={Boolean(authConfigQuery.data?.enable_dev_auth)}
+                busyUserId={
+                  busyAction?.startsWith("role-")
+                    ? busyAction.replace("role-", "")
+                    : null
+                }
+                onUpdateRole={handleUpdateUserRole}
+                onSyncPermissions={handleSyncUserPermissions}
+              />
+            ) : (
+              <SettingsConsole
+                repositories={repositories}
+                packs={packsQuery.data?.packs || []}
+                workspaces={workspaces}
+                settings={settingsQuery.data}
+                activeSection={legacySettingsSectionMap(settingsSection)}
+                onSelectSection={(sec) =>
+                  navigateTo({
+                    view: "settings",
+                    settingsSection:
+                      sec === "notifications"
+                        ? "notifications"
+                        : sec === "sandboxes" || sec === "packs"
+                          ? "ops"
+                          : "ai",
+                  })
+                }
+                onOpenRulesForRepo={(rid) =>
+                  navigateTo({ view: "repositories", repoId: rid, repoTab: "rules" })
+                }
+                busyAction={busyAction}
+                onAddRepo={handleAddRepo}
+                onUpdateRepo={handleUpdateRepo}
+                onDeleteRepo={handleDeleteRepo}
+                onSaveSettings={handleSaveSettings}
+                onDestroyWorkspace={(wsId) => handleWorkspaceAction(wsId, "destroy")}
+                onReapExpiredWorkspaces={async () => {
+                  const res = await api.reapExpiredWorkspaces();
+                  await qc.invalidateQueries({ queryKey: ["workspaces"] });
+                  toast.success(t("toast.reapedWorkspaces", { count: res.count }));
+                }}
+              />
+            )}
           </div>
         )}
       </div>
@@ -1509,13 +1541,18 @@ export function WorkbenchApp() {
         open={commandOpen}
         onOpenChange={setCommandOpen}
         prs={prs}
+        repositories={repositories}
         userRole={userRole}
         darkTheme={darkTheme}
         onSelectPr={(id) => {
           setSelectedRunHistoryId(null);
-          navigateTo({ view: "studio", prId: id, studioTab: "overview" });
+          navigateTo({ view: "studio", prId: id, studioLens: "code", studioTab: "diff" });
         }}
-        onSwitchView={(view) => navigateTo({ view })}
+        onSelectRepo={(rid) => {
+          setSelectedRepoId(rid);
+          navigateTo({ view: "repositories", repoId: rid, repoTab: "prs" });
+        }}
+        onSwitchView={(view, q) => navigateTo({ view, inboxQueue: q })}
         onSyncPrs={handleSyncPullRequests}
         onReReview={
           activePr && activePr.can_re_review
@@ -1525,6 +1562,6 @@ export function WorkbenchApp() {
         onToggleTrace={() => setTraceDrawerOpen((v) => !v)}
         onToggleTheme={toggleTheme}
       />
-    </AppShellFrame>
+    </ReviewOSShell>
   );
 }

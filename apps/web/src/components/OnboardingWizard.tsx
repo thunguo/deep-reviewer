@@ -30,7 +30,7 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { LLMProviderPresetItem, SetupStatusData } from "@/lib/types";
-import { DeepReviewerLogoMark } from "@/components/AppShell";
+import { DeepReviewerLogoMark } from "@/shell/ReviewOSShell";
 
 interface OnboardingWizardProps {
   darkTheme: boolean;

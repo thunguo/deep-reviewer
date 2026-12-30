@@ -31,7 +31,7 @@ import { Heading } from "@astryxdesign/core/Heading";
 import { Selector } from "@astryxdesign/core/Selector";
 import { api } from "@/lib/api";
 import { useI18n, type I18nKey } from "@/lib/i18n";
-import type { SettingsSectionId } from "@/lib/routes";
+type SettingsSectionId = "ai" | "repos" | "notifications" | "sandboxes" | "packs";
 import { RepoProfileEditor } from "@/components/RepoProfileEditor";
 import type {
   AuditLogItem,
