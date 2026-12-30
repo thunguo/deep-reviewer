@@ -34,14 +34,14 @@ import { ReviewOSShell, isViewAllowedForRole } from "@/shell/ReviewOSShell";
 import { CommandPalette } from "@/shell/CommandPalette";
 import { DecisionInboxView } from "@/views/inbox/DecisionInboxView";
 import { ZenReviewStudio } from "@/views/studio/ZenReviewStudio";
-import { AdminUsersView } from "@/components/AdminUsersView";
+import { RepositoriesDirectoryView } from "@/views/repositories/RepositoriesDirectoryView";
+import { RepositoryWorkspaceView } from "@/views/repositories/RepositoryWorkspaceView";
+import { InstanceSettingsView } from "@/views/settings/InstanceSettingsView";
 import { AnalyticsDashboard } from "@/components/AnalyticsDashboard";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { GitHubPATDialog } from "@/components/GitHubPATDialog";
 import { LoginScreen } from "@/components/LoginScreen";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
-import { RulesWorkspace } from "@/components/RulesWorkspace";
-import { SettingsConsole } from "@/components/SettingsConsole";
 
 export function WorkbenchApp() {
   const qc = useQueryClient();
@@ -1224,11 +1224,8 @@ export function WorkbenchApp() {
     ] as const
   ).filter((it) => isViewAllowedForRole(it.id, userRole));
 
-  const legacySettingsSectionMap = (sec: SettingsSectionId) => {
-    if (sec === "notifications") return "notifications" as const;
-    if (sec === "developer" || sec === "ops") return "sandboxes" as const;
-    return "ai" as const;
-  };
+  const activeRepository =
+    repositories.find((r) => r.id === selectedRepoId) || null;
 
   return (
     <ReviewOSShell
@@ -1464,73 +1461,82 @@ export function WorkbenchApp() {
         )}
 
         {activeView === "repositories" && isMaintainerOrAdmin && (
-          <div className="flex-1 overflow-y-auto">
-            <RulesWorkspace
+          activeRepository ? (
+            <RepositoryWorkspaceView
+              key={activeRepository.id}
+              repo={activeRepository}
               repositories={repositories}
-              selectedRepoId={selectedRepoId}
-              onSelectRepoId={(rid) => {
-                setSelectedRepoId(rid);
-                navigateTo({ view: "repositories", repoId: rid, repoTab: "rules" }, { replace: true });
-              }}
-              onOpenPrs={() => navigateTo({ view: "inbox" })}
-              onOpenAddRepo={() =>
-                navigateTo({ view: "settings", settingsSection: "ai" })
+              prs={prs}
+              activeTab={repoTab}
+              onChangeTab={(nextTab) =>
+                navigateTo({
+                  view: "repositories",
+                  repoId: activeRepository.id,
+                  repoTab: nextTab,
+                })
               }
+              onBackToDirectory={() =>
+                navigateTo({ view: "repositories", repoId: null, repoTab: "prs" })
+              }
+              onSwitchRepo={(rid) =>
+                navigateTo({ view: "repositories", repoId: rid, repoTab })
+              }
+              onOpenPr={(prId) => {
+                setSelectedRunHistoryId(null);
+                navigateTo({ view: "studio", prId, studioLens: "code", studioTab: "diff" });
+              }}
+              onSyncPrs={handleSyncPullRequests}
+              onUpdateRepo={isAdmin ? handleUpdateRepo : undefined}
+              onDeleteRepo={isAdmin ? handleDeleteRepo : undefined}
+              analyticsData={analyticsQuery.data}
+              analyticsLoading={analyticsQuery.isLoading}
+              analyticsFetching={analyticsQuery.isFetching}
+              analyticsDays={analyticsDays}
+              onChangeAnalyticsDays={setAnalyticsDays}
+              onRefreshAnalytics={() => {
+                void qc.invalidateQueries({ queryKey: ["analytics"] });
+              }}
+              isAdmin={isAdmin}
+              busyAction={busyAction}
             />
-          </div>
+          ) : (
+            <RepositoriesDirectoryView
+              repositories={repositories}
+              prs={prs}
+              canAddRepo={isAdmin}
+              busyAction={busyAction}
+              onSelectRepo={(rid) =>
+                navigateTo({ view: "repositories", repoId: rid, repoTab: "prs" })
+              }
+              onAddRepo={handleAddRepo}
+            />
+          )
         )}
 
         {activeView === "settings" && isAdmin && (
-          <div className="flex-1 overflow-y-auto">
-            {settingsSection === "members" ? (
-              <AdminUsersView
-                users={adminUsers}
-                repositories={repositories}
-                currentUser={user}
-                enableDevAuth={Boolean(authConfigQuery.data?.enable_dev_auth)}
-                busyUserId={
-                  busyAction?.startsWith("role-")
-                    ? busyAction.replace("role-", "")
-                    : null
-                }
-                onUpdateRole={handleUpdateUserRole}
-                onSyncPermissions={handleSyncUserPermissions}
-              />
-            ) : (
-              <SettingsConsole
-                repositories={repositories}
-                packs={packsQuery.data?.packs || []}
-                workspaces={workspaces}
-                settings={settingsQuery.data}
-                activeSection={legacySettingsSectionMap(settingsSection)}
-                onSelectSection={(sec) =>
-                  navigateTo({
-                    view: "settings",
-                    settingsSection:
-                      sec === "notifications"
-                        ? "notifications"
-                        : sec === "sandboxes" || sec === "packs"
-                          ? "ops"
-                          : "ai",
-                  })
-                }
-                onOpenRulesForRepo={(rid) =>
-                  navigateTo({ view: "repositories", repoId: rid, repoTab: "rules" })
-                }
-                busyAction={busyAction}
-                onAddRepo={handleAddRepo}
-                onUpdateRepo={handleUpdateRepo}
-                onDeleteRepo={handleDeleteRepo}
-                onSaveSettings={handleSaveSettings}
-                onDestroyWorkspace={(wsId) => handleWorkspaceAction(wsId, "destroy")}
-                onReapExpiredWorkspaces={async () => {
-                  const res = await api.reapExpiredWorkspaces();
-                  await qc.invalidateQueries({ queryKey: ["workspaces"] });
-                  toast.success(t("toast.reapedWorkspaces", { count: res.count }));
-                }}
-              />
-            )}
-          </div>
+          <InstanceSettingsView
+            settings={settingsQuery.data}
+            packs={packsQuery.data?.packs || []}
+            workspaces={workspaces}
+            repositories={repositories}
+            adminUsers={adminUsers}
+            currentUser={user}
+            enableDevAuth={Boolean(authConfigQuery.data?.enable_dev_auth)}
+            activeSection={settingsSection}
+            onSelectSection={(sec) =>
+              navigateTo({ view: "settings", settingsSection: sec })
+            }
+            busyAction={busyAction}
+            onSaveSettings={handleSaveSettings}
+            onUpdateUserRole={handleUpdateUserRole}
+            onSyncUserPermissions={handleSyncUserPermissions}
+            onDestroyWorkspace={(wsId) => handleWorkspaceAction(wsId, "destroy")}
+            onReapExpiredWorkspaces={async () => {
+              const res = await api.reapExpiredWorkspaces();
+              await qc.invalidateQueries({ queryKey: ["workspaces"] });
+              toast.success(t("toast.reapedWorkspaces", { count: res.count }));
+            }}
+          />
         )}
       </div>
 
