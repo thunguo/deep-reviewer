@@ -1,19 +1,19 @@
 "use client";
 
 import { useState } from "react";
+import { ExternalLink, KeyRound, ShieldCheck, Trash2 } from "lucide-react";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Button } from "@astryxdesign/core/Button";
+import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import {
-  CheckCircle2,
-  ExternalLink,
-  KeyRound,
-  ShieldCheck,
-  Trash2,
-  X,
-} from "lucide-react";
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { Text } from "@astryxdesign/core/Text";
+import { TextInput } from "@astryxdesign/core/TextInput";
 import { useI18n } from "@/lib/i18n";
 import type { UserProfile } from "@/lib/types";
-import { QuietBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 
 interface GitHubPATDialogProps {
   open: boolean;
@@ -45,8 +45,6 @@ export function GitHubPATDialog({
   const [gitlabTokenInput, setGitlabTokenInput] = useState("");
   const [gitlabUrlInput, setGitlabUrlInput] = useState(user?.gitlab_base_url || "");
   const [localError, setLocalError] = useState<string | null>(null);
-
-  if (!open) return null;
 
   const hasPat = Boolean(user?.has_personal_pat);
   const hasGitLabPat = Boolean(user?.has_gitlab_pat);
@@ -91,79 +89,47 @@ export function GitHubPATDialog({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      onClick={onClose}
+    <Dialog
+      isOpen={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      width={540}
+      purpose="form"
+      padding={5}
     >
-      <div
-        className="surface-floating w-full max-w-[520px] rounded-2xl p-6"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--ai-accent-border)] bg-[var(--ai-accent-soft)] text-[var(--ai-accent)]">
-              <KeyRound className="h-4.5 w-4.5" />
-            </span>
-            <div>
-              <h2 className="text-base font-semibold text-foreground">
-                {t("pat.title")}
-              </h2>
-              <p className="text-xs text-muted-foreground">
-                {t("pat.subtitle", { login: user?.github_login || "self" })}
-              </p>
-            </div>
-          </div>
+      <DialogHeader
+        title={t("pat.title")}
+        subtitle={t("pat.subtitle")}
+        onOpenChange={(next) => {
+          if (!next) onClose();
+        }}
+        hasDivider
+      />
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-            aria-label={t("common.close")}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Forge Tab Switcher (GitHub / GitLab) */}
-        <div className="mt-4 inline-flex w-full rounded-lg border border-border bg-rail/60 p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setLocalError(null);
-              setForgeTab("github");
-            }}
-            className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              forgeTab === "github"
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t("pat.tabGithub")}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setLocalError(null);
-              setForgeTab("gitlab");
-            }}
-            className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              forgeTab === "gitlab"
-                ? "bg-background text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t("pat.tabGitlab")}
-          </button>
-        </div>
+      <div className="mt-4 space-y-4">
+        <SegmentedControl
+          label={t("pat.title")}
+          value={forgeTab}
+          onChange={(val) => {
+            setForgeTab(val as "github" | "gitlab");
+            setLocalError(null);
+          }}
+          layout="fill"
+          size="sm"
+        >
+          <SegmentedControlItem value="github" label={t("pat.tabGithub")} />
+          <SegmentedControlItem value="gitlab" label={t("pat.tabGitlab")} />
+        </SegmentedControl>
 
         {forgeTab === "github" ? (
           <>
-            <div className="mt-4 space-y-3 rounded-xl border border-border bg-rail/60 p-4 text-[13px] leading-relaxed text-muted-foreground">
-              <p>
-                <strong className="text-foreground">{t("pat.whyTitle")} </strong>
-                {t("pat.whyDesc")}
-              </p>
-              <ul className="list-disc space-y-1 pl-5 text-xs">
+            <div className="space-y-2 rounded-lg border border-border bg-secondary/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
+              <div className="flex items-center justify-between gap-2">
+                <Text type="label">{t("pat.whyTitle")}</Text>
+                <Badge variant="neutral" label={t("pat.neverInSandbox")} />
+              </div>
+              <ul className="list-disc space-y-1 pl-4">
                 <li>{t("pat.bulletCi")}</li>
                 <li>{t("pat.bulletReview")}</li>
                 <li>{t("pat.bulletMerge")}</li>
@@ -180,177 +146,122 @@ export function GitHubPATDialog({
             </div>
 
             {hasPat && (
-              <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-4 py-3">
-                <div className="flex items-center gap-2 text-xs text-[var(--tone-emerald-fg)]">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <div>
-                    <div className="font-semibold">{t("pat.boundTitle")}</div>
-                    {user?.personal_pat_scopes && (
-                      <div className="font-mono-code opacity-85">
-                        Scopes: {user.personal_pat_scopes}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={isBusy}
-                  onClick={async () => {
-                    await onDeletePAT();
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>{t("pat.unbind")}</span>
-                </Button>
-              </div>
+              <Banner
+                status="success"
+                title={t("pat.boundTitle")}
+                description={
+                  user?.personal_pat_scopes ? `Scopes: ${user.personal_pat_scopes}` : undefined
+                }
+                endContent={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    isDisabled={isBusy}
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
+                    label={t("pat.unbind")}
+                    onClick={() => void onDeletePAT()}
+                  />
+                }
+              />
             )}
 
-            <form onSubmit={handleSubmitGitHub} className="mt-4 space-y-3">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="classic-pat-input"
-                  className="flex items-center justify-between text-xs font-medium text-foreground"
-                >
-                  <span>{hasPat ? t("pat.updateLabel") : t("pat.pasteLabel")}</span>
-                  <QuietBadge tone="neutral">{t("pat.neverInSandbox")}</QuietBadge>
-                </label>
-                <Input
-                  id="classic-pat-input"
-                  type="password"
-                  autoComplete="off"
-                  value={tokenInput}
-                  onChange={(e) => setTokenInput(e.target.value)}
-                  placeholder="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                  className="font-mono-code text-xs"
-                />
-              </div>
+            <form onSubmit={handleSubmitGitHub} className="space-y-3.5">
+              <TextInput
+                type="password"
+                label={hasPat ? t("pat.updateLabel") : t("pat.pasteLabel")}
+                value={tokenInput}
+                onChange={(val) => setTokenInput(val)}
+                placeholder="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                startIcon={<KeyRound className="h-4 w-4" />}
+                autoComplete="off"
+                width="100%"
+              />
 
-              {localError && (
-                <div className="rounded-lg border border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] px-3 py-2 text-xs text-[var(--tone-rose-fg)]">
-                  {localError}
-                </div>
-              )}
+              {localError && <Banner status="error" title={localError} />}
 
               <div className="flex items-center justify-end gap-2 pt-1">
-                <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-                  {t("common.cancel")}
-                </Button>
+                <Button variant="ghost" size="sm" label={t("common.cancel")} onClick={onClose} />
                 <Button
                   type="submit"
-                  variant="default"
+                  variant="primary"
                   size="sm"
-                  disabled={isBusy || !tokenInput.trim()}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>{isBusy ? t("pat.saving") : t("pat.submit")}</span>
-                </Button>
+                  isLoading={isBusy}
+                  isDisabled={!tokenInput.trim()}
+                  icon={<ShieldCheck className="h-3.5 w-3.5" />}
+                  label={isBusy ? t("pat.saving") : t("pat.submit")}
+                />
               </div>
             </form>
           </>
         ) : (
           <>
-            <div className="mt-4 rounded-xl border border-border bg-rail/60 p-4 text-xs leading-relaxed text-muted-foreground">
-              {t("pat.gitlabDesc")}
+            <div className="space-y-2 rounded-lg border border-border bg-secondary/40 p-3.5 text-xs leading-relaxed text-muted-foreground">
+              <div className="flex items-center justify-between gap-2">
+                <Text type="label">GitLab Personal Access Token</Text>
+                <Badge variant="neutral" label={t("pat.neverInSandbox")} />
+              </div>
+              <p>{t("pat.gitlabDesc")}</p>
             </div>
 
             {hasGitLabPat && (
-              <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-4 py-3">
-                <div className="flex items-center gap-2 text-xs text-[var(--tone-emerald-fg)]">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <div>
-                    <div className="font-semibold">
-                      {t("pat.gitlabBoundTitle", {
-                        user: user?.gitlab_username || "gitlab",
-                      })}
-                    </div>
-                    {user?.gitlab_base_url && (
-                      <div className="font-mono-code opacity-85">
-                        {user.gitlab_base_url}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {onDeleteGitLabPAT && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={isBusy}
-                    onClick={async () => {
-                      await onDeleteGitLabPAT();
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>{t("pat.unbind")}</span>
-                  </Button>
-                )}
-              </div>
+              <Banner
+                status="success"
+                title={t("pat.gitlabBoundTitle", {
+                  user: user?.gitlab_username || "gitlab",
+                })}
+                description={user?.gitlab_base_url || undefined}
+                endContent={
+                  onDeleteGitLabPAT ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      isDisabled={isBusy}
+                      icon={<Trash2 className="h-3.5 w-3.5" />}
+                      label={t("pat.unbind")}
+                      onClick={() => void onDeleteGitLabPAT()}
+                    />
+                  ) : undefined
+                }
+              />
             )}
 
-            <form onSubmit={handleSubmitGitLab} className="mt-4 space-y-3">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="gitlab-url-input"
-                  className="block text-xs font-medium text-foreground"
-                >
-                  {t("pat.gitlabUrlLabel")}
-                </label>
-                <Input
-                  id="gitlab-url-input"
-                  value={gitlabUrlInput}
-                  onChange={(e) => setGitlabUrlInput(e.target.value)}
-                  placeholder={t("pat.gitlabUrlPlaceholder")}
-                  className="font-mono-code text-xs"
-                />
-              </div>
+            <form onSubmit={handleSubmitGitLab} className="space-y-3.5">
+              <TextInput
+                label={t("pat.gitlabUrlLabel")}
+                value={gitlabUrlInput}
+                onChange={(val) => setGitlabUrlInput(val)}
+                placeholder={t("pat.gitlabUrlPlaceholder")}
+                width="100%"
+              />
+              <TextInput
+                type="password"
+                label="GitLab PAT"
+                value={gitlabTokenInput}
+                onChange={(val) => setGitlabTokenInput(val)}
+                placeholder={t("pat.gitlabTokenPlaceholder")}
+                startIcon={<KeyRound className="h-4 w-4" />}
+                autoComplete="off"
+                width="100%"
+              />
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="gitlab-pat-input"
-                  className="flex items-center justify-between text-xs font-medium text-foreground"
-                >
-                  <span>GitLab PAT</span>
-                  <QuietBadge tone="neutral">{t("pat.neverInSandbox")}</QuietBadge>
-                </label>
-                <Input
-                  id="gitlab-pat-input"
-                  type="password"
-                  autoComplete="off"
-                  value={gitlabTokenInput}
-                  onChange={(e) => setGitlabTokenInput(e.target.value)}
-                  placeholder={t("pat.gitlabTokenPlaceholder")}
-                  className="font-mono-code text-xs"
-                />
-              </div>
-
-              {localError && (
-                <div className="rounded-lg border border-[var(--tone-rose-border)] bg-[var(--tone-rose-bg)] px-3 py-2 text-xs text-[var(--tone-rose-fg)]">
-                  {localError}
-                </div>
-              )}
+              {localError && <Banner status="error" title={localError} />}
 
               <div className="flex items-center justify-end gap-2 pt-1">
-                <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-                  {t("common.cancel")}
-                </Button>
+                <Button variant="ghost" size="sm" label={t("common.cancel")} onClick={onClose} />
                 <Button
                   type="submit"
-                  variant="default"
+                  variant="primary"
                   size="sm"
-                  disabled={isBusy || !gitlabTokenInput.trim()}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>{isBusy ? t("pat.saving") : t("pat.gitlabBindBtn")}</span>
-                </Button>
+                  isLoading={isBusy}
+                  isDisabled={!gitlabTokenInput.trim()}
+                  icon={<ShieldCheck className="h-3.5 w-3.5" />}
+                  label={isBusy ? t("pat.saving") : t("pat.gitlabBindBtn")}
+                />
               </div>
             </form>
           </>
         )}
       </div>
-    </div>
+    </Dialog>
   );
 }

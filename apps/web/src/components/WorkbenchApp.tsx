@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart3,
@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import type { FindingResolutionStatus, UserRole } from "@/lib/types";
 import { api, getStoredToken, setStoredToken } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { useThemeMode } from "@/lib/theme-mode";
 import { getRoleMeta, getVerdictMeta } from "@/lib/format";
 import {
   buildAppUrl,
@@ -30,7 +31,7 @@ import {
 import { AdminUsersView } from "@/components/AdminUsersView";
 import { AnalyticsDashboard } from "@/components/AnalyticsDashboard";
 import { MatrixLoader } from "@/components/beautifului/primitives";
-import { AppSidebar, isViewAllowedForRole } from "@/components/AppShell";
+import { AppShellFrame, isViewAllowedForRole } from "@/components/AppShell";
 import { CommandPalette } from "@/components/CommandPalette";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { GitHubPATDialog } from "@/components/GitHubPATDialog";
@@ -43,21 +44,10 @@ import { RulesWorkspace } from "@/components/RulesWorkspace";
 import { SettingsConsole } from "@/components/SettingsConsole";
 import { Button } from "@/components/ui/button";
 
-const THEME_STORAGE_KEY = "deepreviewer_theme";
-
-function getInitialDarkTheme() {
-  if (typeof window === "undefined") return true;
-  try {
-    return window.localStorage.getItem(THEME_STORAGE_KEY) !== "light";
-  } catch {
-    return true;
-  }
-}
-
 export function WorkbenchApp() {
   const qc = useQueryClient();
   const { locale, setLocale, toggleLocale, t } = useI18n();
-  const [darkTheme, setDarkTheme] = useState(getInitialDarkTheme);
+  const { darkTheme, toggleTheme } = useThemeMode();
   const [token, setToken] = useState<string | null>(null);
   const [authHydrated, setAuthHydrated] = useState(false);
 
@@ -169,20 +159,6 @@ export function WorkbenchApp() {
     window.addEventListener("deepreviewer:unauthorized", onUnauthorized);
     return () => window.removeEventListener("deepreviewer:unauthorized", onUnauthorized);
   }, []);
-
-  function toggleTheme() {
-    const nextDarkTheme = !darkTheme;
-    setDarkTheme(nextDarkTheme);
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, nextDarkTheme ? "dark" : "light");
-    } catch {
-      // Keep the in-memory preference when browser storage is unavailable.
-    }
-  }
-
-  useLayoutEffect(() => {
-    document.documentElement.classList.toggle("light-theme", !darkTheme);
-  }, [darkTheme]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K, T (AI drawer), [ (sidebar)
   useEffect(() => {
@@ -1194,51 +1170,48 @@ export function WorkbenchApp() {
     : patrolReports;
 
   return (
-    <div className="flex min-h-screen flex-col bg-shell text-foreground lg:h-screen lg:flex-row lg:overflow-hidden">
-      {/* Desktop Left Sidebar */}
-      <AppSidebar
-        activeView={activeView}
-        onSelectView={(view, sec) =>
-          navigateTo({ view, settingsSection: sec ?? settingsSection })
+    <AppShellFrame
+      activeView={activeView}
+      onSelectView={(view, sec) =>
+        navigateTo({ view, settingsSection: sec ?? settingsSection })
+      }
+      collapsed={sidebarCollapsed}
+      onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+      repositories={repositories}
+      selectedRepoId={selectedRepoId}
+      onSelectRepoId={(rid) => {
+        setSelectedRepoId(rid);
+        if (activeView === "rules") {
+          navigateTo({ view: "rules", repoId: rid }, { replace: true });
         }
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
-        repositories={repositories}
-        selectedRepoId={selectedRepoId}
-        onSelectRepoId={(rid) => {
-          setSelectedRepoId(rid);
-          if (activeView === "rules") {
-            navigateTo({ view: "rules", repoId: rid }, { replace: true });
-          }
-        }}
-        prs={prs}
-        activePrId={activePrId}
-        onSelectPr={(id) => {
-          setSelectedRunHistoryId(null);
-          navigateTo({ view: "studio", prId: id, studioTab: "overview" });
-        }}
-        health={healthQuery.data}
-        budget={settingsQuery.data?.budget_snapshot}
-        devAccounts={devAccounts}
-        user={user}
-        darkTheme={darkTheme}
-        onToggleTheme={toggleTheme}
-        onOpenCommandPalette={() => setCommandOpen(true)}
-        onOpenPatDialog={() => setPatDialogOpen(true)}
-        onSwitchPersona={handlePersonaLogin}
-        onSignOut={async () => {
-          try {
-            await api.logout();
-          } catch {
-            // Best-effort cookie clear; continue clearing client state.
-          }
-          setStoredToken(null);
-          setToken(null);
-          qc.clear();
-          qc.setQueryData(["me", "cookie"], undefined);
-        }}
-      />
-
+      }}
+      prs={prs}
+      activePrId={activePrId}
+      onSelectPr={(id) => {
+        setSelectedRunHistoryId(null);
+        navigateTo({ view: "studio", prId: id, studioTab: "overview" });
+      }}
+      health={healthQuery.data}
+      budget={settingsQuery.data?.budget_snapshot}
+      devAccounts={devAccounts}
+      user={user}
+      darkTheme={darkTheme}
+      onToggleTheme={toggleTheme}
+      onOpenCommandPalette={() => setCommandOpen(true)}
+      onOpenPatDialog={() => setPatDialogOpen(true)}
+      onSwitchPersona={handlePersonaLogin}
+      onSignOut={async () => {
+        try {
+          await api.logout();
+        } catch {
+          // Best-effort cookie clear; continue clearing client state.
+        }
+        setStoredToken(null);
+        setToken(null);
+        qc.clear();
+        qc.setQueryData(["me", "cookie"], undefined);
+      }}
+    >
       {/* Mobile Compact Header (< lg) */}
       <header className="flex items-center justify-between gap-2 border-b border-border bg-background px-4 py-3 lg:hidden">
         <span className="text-sm font-semibold">DeepReviewer</span>
@@ -1310,8 +1283,8 @@ export function WorkbenchApp() {
         })}
       </nav>
 
-      {/* Main Inset Workspace Canvas */}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background lg:m-2 lg:ml-0 lg:overflow-hidden lg:rounded-xl lg:border lg:border-border">
+      {/* Main Workspace Surface */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
         {activeView === "prs" && (
           <div className="flex-1 overflow-y-auto">
             <PullRequestDirectory
@@ -1518,7 +1491,7 @@ export function WorkbenchApp() {
             />
           </div>
         )}
-      </main>
+      </div>
 
       <GitHubPATDialog
         open={patDialogOpen}
@@ -1552,6 +1525,6 @@ export function WorkbenchApp() {
         onToggleTrace={() => setTraceDrawerOpen((v) => !v)}
         onToggleTheme={toggleTheme}
       />
-    </div>
+    </AppShellFrame>
   );
 }

@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
-import { Command } from "cmdk";
+import { useMemo } from "react";
 import {
   Activity,
   BarChart3,
@@ -9,17 +8,31 @@ import {
   GitPullRequest,
   Moon,
   RefreshCw,
-  Search,
   Settings,
   ShieldCheck,
   Sun,
   Users,
 } from "lucide-react";
+import { CommandPalette as AstryxCommandPalette } from "@astryxdesign/core/CommandPalette";
+import { Badge } from "@astryxdesign/core/Badge";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
+import { createStaticSource, type SearchableItem } from "@astryxdesign/core/Typeahead";
 import type { PullRequestItem, UserRole } from "@/lib/types";
 import { formatPrNumber, getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { isViewAllowedForRole, type WorkspaceViewId } from "@/components/AppShell";
-import { StatusDot } from "@/components/ui/badge";
+
+interface PaletteItem extends SearchableItem {
+  auxiliaryData: {
+    group: string;
+    kind: "pr" | "nav" | "action";
+    subtitle?: string;
+    badge?: string;
+    dotVariant?: "success" | "warning" | "error" | "accent" | "neutral";
+    iconKey: string;
+    action: () => void;
+  };
+}
 
 interface CommandPaletteProps {
   open: boolean;
@@ -33,6 +46,33 @@ interface CommandPaletteProps {
   onReReview?: () => void;
   onToggleTrace: () => void;
   onToggleTheme: () => void;
+}
+
+function renderPaletteIcon(key: string) {
+  switch (key) {
+    case "prs":
+      return <GitPullRequest className="h-4 w-4 text-muted-foreground" />;
+    case "patrol":
+      return <ShieldCheck className="h-4 w-4 text-muted-foreground" />;
+    case "analytics":
+      return <BarChart3 className="h-4 w-4 text-muted-foreground" />;
+    case "rules":
+      return <BookOpen className="h-4 w-4 text-muted-foreground" />;
+    case "users":
+      return <Users className="h-4 w-4 text-muted-foreground" />;
+    case "settings":
+      return <Settings className="h-4 w-4 text-muted-foreground" />;
+    case "sync":
+      return <RefreshCw className="h-4 w-4 text-muted-foreground" />;
+    case "trace":
+      return <Activity className="h-4 w-4 text-muted-foreground" />;
+    case "sun":
+      return <Sun className="h-4 w-4 text-muted-foreground" />;
+    case "moon":
+      return <Moon className="h-4 w-4 text-muted-foreground" />;
+    default:
+      return <GitPullRequest className="h-4 w-4 text-muted-foreground" />;
+  }
 }
 
 export function CommandPalette({
@@ -49,201 +89,171 @@ export function CommandPalette({
   onToggleTheme,
 }: CommandPaletteProps) {
   const { locale, t } = useI18n();
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onOpenChange(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onOpenChange]);
 
-  const run = (fn: () => void) => {
-    fn();
-    onOpenChange(false);
-  };
+  const items = useMemo<PaletteItem[]>(() => {
+    const out: PaletteItem[] = [];
 
-  if (!open) return null;
+    for (const pr of prs) {
+      const sm = getStageMeta(pr.review_stage, locale);
+      const dotVariant: "success" | "warning" | "error" | "accent" | "neutral" =
+        sm.tone === "emerald"
+          ? "success"
+          : sm.tone === "scarlet"
+            ? "error"
+            : sm.tone === "amber"
+              ? "warning"
+              : sm.tone === "cobalt"
+                ? "accent"
+                : "neutral";
+      out.push({
+        id: `pr:${pr.id}`,
+        label: `${formatPrNumber(pr)} ${pr.title}`,
+        auxiliaryData: {
+          group: "Pull Requests",
+          kind: "pr",
+          subtitle: `${pr.repository_full_name} · @${pr.author_login}`,
+          badge: sm.label,
+          dotVariant,
+          iconKey: "prs",
+          action: () => {
+            onSelectPr(pr.id);
+            onSwitchView("studio");
+          },
+        },
+      });
+    }
 
-  const navOptions: {
-    id: WorkspaceViewId;
-    label: string;
-    icon: React.ReactNode;
-  }[] = [
-    {
-      id: "prs",
-      label: userRole === "contributor" ? t("nav.myPrs") : t("nav.pullRequests"),
-      icon: <GitPullRequest className="h-4 w-4" />,
-    },
-    {
-      id: "patrol",
-      label: t("nav.patrol"),
-      icon: <ShieldCheck className="h-4 w-4" />,
-    },
-    {
-      id: "analytics",
-      label: t("nav.analytics"),
-      icon: <BarChart3 className="h-4 w-4" />,
-    },
-    {
-      id: "rules",
-      label: t("nav.rules"),
-      icon: <BookOpen className="h-4 w-4" />,
-    },
-    {
-      id: "users",
-      label: t("nav.users"),
-      icon: <Users className="h-4 w-4" />,
-    },
-    {
-      id: "settings",
-      label: t("nav.settings"),
-      icon: <Settings className="h-4 w-4" />,
-    },
-  ];
+    const navDefs: { id: WorkspaceViewId; label: string; iconKey: string }[] = [
+      {
+        id: "prs",
+        label: userRole === "contributor" ? t("nav.myPrs") : t("nav.reviewQueue"),
+        iconKey: "prs",
+      },
+      { id: "patrol", label: t("nav.patrol"), iconKey: "patrol" },
+      { id: "analytics", label: t("nav.insights"), iconKey: "analytics" },
+      { id: "rules", label: t("nav.repositories"), iconKey: "rules" },
+      { id: "users", label: t("nav.users"), iconKey: "users" },
+      { id: "settings", label: t("nav.workspaceSettings"), iconKey: "settings" },
+    ];
 
-  const allowedNavOptions = navOptions.filter((n) =>
-    isViewAllowedForRole(n.id, userRole)
-  );
+    for (const nav of navDefs) {
+      if (!isViewAllowedForRole(nav.id, userRole)) continue;
+      out.push({
+        id: `nav:${nav.id}`,
+        label: nav.label,
+        auxiliaryData: {
+          group: t("cmd.navAndActions"),
+          kind: "nav",
+          iconKey: nav.iconKey,
+          action: () => onSwitchView(nav.id),
+        },
+      });
+    }
+
+    out.push({
+      id: "act:sync",
+      label: t("cmd.syncPrs"),
+      auxiliaryData: {
+        group: t("cmd.navAndActions"),
+        kind: "action",
+        iconKey: "sync",
+        action: onSyncPrs,
+      },
+    });
+    if (onReReview) {
+      out.push({
+        id: "act:rereview",
+        label: t("cmd.reReviewCurrent"),
+        auxiliaryData: {
+          group: t("cmd.navAndActions"),
+          kind: "action",
+          iconKey: "sync",
+          action: onReReview,
+        },
+      });
+    }
+    out.push({
+      id: "act:trace",
+      label: t("cmd.toggleTrace"),
+      auxiliaryData: {
+        group: t("cmd.navAndActions"),
+        kind: "action",
+        iconKey: "trace",
+        action: onToggleTrace,
+      },
+    });
+    out.push({
+      id: "act:theme",
+      label: darkTheme ? t("cmd.switchLight") : t("cmd.switchDark"),
+      auxiliaryData: {
+        group: t("cmd.navAndActions"),
+        kind: "action",
+        iconKey: darkTheme ? "sun" : "moon",
+        action: onToggleTheme,
+      },
+    });
+
+    return out;
+  }, [
+    prs,
+    locale,
+    userRole,
+    darkTheme,
+    t,
+    onSelectPr,
+    onSwitchView,
+    onSyncPrs,
+    onReReview,
+    onToggleTrace,
+    onToggleTheme,
+  ]);
+
+  const itemMap = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
+  const searchSource = useMemo(() => createStaticSource(items), [items]);
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("cmd.label")}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-[2px]"
-      onClick={() => onOpenChange(false)}
-    >
-      <div
-        className="surface-floating w-full max-w-lg overflow-hidden rounded-xl text-popover-foreground"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Command label={t("cmd.label")} className="flex flex-col">
-          <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
-            <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
-            <Command.Input
-              autoFocus
-              placeholder={t("cmd.placeholder")}
-              className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
-            />
-            <kbd className="font-mono-code rounded border border-border bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
-              ESC
-            </kbd>
-          </div>
-
-          <Command.List className="max-h-[440px] overflow-y-auto p-2">
-            <Command.Empty className="py-10 text-center text-sm text-muted-foreground">
-              {t("cmd.empty")}
-            </Command.Empty>
-
-            {prs.length > 0 && (
-              <Command.Group
-                heading="Pull Requests"
-                className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground"
-              >
-                {prs.map((pr) => {
-                  const sm = getStageMeta(pr.review_stage, locale);
-                  return (
-                    <Command.Item
-                      key={pr.id}
-                      value={`${pr.repository_full_name} ${formatPrNumber(pr)} ${pr.title} ${pr.author_login}`}
-                      onSelect={() =>
-                        run(() => {
-                          onSelectPr(pr.id);
-                          onSwitchView("studio");
-                        })
-                      }
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-[13.5px] text-foreground aria-selected:bg-accent"
-                    >
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <StatusDot tone={sm.tone} />
-                        <span className="shrink-0 font-mono-code text-xs text-muted-foreground">
-                          {formatPrNumber(pr)}
-                        </span>
-                        <span className="truncate">{pr.title}</span>
-                      </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {sm.shortLabel}
-                      </span>
-                    </Command.Item>
-                  );
-                })}
-              </Command.Group>
+    <AstryxCommandPalette<PaletteItem>
+      isOpen={open}
+      onOpenChange={onOpenChange}
+      searchSource={searchSource}
+      label={t("cmd.label")}
+      emptySearchText={t("cmd.empty")}
+      width={600}
+      maxHeight={460}
+      onValueChange={(val) => {
+        const chosen = itemMap.get(val);
+        if (chosen) {
+          chosen.auxiliaryData.action();
+          onOpenChange(false);
+        }
+      }}
+      renderItem={(item) => (
+        <div className="flex w-full min-w-0 items-center justify-between gap-3 py-0.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {item.auxiliaryData.kind === "pr" && item.auxiliaryData.dotVariant ? (
+              <StatusDot
+                variant={item.auxiliaryData.dotVariant}
+                label={item.auxiliaryData.badge || "PR"}
+              />
+            ) : (
+              renderPaletteIcon(item.auxiliaryData.iconKey)
             )}
-
-            <Command.Group
-              heading={t("cmd.navAndActions")}
-              className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground"
-            >
-              {allowedNavOptions.map((item) => (
-                <CommandItemRow
-                  key={item.id}
-                  icon={item.icon}
-                  label={item.label}
-                  onSelect={() => run(() => onSwitchView(item.id))}
-                />
-              ))}
-              <CommandItemRow
-                icon={<RefreshCw className="h-4 w-4" />}
-                label={t("cmd.syncPrs")}
-                onSelect={() => run(onSyncPrs)}
-              />
-              {onReReview && (
-                <CommandItemRow
-                  icon={<RefreshCw className="h-4 w-4" />}
-                  label={t("cmd.reReviewCurrent")}
-                  onSelect={() => run(onReReview)}
-                />
+            <div className="min-w-0">
+              <div className="truncate text-[13px] font-medium text-foreground">
+                {item.label}
+              </div>
+              {item.auxiliaryData.subtitle && (
+                <div className="truncate font-mono-code text-[11px] text-muted-foreground">
+                  {item.auxiliaryData.subtitle}
+                </div>
               )}
-              <CommandItemRow
-                icon={<Activity className="h-4 w-4" />}
-                label={t("cmd.toggleTrace")}
-                shortcut="T"
-                onSelect={() => run(onToggleTrace)}
-              />
-              <CommandItemRow
-                icon={
-                  darkTheme ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />
-                }
-                label={darkTheme ? t("cmd.switchLight") : t("cmd.switchDark")}
-                onSelect={() => run(onToggleTheme)}
-              />
-            </Command.Group>
-          </Command.List>
-        </Command>
-      </div>
-    </div>
-  );
-}
-
-function CommandItemRow({
-  icon,
-  label,
-  shortcut,
-  onSelect,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  shortcut?: string;
-  onSelect: () => void;
-}) {
-  return (
-    <Command.Item
-      onSelect={onSelect}
-      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] text-foreground aria-selected:bg-accent"
-    >
-      <span className="flex items-center gap-2.5">
-        <span className="text-muted-foreground">{icon}</span>
-        <span>{label}</span>
-      </span>
-      {shortcut && (
-        <kbd className="font-mono-code rounded border border-border bg-secondary px-1.5 py-0.5 text-xs text-muted-foreground">
-          {shortcut}
-        </kbd>
+            </div>
+          </div>
+          {item.auxiliaryData.badge && (
+            <Badge variant="neutral" label={item.auxiliaryData.badge} />
+          )}
+        </div>
       )}
-    </Command.Item>
+    />
   );
 }

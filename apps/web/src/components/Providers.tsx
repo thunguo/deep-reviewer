@@ -6,6 +6,7 @@ import { Tooltip as RadixTooltip } from "radix-ui";
 import { Toaster } from "sonner";
 import { useState, type ReactNode } from "react";
 import { I18nProvider } from "@/lib/i18n";
+import { ThemeModeProvider } from "@/lib/theme-mode";
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -23,22 +24,24 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <I18nProvider>
-        <MotionConfig reducedMotion="user">
-          <RadixTooltip.Provider delayDuration={240}>
-            {children}
-            <Toaster
-              position="bottom-right"
-              toastOptions={{
-                style: {
-                  background: "var(--popover)",
-                  color: "var(--popover-foreground)",
-                  border: "1px solid var(--border-strong)",
-                  fontSize: "12px",
-                },
-              }}
-            />
-          </RadixTooltip.Provider>
-        </MotionConfig>
+        <ThemeModeProvider>
+          <MotionConfig reducedMotion="user">
+            <RadixTooltip.Provider delayDuration={240}>
+              {children}
+              <Toaster
+                position="bottom-right"
+                toastOptions={{
+                  style: {
+                    background: "var(--popover)",
+                    color: "var(--popover-foreground)",
+                    border: "1px solid var(--border-strong)",
+                    fontSize: "12.5px",
+                  },
+                }}
+              />
+            </RadixTooltip.Provider>
+          </MotionConfig>
+        </ThemeModeProvider>
       </I18nProvider>
     </QueryClientProvider>
   );

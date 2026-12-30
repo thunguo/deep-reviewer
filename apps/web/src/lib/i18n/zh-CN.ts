@@ -1059,6 +1059,12 @@ export const zhCN = {
   "studio.exportJsonAll": "全量 JSON（含已忽略与误报）",
   "studio.exportSuccess": "已导出 {filename}",
   "studio.exportFailed": "导出失败：{err}",
+
+  "nav.reviewQueue": "审查队列",
+  "nav.insights": "效能洞察",
+  "nav.repositories": "仓库中心",
+  "nav.workspaceSettings": "实例设置",
+  "nav.quickSearch": "快速搜索…",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;

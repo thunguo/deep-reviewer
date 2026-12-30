@@ -1061,4 +1061,10 @@ export const enUS: Record<I18nKey, string> = {
   "studio.exportJsonAll": "Full JSON incl. Dismissed / FP",
   "studio.exportSuccess": "Exported {filename}",
   "studio.exportFailed": "Export failed: {err}",
+
+  "nav.reviewQueue": "Review Queue",
+  "nav.insights": "Insights",
+  "nav.repositories": "Repositories",
+  "nav.workspaceSettings": "Workspace Settings",
+  "nav.quickSearch": "Quick search…",
 };
