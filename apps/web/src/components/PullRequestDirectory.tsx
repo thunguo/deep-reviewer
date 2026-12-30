@@ -21,7 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { PullRequestItem, RepositoryItem, UserProfile } from "@/lib/types";
-import { getStageMeta } from "@/lib/format";
+import { formatPrNumber, getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { QuietBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -625,7 +625,7 @@ export function PullRequestDirectory({
 
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
                       <span className="font-mono-code font-medium text-foreground/85">
-                        #{pr.pr_number}
+                        {formatPrNumber(pr)}
                       </span>
                       <span>@{pr.author_login}</span>
                       <span className="inline-flex items-center gap-1 font-mono-code text-xs">

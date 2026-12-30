@@ -46,6 +46,8 @@ import type { StudioTabId } from "@/lib/routes";
 import {
   ciTone,
   formatCountdown,
+  formatPrNumber,
+  getForgeDisplayName,
   getVerdictMeta,
   workspaceTone,
 } from "@/lib/format";
@@ -814,7 +816,7 @@ export function ReviewStudio({
               <PRStateIcon pr={pr} />
 
               <span className="shrink-0 font-mono-code text-xs font-medium text-muted-foreground">
-                #{pr.pr_number}
+                {formatPrNumber(pr)}
               </span>
 
               <h1
@@ -983,7 +985,7 @@ export function ReviewStudio({
                   rel="noreferrer"
                   className="hidden items-center gap-1 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
                 >
-                  <span>GitHub</span>
+                  <span>{getForgeDisplayName(pr)}</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
               )}
@@ -1266,7 +1268,7 @@ export function ReviewStudio({
               <PRStateIcon pr={pr} />
 
               <span className="shrink-0 font-mono-code text-xs font-medium text-muted-foreground">
-                #{pr.pr_number}
+                {formatPrNumber(pr)}
               </span>
 
               <h1
@@ -1705,7 +1707,7 @@ export function ReviewStudio({
                   rel="noreferrer"
                   className="hidden items-center gap-1 text-xs text-muted-foreground hover:text-foreground sm:inline-flex"
                 >
-                  <span>GitHub</span>
+                  <span>{getForgeDisplayName(pr)}</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
               )}
@@ -1926,8 +1928,9 @@ export function ReviewStudio({
 
                             {summaryPublished && publishedByLogin && (
                               <QuietBadge tone="emerald" dot>
-                                {t("studio.submittedGithubBadge", {
+                                {t("studio.submittedForgeBadge", {
                                   login: publishedByLogin,
+                                  forge: getForgeDisplayName(pr),
                                 })}
                               </QuietBadge>
                             )}

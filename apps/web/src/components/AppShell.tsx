@@ -31,7 +31,7 @@ import type {
   UserRole,
 } from "@/lib/types";
 import type { SettingsSectionId, WorkspaceViewId } from "@/lib/routes";
-import { getRoleMeta, getStageMeta } from "@/lib/format";
+import { formatPrNumber, getRoleMeta, getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { QuietBadge, StatusDot } from "@/components/ui/badge";
 import {
@@ -442,7 +442,7 @@ export function AppSidebar({
                     key={pr.id}
                     type="button"
                     onClick={() => onSelectPr(pr.id)}
-                    title={`${pr.repository_full_name} #${pr.pr_number} ${pr.title}`}
+                    title={`${pr.repository_full_name} ${formatPrNumber(pr)} ${pr.title}`}
                     className={`flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] transition-colors cursor-pointer ${
                       isSelected
                         ? "bg-accent font-medium text-foreground"
@@ -451,7 +451,7 @@ export function AppSidebar({
                   >
                     <StatusDot tone={sm.tone} />
                     <span className="shrink-0 font-mono-code text-xs text-muted-foreground">
-                      #{pr.pr_number}
+                      {formatPrNumber(pr)}
                     </span>
                     <span className="truncate">{pr.title}</span>
                   </button>

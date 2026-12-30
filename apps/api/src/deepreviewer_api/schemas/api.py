@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +18,7 @@ class DevLoginRequest(BaseModel):
 class SoloSetupInitRequest(BaseModel):
     setup_token: str = Field(..., min_length=6, max_length=256)
     admin_password: str = Field(..., min_length=8, max_length=128)
+    forge_type: Literal["github", "gitlab"] = "github"
     github_pat: str = Field(..., min_length=12, max_length=400)
     forge_api_base_url: str | None = None
     llm_provider_preset: str = "openai"

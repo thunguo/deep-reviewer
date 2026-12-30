@@ -44,6 +44,7 @@ export function OnboardingWizard({
   const [presets, setPresets] = useState<LLMProviderPresetItem[]>([]);
   const [setupToken, setSetupToken] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
+  const [forgeType, setForgeType] = useState<"github" | "gitlab">("github");
   const [githubPat, setGithubPat] = useState("");
   const [forgeBaseUrl, setForgeBaseUrl] = useState("");
   const [providerPreset, setProviderPreset] = useState("openai");
@@ -150,6 +151,7 @@ export function OnboardingWizard({
       const res = await api.initSoloInstance({
         setup_token: setupToken.trim(),
         admin_password: adminPassword,
+        forge_type: forgeType,
         github_pat: githubPat.trim(),
         forge_api_base_url: forgeBaseUrl.trim() || undefined,
         llm_provider_preset: providerPreset,
@@ -302,7 +304,7 @@ export function OnboardingWizard({
               </div>
             )}
 
-            {/* STEP 2: GitHub Identity */}
+            {/* STEP 2: Forge Identity (GitHub / GHES or GitLab / Self-Hosted) */}
             {step === 2 && (
               <div className="space-y-4">
                 <div className="flex items-start justify-between gap-3">
@@ -311,40 +313,89 @@ export function OnboardingWizard({
                       {t("onboarding.step2Title")}
                     </h2>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {t("onboarding.step2Hint")}
+                      {forgeType === "gitlab"
+                        ? t("onboarding.gitlabStep2Hint")
+                        : t("onboarding.step2Hint")}
                     </p>
                   </div>
                   <a
-                    href="https://github.com/settings/tokens/new?scopes=public_repo,workflow&description=DeepReviewer"
+                    href={
+                      forgeType === "gitlab"
+                        ? "https://gitlab.com/-/user_settings/personal_access_tokens"
+                        : "https://github.com/settings/tokens/new?scopes=public_repo,workflow&description=DeepReviewer"
+                    }
                     target="_blank"
                     rel="noreferrer"
                     className="shrink-0 text-xs font-medium text-[var(--ai-accent)] hover:underline"
                   >
-                    Classic PAT →
+                    {forgeType === "gitlab"
+                      ? t("onboarding.gitlabPatCreateLink")
+                      : "Classic PAT →"}
                   </a>
                 </div>
                 <div className="space-y-3">
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-foreground">
-                      {t("onboarding.patLabel")}
+                      {t("onboarding.forgeSelectLabel")}
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border bg-secondary/40 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setForgeType("github")}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                          forgeType === "github"
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {t("onboarding.forgeGithub")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setForgeType("gitlab")}
+                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                          forgeType === "gitlab"
+                            ? "bg-background text-foreground shadow-sm"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {t("onboarding.forgeGitlab")}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-foreground">
+                      {forgeType === "gitlab"
+                        ? t("onboarding.gitlabPatLabel")
+                        : t("onboarding.patLabel")}
                     </label>
                     <Input
                       autoFocus
                       type="password"
                       value={githubPat}
                       onChange={(e) => setGithubPat(e.target.value)}
-                      placeholder={t("onboarding.patPlaceholder")}
+                      placeholder={
+                        forgeType === "gitlab"
+                          ? t("onboarding.gitlabPatPlaceholder")
+                          : t("onboarding.patPlaceholder")
+                      }
                       className="h-9.5 font-mono-code text-xs"
                     />
                   </div>
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-foreground">
-                      {t("onboarding.forgeUrlLabel")}
+                      {forgeType === "gitlab"
+                        ? t("onboarding.gitlabForgeUrlLabel")
+                        : t("onboarding.forgeUrlLabel")}
                     </label>
                     <Input
                       value={forgeBaseUrl}
                       onChange={(e) => setForgeBaseUrl(e.target.value)}
-                      placeholder="https://github.company.com/api/v3"
+                      placeholder={
+                        forgeType === "gitlab"
+                          ? "https://gitlab.company.com/api/v4"
+                          : "https://github.company.com/api/v3"
+                      }
                       className="h-9.5 font-mono-code text-xs"
                     />
                   </div>

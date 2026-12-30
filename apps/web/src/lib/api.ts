@@ -91,6 +91,7 @@ export const api = {
   initSoloInstance: (payload: {
     setup_token: string;
     admin_password: string;
+    forge_type?: "github" | "gitlab";
     github_pat: string;
     forge_api_base_url?: string;
     llm_provider_preset: string;

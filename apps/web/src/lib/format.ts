@@ -15,6 +15,30 @@ export interface VerdictMeta {
   tone: SemanticTone;
 }
 
+export function isGitLabPr(pr?: {
+  forge_type?: string | null;
+  html_url?: string | null;
+} | null): boolean {
+  if (!pr) return false;
+  if ((pr.forge_type || "").toLowerCase() === "gitlab") return true;
+  return (pr.html_url || "").includes("/-/merge_requests/");
+}
+
+export function formatPrNumber(pr: {
+  pr_number: number;
+  forge_type?: string | null;
+  html_url?: string | null;
+}): string {
+  return `${isGitLabPr(pr) ? "!" : "#"}${pr.pr_number}`;
+}
+
+export function getForgeDisplayName(pr?: {
+  forge_type?: string | null;
+  html_url?: string | null;
+} | null): "GitLab" | "GitHub" {
+  return isGitLabPr(pr) ? "GitLab" : "GitHub";
+}
+
 export function getVerdictMeta(
   verdict?: string | null,
   locale: Locale = "zh-CN"

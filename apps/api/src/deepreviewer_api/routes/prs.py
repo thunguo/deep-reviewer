@@ -1177,6 +1177,7 @@ def _serialize_pr_item(
         "id": pr.id,
         "repository_id": repo.id,
         "repository_full_name": repo.full_name,
+        "forge_type": (repo.forge_type or "github").strip().lower(),
         "pack_id": repo.pack_id,
         "pr_number": pr.pr_number,
         "title": pr.title,

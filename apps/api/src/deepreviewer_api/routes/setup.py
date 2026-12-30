@@ -16,8 +16,11 @@ from reviewer_core.agent import (
 from reviewer_core.config import Settings
 from reviewer_core.forge import (
     GitHubForgeProvider,
+    GitLabForgeProvider,
     derive_forge_web_base,
+    derive_gitlab_web_base,
     normalize_github_api_base,
+    normalize_gitlab_api_base,
 )
 from reviewer_core.github_gateway import NoMergeGuardTransport, fetch_public_or_authed_open_pulls
 from reviewer_core.persistence import (
@@ -33,6 +36,7 @@ from reviewer_core.security import (
     create_session_token,
     generate_setup_token,
     hash_secret,
+    synthesize_external_github_id,
     verify_secret,
 )
 from sqlalchemy import func, select
@@ -179,6 +183,7 @@ async def initialize_solo_instance(
     AUTH_RATE_LIMITER.record_success(rate_key)
 
     raw_pat = req.github_pat.strip()
+    is_gitlab_solo = req.forge_type == "gitlab"
     preset = get_provider_preset(req.llm_provider_preset)
     if preset.requires_api_key and not req.llm_api_key.strip():
         raise HTTPException(
@@ -186,68 +191,140 @@ async def initialize_solo_instance(
             detail=f"Provider `{preset.name}` requires an API key.",
         )
 
-    # Verify PAT against GitHub (or GHES) using NoMergeGuardTransport
-    try:
-        async with GitHubForgeProvider(raw_pat, api_base_url=req.forge_api_base_url) as forge:
-            gh_user = await forge.get_authenticated_user()
-            pat_scopes = ""
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 401:
+    gl_api_base = normalize_gitlab_api_base(req.forge_api_base_url) if is_gitlab_solo else ""
+    if is_gitlab_solo:
+        try:
+            async with GitLabForgeProvider(
+                raw_pat,
+                api_base_url=gl_api_base,
+                ca_bundle=container.settings.forge_ca_bundle or None,
+            ) as gl_forge:
+                gl_user = await gl_forge.get_authenticated_user()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="GitLab Personal Access Token is invalid or expired.",
+                ) from exc
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="GitHub PAT is invalid or expired.",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to verify GitLab PAT: HTTP {exc.response.status_code}",
             ) from exc
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to verify GitHub PAT: HTTP {exc.response.status_code}",
-        ) from exc
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to connect to GitHub API: {exc}",
-        ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to connect to GitLab API: {exc}",
+            ) from exc
 
-    github_id = int(gh_user["id"])
-    login = str(gh_user["login"])
-
-    user = (
-        await session.execute(select(User).where(User.github_id == github_id))
-    ).scalar_one_or_none()
-    if user is None:
-        user = User(
-            github_id=github_id,
-            github_login=login,
-            name=gh_user.get("name") or login,
-            email=gh_user.get("email"),
-            avatar_url=gh_user.get("avatar_url"),
-            role=UserRole.ADMIN.value,
-            is_local_solo_owner=True,
-            ui_language=req.default_ui_language,
-        )
-        session.add(user)
-        await session.flush()
-    else:
-        user.role = UserRole.ADMIN.value
-        user.is_local_solo_owner = True
-        user.ui_language = req.default_ui_language
-
-    enc_pat = container.cipher.encrypt(raw_pat, associated_data=user.id)
-    cred = (
-        await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
-    ).scalar_one_or_none()
-    if cred is None:
-        session.add(
-            GitHubCredential(
-                user_id=user.id,
-                encrypted_access_token=enc_pat,
-                encrypted_pat_token=enc_pat,
-                scopes=pat_scopes or "repo,read:user,workflow",
-                pat_scopes=pat_scopes or "repo,read:user,workflow",
+        gl_uid = str(gl_user.get("id") or "")
+        login = str(gl_user.get("login") or gl_user.get("username") or "gitlab-owner").strip()
+        ext_sub = f"gitlab:{gl_api_base.rstrip('/')}:{gl_uid or login}"
+        user = (
+            await session.execute(select(User).where(User.external_subject == ext_sub))
+        ).scalar_one_or_none()
+        if user is None:
+            user = User(
+                github_id=synthesize_external_github_id(ext_sub),
+                github_login=login,
+                auth_provider="gitlab",
+                external_subject=ext_sub,
+                name=gl_user.get("name") or login,
+                email=gl_user.get("email"),
+                avatar_url=gl_user.get("avatar_url"),
+                role=UserRole.ADMIN.value,
+                is_local_solo_owner=True,
+                ui_language=req.default_ui_language,
             )
+            session.add(user)
+            await session.flush()
+        else:
+            user.role = UserRole.ADMIN.value
+            user.is_local_solo_owner = True
+            user.ui_language = req.default_ui_language
+
+        enc_gl_pat = container.cipher.encrypt(raw_pat, associated_data=f"gitlab:{user.id}")
+        enc_placeholder = container.cipher.encrypt(
+            f"gho_demo_gitlab_{user.id}", associated_data=user.id
         )
+        cred = (
+            await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+        ).scalar_one_or_none()
+        if cred is None:
+            session.add(
+                GitHubCredential(
+                    user_id=user.id,
+                    encrypted_access_token=enc_placeholder,
+                    encrypted_gitlab_pat_token=enc_gl_pat,
+                    gitlab_base_url=gl_api_base,
+                    scopes="api",
+                )
+            )
+        else:
+            cred.encrypted_gitlab_pat_token = enc_gl_pat
+            cred.gitlab_base_url = gl_api_base
     else:
-        cred.encrypted_access_token = enc_pat
-        cred.encrypted_pat_token = enc_pat
+        # Verify PAT against GitHub (or GHES) using NoMergeGuardTransport
+        try:
+            async with GitHubForgeProvider(raw_pat, api_base_url=req.forge_api_base_url) as forge:
+                gh_user = await forge.get_authenticated_user()
+                pat_scopes = ""
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="GitHub PAT is invalid or expired.",
+                ) from exc
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to verify GitHub PAT: HTTP {exc.response.status_code}",
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to connect to GitHub API: {exc}",
+            ) from exc
+
+        github_id = int(gh_user["id"])
+        login = str(gh_user["login"])
+
+        user = (
+            await session.execute(select(User).where(User.github_id == github_id))
+        ).scalar_one_or_none()
+        if user is None:
+            user = User(
+                github_id=github_id,
+                github_login=login,
+                name=gh_user.get("name") or login,
+                email=gh_user.get("email"),
+                avatar_url=gh_user.get("avatar_url"),
+                role=UserRole.ADMIN.value,
+                is_local_solo_owner=True,
+                ui_language=req.default_ui_language,
+            )
+            session.add(user)
+            await session.flush()
+        else:
+            user.role = UserRole.ADMIN.value
+            user.is_local_solo_owner = True
+            user.ui_language = req.default_ui_language
+
+        enc_pat = container.cipher.encrypt(raw_pat, associated_data=user.id)
+        cred = (
+            await session.execute(select(GitHubCredential).where(GitHubCredential.user_id == user.id))
+        ).scalar_one_or_none()
+        if cred is None:
+            session.add(
+                GitHubCredential(
+                    user_id=user.id,
+                    encrypted_access_token=enc_pat,
+                    encrypted_pat_token=enc_pat,
+                    scopes=pat_scopes or "repo,read:user,workflow",
+                    pat_scopes=pat_scopes or "repo,read:user,workflow",
+                )
+            )
+        else:
+            cred.encrypted_access_token = enc_pat
+            cred.encrypted_pat_token = enc_pat
 
     resolved_base_url = (req.llm_base_url or "").strip() or preset.default_base_url
     tier_models = resolve_tier_models(preset.id, req.llm_tier)
@@ -283,13 +360,18 @@ async def initialize_solo_instance(
 
     first_repo_payload: dict[str, Any] | None = None
     if req.first_repo_full_name and "/" in req.first_repo_full_name:
-        owner, name = [p.strip() for p in req.first_repo_full_name.split("/", 1)]
+        cleaned_full = req.first_repo_full_name.strip().strip("/")
+        owner, name = [p.strip() for p in cleaned_full.rsplit("/", 1)]
         full_name = f"{owner}/{name}"
         pack = container.pack_registry.resolve_for_repo(full_name)
-        repo_api_base = normalize_github_api_base(
-            req.forge_api_base_url or container.settings.forge_api_base_url
-        )
-        repo_web_base = derive_forge_web_base(repo_api_base)
+        if is_gitlab_solo:
+            repo_api_base = gl_api_base
+            repo_web_base = derive_gitlab_web_base(gl_api_base)
+        else:
+            repo_api_base = normalize_github_api_base(
+                req.forge_api_base_url or container.settings.forge_api_base_url
+            )
+            repo_web_base = derive_forge_web_base(repo_api_base)
         repo = Repository(
             tenant_id=user.id,
             owner=owner,
@@ -300,26 +382,39 @@ async def initialize_solo_instance(
             patrol_enabled=True,
             patrol_cron=container.settings.default_patrol_cron,
             is_community_shared=False,
-            forge_type="github",
-            forge_api_base_url=req.forge_api_base_url,
+            forge_type="gitlab" if is_gitlab_solo else "github",
+            forge_api_base_url=gl_api_base if is_gitlab_solo else req.forge_api_base_url,
             review_language="auto",
             sandbox_mode="auto",
             clone_url=f"{repo_web_base}/{full_name}.git",
         )
         session.add(repo)
         await session.flush()
-        first_repo_payload = {"id": repo.id, "full_name": repo.full_name, "pack_id": repo.pack_id}
+        first_repo_payload = {
+            "id": repo.id,
+            "full_name": repo.full_name,
+            "pack_id": repo.pack_id,
+            "forge_type": repo.forge_type,
+        }
         try:
-            snaps = await fetch_public_or_authed_open_pulls(
-                owner,
-                name,
-                access_token=raw_pat,
-                per_page=50,
-                max_pages=2,
-                request_timeout=10.0,
-                api_base=repo_api_base,
-                ca_bundle=container.settings.forge_ca_bundle or None,
-            )
+            if is_gitlab_solo:
+                async with GitLabForgeProvider(
+                    raw_pat,
+                    api_base_url=gl_api_base,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
+                ) as gl_sync:
+                    snaps = await gl_sync.list_open_pulls(owner, name, per_page=50)
+            else:
+                snaps = await fetch_public_or_authed_open_pulls(
+                    owner,
+                    name,
+                    access_token=raw_pat,
+                    per_page=50,
+                    max_pages=2,
+                    request_timeout=10.0,
+                    api_base=repo_api_base,
+                    ca_bundle=container.settings.forge_ca_bundle or None,
+                )
             for snap in snaps:
                 session.add(
                     PullRequestRecord(
@@ -329,7 +424,7 @@ async def initialize_solo_instance(
                         body=snap.body,
                         author_login=snap.author,
                         author_avatar_url=snap.author_avatar_url
-                        or f"https://avatars.githubusercontent.com/{snap.author}",
+                        or ("" if is_gitlab_solo else f"https://avatars.githubusercontent.com/{snap.author}"),
                         state="merged" if snap.merged else snap.state,
                         draft=snap.draft,
                         html_url=snap.html_url,

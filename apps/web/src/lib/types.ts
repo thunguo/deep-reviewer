@@ -458,6 +458,7 @@ export interface PullRequestItem {
   id: string;
   repository_id: string;
   repository_full_name: string;
+  forge_type?: "github" | "gitlab" | string;
   pack_id: string;
   pr_number: number;
   title: string;

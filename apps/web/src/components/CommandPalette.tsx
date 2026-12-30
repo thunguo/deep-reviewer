@@ -16,7 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import type { PullRequestItem, UserRole } from "@/lib/types";
-import { getStageMeta } from "@/lib/format";
+import { formatPrNumber, getStageMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { isViewAllowedForRole, type WorkspaceViewId } from "@/components/AppShell";
 import { StatusDot } from "@/components/ui/badge";
@@ -149,7 +149,7 @@ export function CommandPalette({
                   return (
                     <Command.Item
                       key={pr.id}
-                      value={`${pr.repository_full_name} #${pr.pr_number} ${pr.title} ${pr.author_login}`}
+                      value={`${pr.repository_full_name} ${formatPrNumber(pr)} ${pr.title} ${pr.author_login}`}
                       onSelect={() =>
                         run(() => {
                           onSelectPr(pr.id);
@@ -161,7 +161,7 @@ export function CommandPalette({
                       <span className="flex min-w-0 items-center gap-2.5">
                         <StatusDot tone={sm.tone} />
                         <span className="shrink-0 font-mono-code text-xs text-muted-foreground">
-                          #{pr.pr_number}
+                          {formatPrNumber(pr)}
                         </span>
                         <span className="truncate">{pr.title}</span>
                       </span>
