@@ -20,12 +20,15 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
-  Terminal,
   Trash2,
   Webhook,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@astryxdesign/core/Badge";
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { Heading } from "@astryxdesign/core/Heading";
+import { Selector } from "@astryxdesign/core/Selector";
 import { api } from "@/lib/api";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import type { SettingsSectionId } from "@/lib/routes";
@@ -496,15 +499,18 @@ export function SettingsConsole({
     <div className="mx-auto max-w-[1160px] px-6 py-7 lg:px-8">
       {/* Page Header */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-foreground">
+        <Heading level={2} weight="semibold">
           {t("settings.title")}
-        </h1>
+        </Heading>
         {settings?.deployment_mode && (
-          <QuietBadge tone="cobalt">
-            {settings.deployment_mode === "solo"
-              ? t("settings.modeSolo")
-              : t("settings.modeCommunity")}
-          </QuietBadge>
+          <Badge
+            variant="info"
+            label={
+              settings.deployment_mode === "solo"
+                ? t("settings.modeSolo")
+                : t("settings.modeCommunity")
+            }
+          />
         )}
       </div>
 
@@ -778,41 +784,40 @@ export function SettingsConsole({
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                  <label className="space-y-1">
+                  <div className="space-y-1">
                     <span className="block text-xs text-muted-foreground">
                       {t("settings.fallbackProvider")}
                     </span>
-                    <select
-                      value={fallbackPreset}
-                      onChange={(e) => {
-                        const val = e.target.value;
+                    <Selector
+                      label={t("settings.fallbackProvider")}
+                      isLabelHidden
+                      size="sm"
+                      value={fallbackPreset || "__none__"}
+                      onChange={(raw) => {
+                        const val = !raw || raw === "__none__" ? "" : raw;
                         setFallbackPreset(val);
                         const found = presets.find((p) => p.id === val);
                         if (found?.default_base_url) {
                           setFallbackBaseUrl(found.default_base_url);
                         }
                       }}
-                      className="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                    >
-                      <option value="">{t("settings.fallbackDisabled")}</option>
-                      {(presets.length > 0
-                        ? presets
-                        : [
-                            { id: "openai", name: "OpenAI" },
-                            { id: "anthropic", name: "Anthropic" },
-                            { id: "gemini", name: "Gemini" },
-                            { id: "deepseek", name: "DeepSeek" },
-                            { id: "openrouter", name: "OpenRouter" },
-                            { id: "ollama", name: "Ollama" },
-                            { id: "custom", name: "Custom" },
-                          ]
-                      ).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      options={[
+                        { value: "__none__", label: t("settings.fallbackDisabled") },
+                        ...(presets.length > 0
+                          ? presets
+                          : [
+                              { id: "openai", name: "OpenAI" },
+                              { id: "anthropic", name: "Anthropic" },
+                              { id: "gemini", name: "Gemini" },
+                              { id: "deepseek", name: "DeepSeek" },
+                              { id: "openrouter", name: "OpenRouter" },
+                              { id: "ollama", name: "Ollama" },
+                              { id: "custom", name: "Custom" },
+                            ]
+                        ).map((p) => ({ value: p.id, label: p.name })),
+                      ]}
+                    />
+                  </div>
 
                   <label className="space-y-1">
                     <span className="block text-xs text-muted-foreground">
@@ -841,23 +846,28 @@ export function SettingsConsole({
                     />
                   </label>
 
-                  <label className="space-y-1">
+                  <div className="space-y-1">
                     <span className="block text-xs text-muted-foreground">
                       {t("settings.fallbackTier")}
                     </span>
-                    <select
-                      disabled={!fallbackPreset}
+                    <Selector
+                      label={t("settings.fallbackTier")}
+                      isLabelHidden
+                      size="sm"
+                      isDisabled={!fallbackPreset}
                       value={fallbackTier}
-                      onChange={(e) =>
-                        setFallbackTier(e.target.value as "economy" | "balanced" | "deep")
-                      }
-                      className="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                    >
-                      <option value="economy">{t("onboarding.tierEconomy")}</option>
-                      <option value="balanced">{t("onboarding.tierBalanced")}</option>
-                      <option value="deep">{t("onboarding.tierDeep")}</option>
-                    </select>
-                  </label>
+                      onChange={(val) => {
+                        if (val === "economy" || val === "balanced" || val === "deep") {
+                          setFallbackTier(val);
+                        }
+                      }}
+                      options={[
+                        { value: "economy", label: t("onboarding.tierEconomy") },
+                        { value: "balanced", label: t("onboarding.tierBalanced") },
+                        { value: "deep", label: t("onboarding.tierDeep") },
+                      ]}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -970,20 +980,24 @@ export function SettingsConsole({
                 </p>
               </div>
 
-              {/* Add Repository Bar (GitHub / GHES / GitLab CE/EE — clean 2-row grid, zero squeezed inputs) */}
+              {/* Add Repository Bar (GitHub / GHES / GitLab CE/EE — clean 2-row grid, Astryx Selectors) */}
               <div className="space-y-2.5 rounded-xl border border-border/70 bg-card/35 p-3.5">
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-                  <select
-                    aria-label="Forge Type"
-                    value={newRepoForgeType}
-                    onChange={(e) =>
-                      setNewRepoForgeType(e.target.value as "github" | "gitlab")
-                    }
-                    className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-3"
-                  >
-                    <option value="github">{t("settings.forgeTypeGithub")}</option>
-                    <option value="gitlab">{t("settings.forgeTypeGitlab")}</option>
-                  </select>
+                  <div className="md:col-span-3">
+                    <Selector
+                      label="Forge Type"
+                      isLabelHidden
+                      size="sm"
+                      value={newRepoForgeType}
+                      onChange={(val) => {
+                        if (val === "github" || val === "gitlab") setNewRepoForgeType(val);
+                      }}
+                      options={[
+                        { value: "github", label: t("settings.forgeTypeGithub") },
+                        { value: "gitlab", label: t("settings.forgeTypeGitlab") },
+                      ]}
+                    />
+                  </div>
                   <Input
                     value={newRepoName}
                     onChange={(e) => setNewRepoName(e.target.value)}
@@ -1006,32 +1020,49 @@ export function SettingsConsole({
                   />
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-                  <select
-                    value={newRepoReviewLang}
-                    onChange={(e) =>
-                      setNewRepoReviewLang(e.target.value as "auto" | "en" | "zh")
-                    }
-                    className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-4"
-                  >
-                    <option value="auto">{t("settings.reviewLangAutoLong")}</option>
-                    <option value="en">{t("settings.reviewLangEnLong")}</option>
-                    <option value="zh">{t("settings.reviewLangZhLong")}</option>
-                  </select>
-                  <select
-                    value={newRepoSandboxMode}
-                    onChange={(e) =>
-                      setNewRepoSandboxMode(
-                        e.target.value as "auto" | "custom_image" | "readonly_no_sandbox"
-                      )
-                    }
-                    className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-5"
-                  >
-                    <option value="auto">{t("settings.sandboxAutoLong")}</option>
-                    <option value="readonly_no_sandbox">
-                      {t("settings.sandboxReadonlyLong")}
-                    </option>
-                    <option value="custom_image">{t("settings.sandboxCustomLong")}</option>
-                  </select>
+                  <div className="md:col-span-4">
+                    <Selector
+                      label={t("settings.repoFieldLang")}
+                      isLabelHidden
+                      size="sm"
+                      value={newRepoReviewLang}
+                      onChange={(val) => {
+                        if (val === "auto" || val === "en" || val === "zh") {
+                          setNewRepoReviewLang(val);
+                        }
+                      }}
+                      options={[
+                        { value: "auto", label: t("settings.reviewLangAutoLong") },
+                        { value: "en", label: t("settings.reviewLangEnLong") },
+                        { value: "zh", label: t("settings.reviewLangZhLong") },
+                      ]}
+                    />
+                  </div>
+                  <div className="md:col-span-5">
+                    <Selector
+                      label={t("settings.repoFieldSandbox")}
+                      isLabelHidden
+                      size="sm"
+                      value={newRepoSandboxMode}
+                      onChange={(val) => {
+                        if (
+                          val === "auto" ||
+                          val === "custom_image" ||
+                          val === "readonly_no_sandbox"
+                        ) {
+                          setNewRepoSandboxMode(val);
+                        }
+                      }}
+                      options={[
+                        { value: "auto", label: t("settings.sandboxAutoLong") },
+                        {
+                          value: "readonly_no_sandbox",
+                          label: t("settings.sandboxReadonlyLong"),
+                        },
+                        { value: "custom_image", label: t("settings.sandboxCustomLong") },
+                      ]}
+                    />
+                  </div>
                   <Button
                     type="button"
                     variant="default"
@@ -1148,90 +1179,96 @@ export function SettingsConsole({
                       </div>
                     </div>
 
-                    {/* Tier 2: Breathable 3-Column Controls Grid (zero select-label clipping) */}
+                    {/* Tier 2: Breathable 3-Column Controls Grid (Astryx Selectors) */}
                     {onUpdateRepo && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        <label className="space-y-1">
+                        <div className="space-y-1">
                           <span className="block text-[11px] font-medium text-muted-foreground">
                             {t("settings.repoFieldLang")}
                           </span>
-                          <select
+                          <Selector
+                            label={t("settings.repoFieldLang")}
+                            isLabelHidden
+                            size="sm"
                             value={r.review_language || "auto"}
-                            onChange={(e) =>
-                              onUpdateRepo(r.id, { review_language: e.target.value })
-                            }
-                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                          >
-                            <option value="auto">{t("settings.reviewLangAuto")}</option>
-                            <option value="en">{t("settings.reviewLangEn")}</option>
-                            <option value="zh">{t("settings.reviewLangZh")}</option>
-                          </select>
-                        </label>
+                            onChange={(val) => {
+                              if (val) onUpdateRepo(r.id, { review_language: val });
+                            }}
+                            options={[
+                              { value: "auto", label: t("settings.reviewLangAuto") },
+                              { value: "en", label: t("settings.reviewLangEn") },
+                              { value: "zh", label: t("settings.reviewLangZh") },
+                            ]}
+                          />
+                        </div>
 
-                        <label className="space-y-1">
+                        <div className="space-y-1">
                           <span className="block text-[11px] font-medium text-muted-foreground">
                             {t("settings.repoFieldSandbox")}
                           </span>
-                          <select
+                          <Selector
+                            label={t("settings.repoFieldSandbox")}
+                            isLabelHidden
+                            size="sm"
                             value={r.sandbox_mode || "auto"}
-                            onChange={(e) =>
-                              onUpdateRepo(r.id, { sandbox_mode: e.target.value })
-                            }
-                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                          >
-                            <option value="auto">{t("settings.sandboxAuto")}</option>
-                            <option value="readonly_no_sandbox">
-                              {t("settings.sandboxReadonly")}
-                            </option>
-                            <option value="custom_image">
-                              {t("settings.sandboxCustom")}
-                            </option>
-                          </select>
-                        </label>
+                            onChange={(val) => {
+                              if (val) onUpdateRepo(r.id, { sandbox_mode: val });
+                            }}
+                            options={[
+                              { value: "auto", label: t("settings.sandboxAuto") },
+                              {
+                                value: "readonly_no_sandbox",
+                                label: t("settings.sandboxReadonly"),
+                              },
+                              { value: "custom_image", label: t("settings.sandboxCustom") },
+                            ]}
+                          />
+                        </div>
 
-                        <label className="space-y-1">
+                        <div className="space-y-1">
                           <span className="block text-[11px] font-medium text-muted-foreground">
                             {t("settings.repoFieldNetwork")}
                           </span>
-                          <select
+                          <Selector
+                            label={t("settings.repoFieldNetwork")}
+                            isLabelHidden
+                            size="sm"
                             value={r.sandbox_network_mode || "bridge"}
-                            onChange={(e) =>
-                              onUpdateRepo(r.id, {
-                                sandbox_network_mode: e.target.value,
-                              })
-                            }
-                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                          >
-                            <option value="bridge">
-                              {t("settings.sandboxNetBridge")}
-                            </option>
-                            <option value="none">{t("settings.sandboxNetNone")}</option>
-                          </select>
-                        </label>
+                            onChange={(val) => {
+                              if (val) onUpdateRepo(r.id, { sandbox_network_mode: val });
+                            }}
+                            options={[
+                              { value: "bridge", label: t("settings.sandboxNetBridge") },
+                              { value: "none", label: t("settings.sandboxNetNone") },
+                            ]}
+                          />
+                        </div>
 
-                        <label className="space-y-1">
+                        <div className="space-y-1">
                           <span className="block text-[11px] font-medium text-muted-foreground">
                             {t("settings.repoFieldCommitStatus")}
                           </span>
-                          <select
-                            aria-label={t("settings.repoFieldCommitStatus")}
+                          <Selector
+                            label={t("settings.repoFieldCommitStatus")}
+                            isLabelHidden
+                            size="sm"
                             value={r.commit_status_mode || "off"}
-                            onChange={(e) =>
-                              onUpdateRepo(r.id, {
-                                commit_status_mode: e.target.value,
-                              })
-                            }
-                            className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                          >
-                            <option value="off">{t("settings.commitStatusOff")}</option>
-                            <option value="on_publish">
-                              {t("settings.commitStatusOnPublish")}
-                            </option>
-                            <option value="on_review">
-                              {t("settings.commitStatusOnReview")}
-                            </option>
-                          </select>
-                        </label>
+                            onChange={(val) => {
+                              if (val) onUpdateRepo(r.id, { commit_status_mode: val });
+                            }}
+                            options={[
+                              { value: "off", label: t("settings.commitStatusOff") },
+                              {
+                                value: "on_publish",
+                                label: t("settings.commitStatusOnPublish"),
+                              },
+                              {
+                                value: "on_review",
+                                label: t("settings.commitStatusOnReview"),
+                              },
+                            ]}
+                          />
+                        </div>
 
                         <div className="space-y-1">
                           <span className="block text-[11px] font-medium text-muted-foreground">
@@ -1542,26 +1579,32 @@ export function SettingsConsole({
                   placeholder={t("settings.channelNamePlaceholder")}
                   className="h-9 text-xs md:col-span-3"
                 />
-                <select
-                  value={newChType}
-                  onChange={(e) =>
-                    setNewChType(
-                      e.target.value as
-                        | "slack"
-                        | "discord"
-                        | "feishu"
-                        | "telegram"
-                        | "webhook"
-                    )
-                  }
-                  className="h-9 rounded-md border border-border bg-background px-2.5 text-xs md:col-span-2"
-                >
-                  <option value="slack">Slack</option>
-                  <option value="discord">Discord</option>
-                  <option value="feishu">{t("settings.channelFeishu")}</option>
-                  <option value="telegram">Telegram</option>
-                  <option value="webhook">JSON HMAC</option>
-                </select>
+                <div className="md:col-span-2">
+                  <Selector
+                    label="Channel Type"
+                    isLabelHidden
+                    size="sm"
+                    value={newChType}
+                    onChange={(val) => {
+                      if (
+                        val === "slack" ||
+                        val === "discord" ||
+                        val === "feishu" ||
+                        val === "telegram" ||
+                        val === "webhook"
+                      ) {
+                        setNewChType(val);
+                      }
+                    }}
+                    options={[
+                      { value: "slack", label: "Slack" },
+                      { value: "discord", label: "Discord" },
+                      { value: "feishu", label: t("settings.channelFeishu") },
+                      { value: "telegram", label: "Telegram" },
+                      { value: "webhook", label: "JSON HMAC" },
+                    ]}
+                  />
+                </div>
                 <Input
                   value={newChUrl}
                   onChange={(e) => setNewChUrl(e.target.value)}
@@ -1826,21 +1869,26 @@ export function SettingsConsole({
                       className="h-8.5 text-xs"
                     />
                   </label>
-                  <label className="w-40 space-y-1">
+                  <div className="w-40 space-y-1">
                     <span className="block text-xs text-muted-foreground">
                       {t("settings.mcpExpiryLabel")}
                     </span>
-                    <select
-                      value={newTokenExpiry}
-                      onChange={(e) => setNewTokenExpiry(e.target.value)}
-                      className="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                    >
-                      <option value="">{t("settings.mcpExpiryNever")}</option>
-                      <option value="30">{t("settings.mcpExpiry30d")}</option>
-                      <option value="90">{t("settings.mcpExpiry90d")}</option>
-                      <option value="180">{t("settings.mcpExpiry180d")}</option>
-                    </select>
-                  </label>
+                    <Selector
+                      label={t("settings.mcpExpiryLabel")}
+                      isLabelHidden
+                      size="sm"
+                      value={newTokenExpiry || "__never__"}
+                      onChange={(val) =>
+                        setNewTokenExpiry(!val || val === "__never__" ? "" : val)
+                      }
+                      options={[
+                        { value: "__never__", label: t("settings.mcpExpiryNever") },
+                        { value: "30", label: t("settings.mcpExpiry30d") },
+                        { value: "90", label: t("settings.mcpExpiry90d") },
+                        { value: "180", label: t("settings.mcpExpiry180d") },
+                      ]}
+                    />
+                  </div>
                   <Button
                     type="button"
                     size="sm"
@@ -1962,59 +2010,20 @@ export function SettingsConsole({
                   </div>
                 )}
 
-                {/* One-click IDE MCP JSON & Git Hook snippets */}
+                {/* One-click IDE MCP JSON & Git Hook snippets (Astryx CodeBlock) */}
                 <div className="grid gap-4 border-t border-border pt-4 lg:grid-cols-2">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        <span>{t("settings.mcpSnippetTitle")}</span>
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="shrink-0"
-                        onClick={() => void handleCopyText("mcp-json", mcpConfigJson)}
-                      >
-                        {copiedKey === "mcp-json" ? (
-                          <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        <span>{t("settings.mcpCopyJson")}</span>
-                      </Button>
-                    </div>
-                    <pre className="overflow-x-auto rounded-lg border border-border bg-rail/60 p-3 font-mono-code text-[11px] leading-relaxed text-foreground">
-                      {mcpConfigJson}
-                    </pre>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        <span>{t("settings.mcpHookTitle")}</span>
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="shrink-0"
-                        onClick={() => void handleCopyText("git-hook", installHookCommand)}
-                      >
-                        {copiedKey === "git-hook" ? (
-                          <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        <span>{t("settings.mcpCopyHook")}</span>
-                      </Button>
-                    </div>
-                    <pre className="overflow-x-auto rounded-lg border border-border bg-rail/60 p-3 font-mono-code text-[11px] leading-relaxed text-foreground">
-                      {installHookCommand}
-                    </pre>
-                  </div>
+                  <CodeBlock
+                    title={t("settings.mcpSnippetTitle")}
+                    language="json"
+                    code={mcpConfigJson}
+                    hasCopyButton
+                  />
+                  <CodeBlock
+                    title={t("settings.mcpHookTitle")}
+                    language="bash"
+                    code={installHookCommand}
+                    hasCopyButton
+                  />
                 </div>
               </section>
 
@@ -2096,25 +2105,31 @@ export function SettingsConsole({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <select
-                      aria-label={t("settings.auditColAction")}
-                      value={auditActionFilter}
-                      onChange={(e) => setAuditActionFilter(e.target.value)}
-                      className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                    >
-                      <option value="">{t("settings.auditAllActions")}</option>
-                      <option value="SETTINGS_UPDATED">SETTINGS_UPDATED</option>
-                      <option value="REPO_ADDED">REPO_ADDED</option>
-                      <option value="USER_ROLE_UPDATED">USER_ROLE_UPDATED</option>
-                      <option value="RETENTION_PRUNED">RETENTION_PRUNED</option>
-                      <option value="PR_APPROVED">PR_APPROVED</option>
-                      <option value="PR_MERGED">PR_MERGED</option>
-                      <option value="api_token.create">api_token.create</option>
-                      <option value="api_token.revoke">api_token.revoke</option>
-                      <option value="auth.sso_login">auth.sso_login</option>
-                      <option value="webhook.chatops">webhook.chatops</option>
-                      <option value="review.cancelled">review.cancelled</option>
-                    </select>
+                    <div className="w-48">
+                      <Selector
+                        label={t("settings.auditColAction")}
+                        isLabelHidden
+                        size="sm"
+                        value={auditActionFilter || "__all__"}
+                        onChange={(val) =>
+                          setAuditActionFilter(!val || val === "__all__" ? "" : val)
+                        }
+                        options={[
+                          { value: "__all__", label: t("settings.auditAllActions") },
+                          { value: "SETTINGS_UPDATED", label: "SETTINGS_UPDATED" },
+                          { value: "REPO_ADDED", label: "REPO_ADDED" },
+                          { value: "USER_ROLE_UPDATED", label: "USER_ROLE_UPDATED" },
+                          { value: "RETENTION_PRUNED", label: "RETENTION_PRUNED" },
+                          { value: "PR_APPROVED", label: "PR_APPROVED" },
+                          { value: "PR_MERGED", label: "PR_MERGED" },
+                          { value: "api_token.create", label: "api_token.create" },
+                          { value: "api_token.revoke", label: "api_token.revoke" },
+                          { value: "auth.sso_login", label: "auth.sso_login" },
+                          { value: "webhook.chatops", label: "webhook.chatops" },
+                          { value: "review.cancelled", label: "review.cancelled" },
+                        ]}
+                      />
+                    </div>
                     <Button
                       type="button"
                       variant="outline"

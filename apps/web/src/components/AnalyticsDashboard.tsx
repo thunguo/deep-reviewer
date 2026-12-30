@@ -15,11 +15,19 @@ import {
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { Selector } from "@astryxdesign/core/Selector";
+import { Text } from "@astryxdesign/core/Text";
 import type { AnalyticsSummaryData, RepositoryItem } from "@/lib/types";
 import { getVerdictMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { QuietBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 
 interface AnalyticsDashboardProps {
   data?: AnalyticsSummaryData;
@@ -79,11 +87,11 @@ export function AnalyticsDashboard({
     [series]
   );
 
-  // Native SVG chart geometry (full-width 960x220 aspect ratio)
+  // Native SVG chart geometry using Astryx data-visualization CSS custom properties
   const chartW = 960;
-  const chartH = 220;
+  const chartH = 224;
   const padL = 36;
-  const padR = 52;
+  const padR = 54;
   const padT = 18;
   const padB = 28;
   const innerW = chartW - padL - padR;
@@ -174,211 +182,215 @@ export function AnalyticsDashboard({
     toast.success(t("toast.exportDone"));
   };
 
+  const repoSelectorOptions = useMemo(
+    () => [
+      { value: "__all__", label: t("analytics.allRepos") },
+      ...repositories.map((repo) => ({
+        value: repo.id,
+        label: repo.full_name,
+      })),
+    ],
+    [repositories, t]
+  );
+
   return (
-    <div className="mx-auto max-w-[1160px] space-y-6 px-6 py-7 lg:px-8">
+    <div className="mx-auto max-w-[1200px] space-y-6 px-6 py-7 lg:px-8">
       {/* Header & Controls */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5">
-            <BarChart3 className="h-5 w-5 text-[var(--ai-accent)]" />
-            <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-foreground">
+            <BarChart3 className="h-5 w-5 text-[var(--color-data-categorical-blue,var(--ai-accent))]" />
+            <Heading level={2} weight="semibold">
               {t("analytics.title")}
-            </h1>
+            </Heading>
           </div>
-          <p className="text-[13.5px] text-muted-foreground">
+          <Text type="supporting" color="secondary" size="sm" display="block">
             {t("analytics.subtitle")}
-          </p>
+          </Text>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label={t("analytics.colRepo")}
-            value={selectedRepoId || ""}
-            onChange={(e) => onSelectRepoId(e.target.value || null)}
-            className="h-8.5 rounded-lg border border-border bg-card px-3 pr-7 text-[13px] text-foreground outline-none focus:border-[var(--border-strong)]"
-          >
-            <option value="">{t("analytics.allRepos")}</option>
-            {repositories.map((repo) => (
-              <option key={repo.id} value={repo.id}>
-                {repo.full_name}
-              </option>
-            ))}
-          </select>
-
-          <div className="inline-flex rounded-lg border border-border bg-rail p-0.5">
-            {[7, 30, 90].map((days) => (
-              <button
-                key={days}
-                type="button"
-                onClick={() => onSelectWindowDays(days)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                  windowDays === days
-                    ? "bg-card text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {t("analytics.windowDays", { days })}
-              </button>
-            ))}
+          <div className="w-52">
+            <Selector
+              label={t("analytics.colRepo")}
+              isLabelHidden
+              size="sm"
+              value={selectedRepoId || "__all__"}
+              onChange={(val) => onSelectRepoId(!val || val === "__all__" ? null : val)}
+              options={repoSelectorOptions}
+            />
           </div>
 
-          <Button
-            type="button"
-            variant="outline"
+          <SegmentedControl
+            label="Time Window"
             size="sm"
-            disabled={!data}
+            value={String(windowDays)}
+            onChange={(val) => onSelectWindowDays(Number(val) || 30)}
+          >
+            {[7, 30, 90].map((days) => (
+              <SegmentedControlItem
+                key={days}
+                value={String(days)}
+                label={t("analytics.windowDays", { days })}
+              />
+            ))}
+          </SegmentedControl>
+
+          <Button
+            size="sm"
+            variant="secondary"
+            label={t("analytics.exportMd")}
+            icon={<FileText className="h-3.5 w-3.5" />}
+            isDisabled={!data}
             onClick={handleExportMarkdown}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            <span>{t("analytics.exportMd")}</span>
-          </Button>
+          />
 
           <Button
-            type="button"
-            variant="outline"
             size="sm"
-            disabled={!data}
+            variant="secondary"
+            label={t("analytics.exportCsv")}
+            icon={<Download className="h-3.5 w-3.5" />}
+            isDisabled={!data}
             onClick={handleExportCsv}
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{t("analytics.exportCsv")}</span>
-          </Button>
+          />
 
           <Button
-            type="button"
-            variant="outline"
             size="sm"
-            disabled={isFetching}
+            variant="ghost"
+            label={t("analytics.refresh")}
+            icon={<RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />}
+            isLoading={isFetching}
             onClick={onRefresh}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-            <span>{t("analytics.refresh")}</span>
-          </Button>
+          />
         </div>
       </div>
 
       {isLoading && !data ? (
-        <div className="surface-card rounded-xl py-16 text-center text-sm text-muted-foreground">
-          {t("analytics.loading")}
+        <div className="rounded-xl bg-card py-16 text-center ring-1 ring-border/60">
+          <Text type="supporting" color="secondary" size="sm">
+            {t("analytics.loading")}
+          </Text>
         </div>
       ) : data && data.total_reviews === 0 ? (
-        <div className="surface-card flex flex-col items-center justify-center rounded-xl px-6 py-16 text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
-            <BarChart3 className="h-5 w-5" />
-          </div>
-          <h2 className="mt-4 text-base font-semibold text-foreground">
-            {t("empty.analyticsTitle")}
-          </h2>
-          <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
-            {t("empty.analyticsDesc")}
-          </p>
-          {onOpenPrs && (
-            <Button
-              type="button"
-              size="sm"
-              className="mt-5"
-              onClick={onOpenPrs}
-            >
-              <GitPullRequest className="h-3.5 w-3.5" />
-              <span>{t("empty.analyticsCta")}</span>
-            </Button>
-          )}
+        <div className="rounded-xl bg-card py-12 ring-1 ring-border/60">
+          <EmptyState
+            title={t("empty.analyticsTitle")}
+            description={t("empty.analyticsDesc")}
+            icon={<BarChart3 className="h-6 w-6" />}
+            actions={
+              onOpenPrs ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  label={t("empty.analyticsCta")}
+                  icon={<GitPullRequest className="h-3.5 w-3.5" />}
+                  onClick={onOpenPrs}
+                />
+              ) : undefined
+            }
+          />
         </div>
       ) : (
         <>
-          {/* 4 KPI Cards */}
+          {/* 4 KPI Strip */}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="surface-card rounded-xl p-5">
+            <div className="rounded-xl bg-card p-5 ring-1 ring-border/60">
               <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>{t("analytics.kpiReviews")}</span>
-                <Activity className="h-4 w-4 text-[var(--ai-accent)]" />
+                <Activity className="h-4 w-4 text-[var(--color-data-categorical-blue,var(--ai-accent))]" />
               </div>
-              <div className="mt-2 font-mono-code tabular-nums text-[26px] font-semibold tracking-tight text-foreground">
+              <div className="mt-2 font-mono-code text-[26px] font-semibold tracking-tight tabular-nums text-foreground">
                 {data?.total_reviews ?? 0}
               </div>
-              <div className="mt-1.5 text-xs text-muted-foreground">
+              <Text type="supporting" size="xsm" color="secondary" display="block">
                 {t("analytics.kpiReviewsSub", {
                   completed: data?.completed_reviews ?? 0,
                   duration: formatDuration(data?.avg_duration_seconds ?? 0),
                 })}
-              </div>
+              </Text>
             </div>
 
-            <div className="surface-card rounded-xl p-5">
+            <div className="rounded-xl bg-card p-5 ring-1 ring-border/60">
               <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>{t("analytics.kpiCost")}</span>
-                <Coins className="h-4 w-4 text-[var(--tone-amber-fg)]" />
+                <Coins className="h-4 w-4 text-[var(--color-data-categorical-orange,var(--tone-amber-fg))]" />
               </div>
-              <div className="mt-2 font-mono-code tabular-nums text-[26px] font-semibold tracking-tight text-foreground">
+              <div className="mt-2 font-mono-code text-[26px] font-semibold tracking-tight tabular-nums text-foreground">
                 ${(data?.total_cost_usd ?? 0).toFixed(3)}
               </div>
-              <div className="mt-1.5 text-xs text-muted-foreground">
+              <Text type="supporting" size="xsm" color="secondary" display="block">
                 {t("analytics.kpiCostSub", {
                   avg: (data?.avg_cost_per_review_usd ?? 0).toFixed(3),
                   cache: Math.round((data?.avg_cache_hit_rate ?? 0) * 100),
                 })}
-              </div>
+              </Text>
             </div>
 
-            <div className="surface-card rounded-xl p-5">
+            <div className="rounded-xl bg-card p-5 ring-1 ring-border/60">
               <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>{t("analytics.kpiAdoption")}</span>
-                <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-fg)]" />
+                <CheckCircle2 className="h-4 w-4 text-[var(--color-data-categorical-green,var(--tone-emerald-fg))]" />
               </div>
-              <div className="mt-2 font-mono-code tabular-nums text-[26px] font-semibold tracking-tight text-foreground">
+              <div className="mt-2 font-mono-code text-[26px] font-semibold tracking-tight tabular-nums text-foreground">
                 {formatPct(fs?.adoption_rate ?? 0)}
               </div>
-              <div className="mt-1.5 text-xs text-muted-foreground">
+              <Text type="supporting" size="xsm" color="secondary" display="block">
                 {t("analytics.kpiAdoptionSub", {
                   pub: fs?.published ?? 0,
                   addr: fs?.addressed ?? 0,
                   total: fs?.total ?? 0,
                 })}
-              </div>
+              </Text>
             </div>
 
-            <div className="surface-card rounded-xl p-5">
+            <div className="rounded-xl bg-card p-5 ring-1 ring-border/60">
               <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
                 <span>{t("analytics.kpiFpRate")}</span>
                 <AlertTriangle
                   className={`h-4 w-4 ${
                     (fs?.false_positive_rate ?? 0) >= 0.25
-                      ? "text-[var(--tone-rose-fg)]"
+                      ? "text-[var(--color-data-categorical-red,var(--tone-rose-fg))]"
                       : "text-muted-foreground"
                   }`}
                 />
               </div>
-              <div className="mt-2 font-mono-code tabular-nums text-[26px] font-semibold tracking-tight text-foreground">
+              <div className="mt-2 font-mono-code text-[26px] font-semibold tracking-tight tabular-nums text-foreground">
                 {formatPct(fs?.false_positive_rate ?? 0)}
               </div>
-              <div className="mt-1.5 text-xs text-muted-foreground">
+              <Text type="supporting" size="xsm" color="secondary" display="block">
                 {t("analytics.kpiFpRateSub", {
                   fp: fs?.false_positive ?? 0,
                   ai: fs?.ai_generated ?? 0,
                   human: fs?.human_manual ?? 0,
                 })}
-              </div>
+              </Text>
             </div>
           </div>
 
-          {/* Daily Activity & Cost SVG Chart */}
-          <section className="surface-card rounded-xl p-5">
+          {/* Daily Activity & Cost SVG Chart (Astryx --color-data-categorical-* tokens) */}
+          <section className="rounded-xl bg-card p-5 ring-1 ring-border/60">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-[15px] font-semibold text-foreground">
+                <Heading level={4} weight="semibold">
                   {t("analytics.chartTitle")}
-                </h2>
-                <p className="text-xs text-muted-foreground">
+                </Heading>
+                <Text type="supporting" size="xsm" color="secondary" display="block">
                   {t("analytics.chartSub")}
-                </p>
+                </Text>
               </div>
               <div className="flex items-center gap-4 text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-[var(--ai-accent)]/75" />
+                  <span
+                    className="h-2.5 w-2.5 rounded-xs"
+                    style={{ background: "var(--color-data-categorical-blue, var(--ai-accent))" }}
+                  />
                   <span>{t("analytics.legendReviews")}</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full bg-[var(--tone-amber-fg)]" />
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ background: "var(--color-data-categorical-orange, var(--tone-amber-fg))" }}
+                  />
                   <span>{t("analytics.legendCost")}</span>
                 </span>
               </div>
@@ -396,7 +408,6 @@ export function AnalyticsDashboard({
                   role="img"
                   aria-label={t("analytics.chartTitle")}
                 >
-                  {/* Subtle horizontal gridlines */}
                   {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
                     const y = padT + innerH * (1 - frac);
                     return (
@@ -434,7 +445,6 @@ export function AnalyticsDashboard({
                     );
                   })}
 
-                  {/* Bars for daily reviews */}
                   {series.map((d, i) => {
                     const step = innerW / Math.max(1, series.length);
                     const barW = Math.max(6, Math.min(22, step * 0.58));
@@ -467,8 +477,8 @@ export function AnalyticsDashboard({
                           width={barW}
                           height={Math.max(0, barH)}
                           rx={3}
-                          fill="var(--ai-accent)"
-                          fillOpacity={isHovered ? 0.95 : 0.65}
+                          fill="var(--color-data-categorical-blue, var(--ai-accent))"
+                          fillOpacity={isHovered ? 0.96 : 0.72}
                         />
                         {showLabel && (
                           <text
@@ -486,11 +496,10 @@ export function AnalyticsDashboard({
                     );
                   })}
 
-                  {/* Line for daily API spend */}
                   {costPoints && (
                     <polyline
                       fill="none"
-                      stroke="var(--tone-amber-fg)"
+                      stroke="var(--color-data-categorical-orange, var(--tone-amber-fg))"
                       strokeWidth={2}
                       strokeLinejoin="round"
                       strokeLinecap="round"
@@ -508,7 +517,7 @@ export function AnalyticsDashboard({
                         cx={cx}
                         cy={cy}
                         r={hoveredIdx === i ? 4 : 2.6}
-                        fill="var(--tone-amber-fg)"
+                        fill="var(--color-data-categorical-orange, var(--tone-amber-fg))"
                       />
                     );
                   })}
@@ -545,29 +554,28 @@ export function AnalyticsDashboard({
 
           {/* Verdict & Severity Split */}
           <div className="grid gap-4 lg:grid-cols-2">
-            {/* Merge Verdict Distribution */}
-            <section className="surface-card rounded-xl p-5 space-y-3.5">
-              <h2 className="text-[15px] font-semibold text-foreground">
+            <section className="space-y-3.5 rounded-xl bg-card p-5 ring-1 ring-border/60">
+              <Heading level={4} weight="semibold">
                 {t("analytics.verdictTitle")}
-              </h2>
+              </Heading>
 
               {verdictEntries.length === 0 ? (
-                <p className="py-6 text-center text-xs text-muted-foreground">
+                <Text type="supporting" color="secondary" size="xsm" display="block">
                   {t("analytics.chartEmpty")}
-                </p>
+                </Text>
               ) : (
                 <div className="space-y-3">
                   {verdictEntries.map(([verdictKey, count]) => {
                     const vm = getVerdictMeta(verdictKey, locale);
                     const pct = totalVerdicts ? Math.round((count / totalVerdicts) * 100) : 0;
-                    const barColor =
+                    const barFill =
                       vm.tone === "emerald"
-                        ? "bg-[var(--tone-emerald-fg)]"
+                        ? "var(--color-data-categorical-green, var(--tone-emerald-fg))"
                         : vm.tone === "amber"
-                          ? "bg-[var(--tone-amber-fg)]"
+                          ? "var(--color-data-categorical-orange, var(--tone-amber-fg))"
                           : vm.tone === "scarlet"
-                            ? "bg-[var(--tone-rose-fg)]"
-                            : "bg-[var(--ai-accent)]";
+                            ? "var(--color-data-categorical-red, var(--tone-rose-fg))"
+                            : "var(--color-data-categorical-blue, var(--ai-accent))";
                     return (
                       <div key={verdictKey} className="space-y-1.5">
                         <div className="flex items-center justify-between text-xs">
@@ -578,8 +586,11 @@ export function AnalyticsDashboard({
                         </div>
                         <div className="h-2 w-full overflow-hidden rounded-full bg-secondary">
                           <div
-                            className={`h-full rounded-full ${barColor}`}
-                            style={{ width: `${Math.max(4, pct)}%` }}
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.max(4, pct)}%`,
+                              background: barFill,
+                            }}
                           />
                         </div>
                       </div>
@@ -589,18 +600,17 @@ export function AnalyticsDashboard({
               )}
             </section>
 
-            {/* Severity & Human Collaboration */}
-            <section className="surface-card rounded-xl p-5 space-y-4">
-              <h2 className="text-[15px] font-semibold text-foreground">
+            <section className="space-y-4 rounded-xl bg-card p-5 ring-1 ring-border/60">
+              <Heading level={4} weight="semibold">
                 {t("analytics.severityTitle")}
-              </h2>
+              </Heading>
 
               <div className="grid grid-cols-3 gap-3">
                 {(
                   [
-                    { key: "P0", tone: "scarlet" as const },
-                    { key: "P1", tone: "amber" as const },
-                    { key: "P2", tone: "cobalt" as const },
+                    { key: "P0", variant: "error" as const },
+                    { key: "P1", variant: "warning" as const },
+                    { key: "P2", variant: "info" as const },
                   ] as const
                 ).map((item) => {
                   const val = sevCounts[item.key] || 0;
@@ -608,10 +618,10 @@ export function AnalyticsDashboard({
                   return (
                     <div
                       key={item.key}
-                      className="rounded-lg border border-border bg-rail/60 p-3.5"
+                      className="rounded-lg bg-rail/60 p-3.5 ring-1 ring-border/50"
                     >
-                      <QuietBadge tone={item.tone}>{item.key}</QuietBadge>
-                      <div className="mt-2 font-mono-code tabular-nums text-xl font-semibold text-foreground">
+                      <Badge variant={item.variant} label={item.key} />
+                      <div className="mt-2 font-mono-code text-xl font-semibold tabular-nums text-foreground">
                         {val}
                       </div>
                       <div className="text-xs text-muted-foreground">{pct}%</div>
@@ -620,10 +630,10 @@ export function AnalyticsDashboard({
                 })}
               </div>
 
-              <div className="space-y-2 border-t border-border pt-3.5">
+              <div className="space-y-2 border-t border-border/60 pt-3.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--ai-accent)]" />
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--color-data-categorical-blue,var(--ai-accent))]" />
                     <span>
                       {t("analytics.severityAi")}:{" "}
                       <strong className="font-mono-code text-foreground">
@@ -642,15 +652,17 @@ export function AnalyticsDashboard({
                   {fs && fs.total > 0 && (
                     <>
                       <div
-                        className="h-full bg-[var(--ai-accent)]"
+                        className="h-full"
                         style={{
                           width: `${Math.round((fs.ai_generated / fs.total) * 100)}%`,
+                          background: "var(--color-data-categorical-blue, var(--ai-accent))",
                         }}
                       />
                       <div
-                        className="h-full bg-[var(--tone-emerald-fg)]"
+                        className="h-full"
                         style={{
                           width: `${Math.round((fs.human_manual / fs.total) * 100)}%`,
+                          background: "var(--color-data-categorical-green, var(--tone-emerald-fg))",
                         }}
                       />
                     </>
@@ -661,16 +673,18 @@ export function AnalyticsDashboard({
           </div>
 
           {/* Rule Signal Leaderboard */}
-          <section className="surface-card overflow-hidden rounded-xl">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4">
+          <section className="overflow-hidden rounded-xl bg-card ring-1 ring-border/60">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-5 py-4">
               <div>
-                <h2 className="flex items-center gap-2 text-[15px] font-semibold text-foreground">
-                  <ShieldAlert className="h-4 w-4 text-[var(--ai-accent)]" />
-                  <span>{t("analytics.rulesTitle")}</span>
-                </h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 text-[var(--color-data-categorical-blue,var(--ai-accent))]" />
+                  <Heading level={4} weight="semibold">
+                    {t("analytics.rulesTitle")}
+                  </Heading>
+                </div>
+                <Text type="supporting" size="xsm" color="secondary" display="block">
                   {t("analytics.rulesHint")}
-                </p>
+                </Text>
               </div>
             </div>
 
@@ -681,7 +695,7 @@ export function AnalyticsDashboard({
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[13px]">
-                  <thead className="border-b border-border bg-rail/60 text-xs text-muted-foreground">
+                  <thead className="border-b border-border/60 bg-rail/60 text-xs text-muted-foreground">
                     <tr>
                       <th className="px-5 py-2.5 font-medium">{t("analytics.colRule")}</th>
                       <th className="px-4 py-2.5 font-medium">{t("analytics.colCategory")}</th>
@@ -692,7 +706,7 @@ export function AnalyticsDashboard({
                       <th className="px-5 py-2.5 text-right font-medium">{t("analytics.colFpRate")}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border">
+                  <tbody className="divide-y divide-border/60">
                     {data.rule_leaderboard.map((row) => {
                       const highFp = row.fp_rate >= 0.25 && row.false_positive > 0;
                       return (
@@ -716,9 +730,10 @@ export function AnalyticsDashboard({
                             {row.false_positive}
                           </td>
                           <td className="px-5 py-3 text-right">
-                            <QuietBadge tone={highFp ? "scarlet" : "emerald"}>
-                              {formatPct(row.fp_rate)}
-                            </QuietBadge>
+                            <Badge
+                              variant={highFp ? "error" : "success"}
+                              label={formatPct(row.fp_rate)}
+                            />
                           </td>
                         </tr>
                       );
@@ -731,15 +746,15 @@ export function AnalyticsDashboard({
 
           {/* By Repository Table */}
           {data?.by_repository && data.by_repository.length > 0 && (
-            <section className="surface-card overflow-hidden rounded-xl">
-              <div className="border-b border-border px-5 py-3.5">
-                <h2 className="text-[15px] font-semibold text-foreground">
+            <section className="overflow-hidden rounded-xl bg-card ring-1 ring-border/60">
+              <div className="border-b border-border/60 px-5 py-3.5">
+                <Heading level={4} weight="semibold">
                   {t("analytics.reposTitle")}
-                </h2>
+                </Heading>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[13px]">
-                  <thead className="border-b border-border bg-rail/60 text-xs text-muted-foreground">
+                  <thead className="border-b border-border/60 bg-rail/60 text-xs text-muted-foreground">
                     <tr>
                       <th className="px-5 py-2.5 font-medium">{t("analytics.colRepo")}</th>
                       <th className="px-4 py-2.5 text-right font-medium">{t("analytics.colReviews")}</th>
@@ -748,7 +763,7 @@ export function AnalyticsDashboard({
                       <th className="px-5 py-2.5 text-right font-medium">{t("analytics.colCost")}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border">
+                  <tbody className="divide-y divide-border/60">
                     {data.by_repository.map((repo) => (
                       <tr key={repo.repository_id} className="hover:bg-accent/30">
                         <td className="px-5 py-3 font-mono-code text-xs font-medium text-foreground">

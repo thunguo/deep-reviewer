@@ -1,17 +1,22 @@
 "use client";
 
 import { CheckCircle2, RefreshCw } from "lucide-react";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { Heading } from "@astryxdesign/core/Heading";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { Selector } from "@astryxdesign/core/Selector";
+import { Text } from "@astryxdesign/core/Text";
 import type {
   AdminUserItem,
   RepositoryItem,
   UserProfile,
   UserRole,
 } from "@/lib/types";
-import { getRoleMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { QuietBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Tooltip } from "@/components/ui/primitives";
 
 interface AdminUsersViewProps {
   users: AdminUserItem[];
@@ -27,7 +32,11 @@ interface AdminUsersViewProps {
   onSyncPermissions: (userId: string) => void;
 }
 
-const REPO_PERM_OPTIONS = ["write", "triage", "read"] as const;
+const REPO_PERM_OPTIONS = [
+  { value: "write", label: "write" },
+  { value: "triage", label: "triage" },
+  { value: "read", label: "read" },
+];
 
 export function AdminUsersView({
   users,
@@ -38,7 +47,7 @@ export function AdminUsersView({
   onUpdateRole,
   onSyncPermissions,
 }: AdminUsersViewProps) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const primaryRepoName = repositories[0]?.full_name || "owner/repo";
   const roleOptions: { id: UserRole; label: string }[] = [
     { id: "admin", label: t("format.role.admin") },
@@ -50,20 +59,18 @@ export function AdminUsersView({
     <div className="mx-auto max-w-[1160px] space-y-6 px-7 py-7">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
+          <Heading level={2} weight="semibold">
             {t("users.title")}
-          </h1>
-          <QuietBadge tone="neutral">
-            {t("users.count", { count: users.length })}
-          </QuietBadge>
+          </Heading>
+          <Badge variant="neutral" label={t("users.count", { count: users.length })} />
         </div>
       </div>
 
-      <section className="surface-card overflow-hidden rounded-xl">
+      <section className="overflow-hidden rounded-xl bg-card ring-1 ring-border/60">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
-              <tr className="border-b border-border bg-rail/60 text-xs font-medium text-muted-foreground">
+              <tr className="border-b border-border/60 bg-rail/60 text-xs font-medium text-muted-foreground">
                 <th className="px-5 py-3">{t("users.colAccount")}</th>
                 <th className="px-4 py-3">{t("users.colOAuth")}</th>
                 <th className="px-4 py-3">
@@ -74,20 +81,15 @@ export function AdminUsersView({
                 <th className="px-5 py-3 text-right">{t("users.colRole")}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody className="divide-y divide-border/60">
               {users.map((u) => {
-                const rm = getRoleMeta(u.role, locale);
                 const isSelf = currentUser?.id === u.id;
                 const isBusy = busyUserId === u.id;
-                const ghPerm =
-                  u.github_repo_permissions?.[primaryRepoName] || "read";
+                const ghPerm = u.github_repo_permissions?.[primaryRepoName] || "read";
                 const hasGhWrite = ["admin", "maintain", "write"].includes(ghPerm);
 
                 return (
-                  <tr
-                    key={u.id}
-                    className="transition-colors hover:bg-accent/30"
-                  >
+                  <tr key={u.id} className="transition-colors hover:bg-accent/30">
                     <td className="px-5 py-4">
                       <div className="flex items-center gap-3">
                         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary font-mono-code text-xs font-semibold uppercase text-foreground">
@@ -95,31 +97,27 @@ export function AdminUsersView({
                         </span>
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="font-mono-code font-medium text-foreground">
+                            <Text type="code" size="sm" weight="medium">
                               @{u.github_login}
-                            </span>
-                            <QuietBadge
-                              tone={
+                            </Text>
+                            <Badge
+                              variant={
                                 u.auth_provider === "gitlab"
-                                  ? "amber"
+                                  ? "warning"
                                   : u.auth_provider === "oidc"
-                                    ? "emerald"
+                                    ? "success"
                                     : "neutral"
                               }
-                              className="font-mono-code uppercase"
-                            >
-                              {u.auth_provider || "github"}
-                            </QuietBadge>
+                              label={(u.auth_provider || "github").toUpperCase()}
+                            />
                             {isSelf && (
-                              <QuietBadge tone="cobalt">
-                                {t("users.currentAccount")}
-                              </QuietBadge>
+                              <Badge variant="info" label={t("users.currentAccount")} />
                             )}
                           </div>
                           {u.name && (
-                            <div className="text-xs text-muted-foreground">
+                            <Text type="supporting" size="xsm" color="secondary" display="block">
                               {u.name}
-                            </div>
+                            </Text>
                           )}
                         </div>
                       </div>
@@ -132,85 +130,73 @@ export function AdminUsersView({
                           <span>{t("users.connected")}</span>
                         </span>
                       ) : (
-                        <span className="text-[13px] text-muted-foreground">
+                        <Text type="supporting" size="sm" color="secondary">
                           {t("users.disconnected")}
-                        </span>
+                        </Text>
                       )}
                     </td>
 
                     <td className="px-4 py-4">
                       <div className="flex items-center gap-2">
                         {enableDevAuth ? (
-                          <select
-                            aria-label={t("users.permAria", {
-                              login: u.github_login,
-                            })}
-                            value={ghPerm}
-                            disabled={isBusy}
-                            onChange={(e) =>
-                              onUpdateRole(u.id, u.role, {
-                                [primaryRepoName]: e.target.value,
-                              })
-                            }
-                            className="h-8 rounded-lg border border-border bg-card px-2.5 font-mono-code text-xs text-foreground outline-none cursor-pointer"
-                          >
-                            {REPO_PERM_OPTIONS.map((perm) => (
-                              <option key={perm} value={perm}>
-                                {perm}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="w-28">
+                            <Selector
+                              label={t("users.permAria", { login: u.github_login })}
+                              isLabelHidden
+                              size="sm"
+                              isDisabled={isBusy}
+                              value={ghPerm}
+                              onChange={(val) => {
+                                if (val) {
+                                  onUpdateRole(u.id, u.role, { [primaryRepoName]: val });
+                                }
+                              }}
+                              options={REPO_PERM_OPTIONS}
+                            />
+                          </div>
                         ) : (
-                          <QuietBadge
-                            tone={hasGhWrite ? "emerald" : "neutral"}
-                            className="font-mono-code"
-                          >
-                            {ghPerm}
-                          </QuietBadge>
+                          <Badge
+                            variant={hasGhWrite ? "success" : "neutral"}
+                            label={ghPerm}
+                          />
                         )}
 
-                        <span className="text-xs text-muted-foreground">
+                        <Text type="supporting" size="xsm" color="secondary">
                           {hasGhWrite ? t("users.canMerge") : t("users.readOnly")}
-                        </span>
+                        </Text>
 
-                        <Tooltip content={t("users.syncTooltip")}>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            disabled={isBusy}
-                            onClick={() => onSyncPermissions(u.id)}
-                            aria-label={t("users.syncPermissions")}
-                          >
-                            <RefreshCw
-                              className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
-                            />
-                          </Button>
-                        </Tooltip>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isIconOnly
+                          label={t("users.syncPermissions")}
+                          tooltip={t("users.syncTooltip")}
+                          isDisabled={isBusy}
+                          icon={
+                            <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`} />
+                          }
+                          onClick={() => onSyncPermissions(u.id)}
+                        />
                       </div>
                     </td>
 
                     <td className="px-5 py-4 text-right">
-                      <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-rail/70 p-0.5">
-                        {roleOptions.map((opt) => {
-                          const active = u.role === opt.id;
-                          return (
-                            <button
+                      <div className="inline-flex justify-end">
+                        <SegmentedControl
+                          label={t("users.colRole")}
+                          size="sm"
+                          isDisabled={isBusy}
+                          value={u.role}
+                          onChange={(val) => onUpdateRole(u.id, val as UserRole)}
+                        >
+                          {roleOptions.map((opt) => (
+                            <SegmentedControlItem
                               key={opt.id}
-                              type="button"
-                              disabled={isBusy || active}
-                              title={rm.desc}
-                              onClick={() => onUpdateRole(u.id, opt.id)}
-                              className={`rounded-md px-3 py-1 text-[13px] font-medium transition-colors cursor-pointer disabled:cursor-default ${
-                                active
-                                  ? "bg-card text-foreground shadow-xs"
-                                  : "text-muted-foreground hover:text-foreground"
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
+                              value={opt.id}
+                              label={opt.label}
+                            />
+                          ))}
+                        </SegmentedControl>
                       </div>
                     </td>
                   </tr>

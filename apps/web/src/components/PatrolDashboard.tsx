@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 import { ArrowRight, CheckCircle2, Clock, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Button } from "@astryxdesign/core/Button";
+import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { Heading } from "@astryxdesign/core/Heading";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import type { PatrolReportItem, RepositoryItem } from "@/lib/types";
-import { QuietBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { SpringTabs } from "@/components/ui/spotlight";
 
 interface PatrolDashboardProps {
   reports: PatrolReportItem[];
@@ -52,9 +54,9 @@ export function PatrolDashboard({
     <div className="mx-auto max-w-[1160px] space-y-6 px-7 py-7">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">
+          <Heading level={2} weight="semibold">
             {t("patrol.title")}
-          </h1>
+          </Heading>
           {latestReport && (
             <span className="font-mono-code text-xs text-muted-foreground">
               {latestReport.repository_full_name} · {latestReport.patrol_date}
@@ -64,80 +66,94 @@ export function PatrolDashboard({
 
         {primaryRepo && (
           <Button
-            type="button"
-            variant="default"
-            size="default"
-            onClick={() => onRunPatrol(primaryRepo.id)}
-            disabled={busyAction === `patrol-${primaryRepo.id}`}
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${
-                busyAction === `patrol-${primaryRepo.id}` ? "animate-spin" : ""
-              }`}
-            />
-            <span>{t("patrol.runNow")}</span>
-          </Button>
-        )}
-      </div>
-
-      {latestReport && (
-        <SpringTabs<RiskFilter>
-          layoutId="patrol-risk-filter"
-          value={riskFilter}
-          onChange={setRiskFilter}
-          options={[
-            { id: "ALL", label: t("patrol.filterAll"), count: latestReport.total_open_prs },
-            {
-              id: "RISK",
-              label: t("patrol.filterRisk"),
-              count: latestReport.items.filter((i) => i.risk_flags.length > 0).length,
-            },
-            {
-              id: "CONFLICT",
-              label: t("patrol.filterConflict"),
-              count: latestReport.conflicted_prs_count,
-            },
-            {
-              id: "CI",
-              label: t("patrol.filterCi"),
-              count: latestReport.ci_failing_prs_count,
-            },
-            {
-              id: "RELEASE_NOTE",
-              label: t("patrol.filterReleaseNote"),
-              count: latestReport.missing_release_note_count,
-            },
-          ]}
-        />
-      )}
-
-      {!latestReport ? (
-        <div className="surface-card flex flex-col items-center justify-center rounded-xl px-6 py-16 text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <h2 className="mt-4 text-base font-semibold text-foreground">
-            {t("empty.patrolTitle")}
-          </h2>
-          <p className="mt-1.5 max-w-md text-sm text-muted-foreground">
-            {t("empty.patrolDesc")}
-          </p>
-          {primaryRepo && (
-            <Button
-              type="button"
-              size="sm"
-              className="mt-5"
-              onClick={() => onRunPatrol(primaryRepo.id)}
-              disabled={busyAction === `patrol-${primaryRepo.id}`}
-            >
+            size="sm"
+            variant="primary"
+            label={t("patrol.runNow")}
+            icon={
               <RefreshCw
                 className={`h-3.5 w-3.5 ${
                   busyAction === `patrol-${primaryRepo.id}` ? "animate-spin" : ""
                 }`}
               />
-              <span>{t("empty.patrolCta")}</span>
-            </Button>
-          )}
+            }
+            isLoading={busyAction === `patrol-${primaryRepo.id}`}
+            onClick={() => onRunPatrol(primaryRepo.id)}
+          />
+        )}
+      </div>
+
+      {latestReport && (
+        <TabList
+          value={riskFilter}
+          onChange={(val) => setRiskFilter(val as RiskFilter)}
+          size="sm"
+          hasDivider
+          edge="bleed"
+        >
+          <Tab
+            value="ALL"
+            label={t("patrol.filterAll")}
+            endContent={<Badge variant="neutral" label={String(latestReport.total_open_prs)} />}
+          />
+          <Tab
+            value="RISK"
+            label={t("patrol.filterRisk")}
+            endContent={
+              <Badge
+                variant="warning"
+                label={String(latestReport.items.filter((i) => i.risk_flags.length > 0).length)}
+              />
+            }
+          />
+          <Tab
+            value="CONFLICT"
+            label={t("patrol.filterConflict")}
+            endContent={
+              <Badge variant="error" label={String(latestReport.conflicted_prs_count)} />
+            }
+          />
+          <Tab
+            value="CI"
+            label={t("patrol.filterCi")}
+            endContent={
+              <Badge variant="error" label={String(latestReport.ci_failing_prs_count)} />
+            }
+          />
+          <Tab
+            value="RELEASE_NOTE"
+            label={t("patrol.filterReleaseNote")}
+            endContent={
+              <Badge variant="neutral" label={String(latestReport.missing_release_note_count)} />
+            }
+          />
+        </TabList>
+      )}
+
+      {!latestReport ? (
+        <div className="rounded-xl bg-card py-12 ring-1 ring-border/60">
+          <EmptyState
+            title={t("empty.patrolTitle")}
+            description={t("empty.patrolDesc")}
+            icon={<ShieldCheck className="h-6 w-6" />}
+            actions={
+              primaryRepo ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  label={t("empty.patrolCta")}
+                  icon={
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        busyAction === `patrol-${primaryRepo.id}` ? "animate-spin" : ""
+                      }`}
+                    />
+                  }
+                  isLoading={busyAction === `patrol-${primaryRepo.id}`}
+                  onClick={() => onRunPatrol(primaryRepo.id)}
+                />
+              ) : undefined
+            }
+          />
         </div>
       ) : (
         <section className="surface-card overflow-hidden rounded-xl">
@@ -193,16 +209,16 @@ export function PatrolDashboard({
                         <td className="px-4 py-3.5">
                           <div className="flex flex-wrap gap-1.5">
                             {item.risk_flags.length === 0 ? (
-                              <QuietBadge tone="emerald" dot>
-                                {t("patrol.healthy")}
-                              </QuietBadge>
+                              <Badge variant="success" label={t("patrol.healthy")} />
                             ) : (
                               item.risk_flags.map((flag) => {
                                 const fm = FLAG_META[flag];
                                 return (
-                                  <QuietBadge key={flag} tone={fm?.tone || "amber"}>
-                                    {fm?.key ? t(fm.key) : fm?.raw || flag}
-                                  </QuietBadge>
+                                  <Badge
+                                    key={flag}
+                                    variant={fm?.tone === "scarlet" ? "error" : "warning"}
+                                    label={fm?.key ? t(fm.key) : fm?.raw || flag}
+                                  />
                                 );
                               })
                             )}
@@ -213,14 +229,12 @@ export function PatrolDashboard({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <Button
-                            type="button"
+                            size="sm"
                             variant="ghost"
-                            size="xs"
+                            label={t("common.view")}
+                            endContent={<ArrowRight className="h-3.5 w-3.5" />}
                             onClick={() => onOpenPrByNumber(item.pr_number)}
-                          >
-                            <span>{t("common.view")}</span>
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </Button>
+                          />
                         </td>
                       </tr>
                     );

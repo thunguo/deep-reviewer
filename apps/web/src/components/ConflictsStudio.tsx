@@ -1,7 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { DiffModeEnum, DiffView } from "@git-diff-view/react";
+import { CodeBlock } from "@astryxdesign/core/CodeBlock";
+import { CodeDiff } from "@astryxdesign/core/CodeDiff";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
 import {
   AlertOctagon,
   AlertTriangle,
@@ -42,7 +47,6 @@ import {
   PopoverTrigger,
 } from "@/components/ui/primitives";
 import { MorphCopyButton, RichMarkdown } from "@/components/ui/rich-markdown";
-import { SpringTabs } from "@/components/ui/spotlight";
 
 export interface CIDiagnosisResult {
   checkName: string;
@@ -82,7 +86,6 @@ export function ConflictsStudio({
   activeReview,
   ciSummary,
   busyAction,
-  darkTheme = true,
   viewerLogin,
   hasPersonalPat = false,
   canApproveCI = false,
@@ -447,72 +450,53 @@ export function ConflictsStudio({
                 </div>
               )}
 
-              {/* Interactive DiffView Preview of Resolved Files */}
+              {/* Interactive Native Astryx CodeDiff Preview of Resolved Files */}
               {c.git_apply_patch && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[13.5px] font-semibold text-foreground">
                       {t("conflicts.diffPreviewTitle")}
                     </span>
-                    <SpringTabs<"split" | "unified">
-                      layoutId={`conflict-diff-mode-${c.id}`}
+                    <SegmentedControl
+                      label="Conflict Diff Mode"
+                      size="sm"
                       value={patchDiffMode}
-                      onChange={setPatchDiffMode}
-                      options={[
-                        {
-                          id: "split",
-                          label: t("diff.modeSplit"),
-                          icon: <Columns2 className="h-3.5 w-3.5" />,
-                        },
-                        {
-                          id: "unified",
-                          label: t("diff.modeUnified"),
-                          icon: <Rows3 className="h-3.5 w-3.5" />,
-                        },
-                      ]}
-                    />
+                      onChange={(val) => setPatchDiffMode(val as "split" | "unified")}
+                    >
+                      <SegmentedControlItem
+                        value="split"
+                        label={t("diff.modeSplit")}
+                        icon={<Columns2 className="h-3.5 w-3.5" />}
+                      />
+                      <SegmentedControlItem
+                        value="unified"
+                        label={t("diff.modeUnified")}
+                        icon={<Rows3 className="h-3.5 w-3.5" />}
+                      />
+                    </SegmentedControl>
                   </div>
 
                   {patchSections.length > 0 ? (
                     <div className="space-y-4">
                       {patchSections.map((sec) => (
-                        <div
+                        <CodeDiff
                           key={sec.filePath}
-                          className="overflow-hidden rounded-xl border border-border"
-                        >
-                          <div className="flex items-center justify-between border-b border-border bg-rail/70 px-4 py-2 font-mono-code text-xs text-foreground">
-                            <span>{sec.filePath}</span>
-                            <span className="tabular-nums">
-                              <span className="text-[var(--tone-emerald-fg)]">+{sec.additions}</span>{" "}
-                              <span className="text-[var(--tone-rose-fg)]">-{sec.deletions}</span>
-                            </span>
-                          </div>
-                          <div className="dr-diff-host overflow-x-auto text-[13px]">
-                            <DiffView
-                              data={{
-                                oldFile: { fileName: sec.filePath, fileLang: sec.lang },
-                                newFile: { fileName: sec.filePath, fileLang: sec.lang },
-                                hunks: sec.hunks,
-                              }}
-                              diffViewMode={
-                                patchDiffMode === "split"
-                                  ? DiffModeEnum.Split
-                                  : DiffModeEnum.Unified
-                              }
-                              diffViewTheme={darkTheme ? "dark" : "light"}
-                              diffViewHighlight={true}
-                              diffViewFontSize={13}
-                            />
-                          </div>
-                        </div>
+                          source={{ patch: sec.hunks[0] || "", path: sec.filePath }}
+                          language={sec.lang}
+                          viewMode={patchDiffMode}
+                          changeIndicator="bars"
+                          inlineHighlight="word"
+                          hasChangeBackground
+                          hasLineNumbers
+                        />
                       ))}
                     </div>
                   ) : (
-                    <div className="overflow-hidden rounded-xl border border-border bg-code-bg">
-                      <pre className="overflow-x-auto p-4 font-mono-code text-xs leading-relaxed text-foreground/90">
-                        {c.git_apply_patch}
-                      </pre>
-                    </div>
+                    <CodeBlock
+                      language="diff"
+                      code={c.git_apply_patch}
+                      hasCopyButton
+                    />
                   )}
                 </div>
               )}

@@ -16,6 +16,14 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@astryxdesign/core/Badge";
+import { Heading } from "@astryxdesign/core/Heading";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
+import { Selector } from "@astryxdesign/core/Selector";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { api } from "@/lib/api";
 import { formatPrNumber } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -248,13 +256,11 @@ export function RepoProfileEditor({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <FileCode2 className="h-4 w-4 text-[var(--ai-accent)]" />
-            <h2 className="truncate text-base font-semibold text-foreground">
+            <Heading level={4} weight="semibold" maxLines={1} hasTruncateTooltip>
               {t("profile.title", { repo: repoFullName })}
-            </h2>
+            </Heading>
             {profile && (
-              <QuietBadge tone="cobalt" className="font-mono-code">
-                {profile.effective_pack_source}
-              </QuietBadge>
+              <Badge variant="info" label={profile.effective_pack_source} />
             )}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
@@ -299,37 +305,31 @@ export function RepoProfileEditor({
         </div>
       </div>
 
-        {/* Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/40 px-6 py-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "skills", label: `Skills (${skills.length})` },
-                { id: "rubric", label: "rubric.md" },
-                { id: "pack", label: "pack.yaml" },
-                { id: "checks", label: t("profile.tabChecks") },
-                { id: "memory", label: t("profile.tabMemory") },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  tab === item.id
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {item.id === "checks" && <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
-                {item.id === "memory" && <Brain className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
+        {/* Native Astryx Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/40 px-6 pt-1">
+          <TabList
+            value={tab}
+            onChange={(val) => setTab(val as EditorTab)}
+            size="sm"
+            edge="outsetStart"
+          >
+            <Tab value="skills" label={`Skills (${skills.length})`} />
+            <Tab value="rubric" label="rubric.md" />
+            <Tab value="pack" label="pack.yaml" />
+            <Tab
+              value="checks"
+              label={t("profile.tabChecks")}
+              icon={<ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />}
+            />
+            <Tab
+              value="memory"
+              label={t("profile.tabMemory")}
+              icon={<Brain className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+            />
+          </TabList>
 
           {profile?.detected_toolchain && (
-            <span className="font-mono-code text-[11px] text-muted-foreground">
+            <span className="pb-1 font-mono-code text-[11px] text-muted-foreground">
               {t("profile.recommendedSandbox", { image: profile.detected_toolchain })}
             </span>
           )}
@@ -518,30 +518,15 @@ export function RepoProfileEditor({
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setDryRunMode("pr")}
-                        className={`rounded px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                          dryRunMode === "pr"
-                            ? "bg-accent text-foreground"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {t("profile.dryRunModePr")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDryRunMode("diff")}
-                        className={`rounded px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                          dryRunMode === "diff"
-                            ? "bg-accent text-foreground"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {t("profile.dryRunModeDiff")}
-                      </button>
-                    </div>
+                    <SegmentedControl
+                      label="Dry Run Source"
+                      size="sm"
+                      value={dryRunMode}
+                      onChange={(val) => setDryRunMode(val as "pr" | "diff")}
+                    >
+                      <SegmentedControlItem value="pr" label={t("profile.dryRunModePr")} />
+                      <SegmentedControlItem value="diff" label={t("profile.dryRunModeDiff")} />
+                    </SegmentedControl>
                     <Button
                       type="button"
                       variant="secondary"
@@ -560,18 +545,21 @@ export function RepoProfileEditor({
                 {dryRunMode === "pr" ? (
                   <div className="flex items-center gap-2">
                     {repoPrs.length > 0 ? (
-                      <select
-                        aria-label={t("profile.dryRunModePr")}
-                        value={dryRunPrId}
-                        onChange={(e) => setDryRunPrId(e.target.value)}
-                        className="h-8.5 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
-                      >
-                        {repoPrs.map((pr) => (
-                          <option key={pr.id} value={pr.id}>
-                            {`${formatPrNumber(pr)} · ${pr.title} (@${pr.author_login})`}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="w-full">
+                        <Selector
+                          label={t("profile.dryRunModePr")}
+                          isLabelHidden
+                          size="sm"
+                          value={dryRunPrId}
+                          onChange={(val) => {
+                            if (val) setDryRunPrId(val);
+                          }}
+                          options={repoPrs.map((pr) => ({
+                            value: pr.id,
+                            label: `${formatPrNumber(pr)} · ${pr.title} (@${pr.author_login})`,
+                          }))}
+                        />
+                      </div>
                     ) : (
                       <p className="text-xs text-muted-foreground">
                         {t("profile.dryRunNoPrs")}
