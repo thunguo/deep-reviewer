@@ -40,6 +40,11 @@ from reviewer_core.agent.deep_reviewer import (
     run_deterministic_pack_audit,
     try_acquire_pr_review_advisory_lock,
 )
+from reviewer_core.agent.incremental_verifier import (
+    PriorFindingVerification,
+    compute_round_incremental_diff,
+    verify_prior_findings_across_rounds,
+)
 from reviewer_core.agent.language import (
     build_publish_language_instruction,
     normalize_ui_language,
@@ -110,6 +115,7 @@ __all__ = [
     "ModelRouterConfig",
     "ModelRouterFactory",
     "PRReviewPlan",
+    "PriorFindingVerification",
     "ProviderPreset",
     "ReviewPipelineOrchestrator",
     "rank_and_chunk_large_diff",
@@ -134,6 +140,7 @@ __all__ = [
     "check_contributor_daily_quota",
     "compute_ci_failure_fingerprint",
     "compute_incremental_review_scope",
+    "compute_round_incremental_diff",
     "compute_verdict_and_scorecard",
     "diagnose_pr_ci_and_persist",
     "evaluate_instance_budget",
@@ -158,6 +165,7 @@ __all__ = [
     "run_deterministic_pack_audit",
     "run_proactive_auto_review_batch",
     "serialize_provider_presets",
+    "verify_prior_findings_across_rounds",
     "strip_generated_diff_noise",
     "sync_open_prs_for_repository",
 ]

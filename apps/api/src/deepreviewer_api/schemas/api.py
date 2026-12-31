@@ -181,6 +181,24 @@ class AskPullRequestQuestionPayload(BaseModel):
     context_finding_ids: list[str] = Field(default_factory=list, max_length=10)
     context_files: list[str] = Field(default_factory=list, max_length=10)
     context_ci_checks: list[str] = Field(default_factory=list, max_length=10)
+    allow_sandbox: bool = False
+
+
+class AcceptVerificationsRequest(BaseModel):
+    finding_ids: list[str] = Field(..., min_length=1, max_length=50)
+    run_id: str | None = None
+    note: str = Field(default="", max_length=500)
+
+
+class AutofixVerifyRequest(BaseModel):
+    finding_ids: list[str] = Field(..., min_length=1, max_length=15)
+    run_id: str | None = None
+    allow_sandbox: bool = True
+
+
+class AutofixPushBranchRequest(BaseModel):
+    confirm_push: bool = False
+    commit_message: str | None = Field(default=None, max_length=200)
 
 
 class ConflictPublishRequest(BaseModel):

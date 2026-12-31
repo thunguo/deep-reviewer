@@ -303,6 +303,10 @@ class ReviewRun(Base):
     sandbox_mode_used: Mapped[str] = mapped_column(String(32), default="docker_isolated_pod")
     estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    previous_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    previous_head_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    incremental_diff: Mapped[str] = mapped_column(Text, default="")
+    prior_verifications_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     published_review_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     published_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -331,6 +335,9 @@ class ReviewFinding(Base):
     line_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
     side: Mapped[str] = mapped_column(String(16), default="RIGHT")
     suggested_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suggestion_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    suggestion_verified_patch_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    suggestion_verification_summary: Mapped[str | None] = mapped_column(String(300), nullable=True)
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_agent: Mapped[str] = mapped_column(String(64), default="chief_reviewer")
     status: Mapped[str] = mapped_column(String(32), default=FindingStatus.PENDING.value)
@@ -563,3 +570,73 @@ class ApiToken(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class CopilotMessage(Base):
+    """Persisted multi-turn Agentic Copilot conversation turn scoped to a PR."""
+
+    __tablename__ = "copilot_messages"
+    __table_args__ = (
+        Index("ix_copilot_messages_repo_pr_created", "repository_id", "pr_number", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True
+    )
+    pr_number: Mapped[int] = mapped_column(Integer, index=True)
+    review_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("review_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    tenant_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(16), default="user")
+    author_login: Mapped[str] = mapped_column(String(120), default="")
+    content_markdown: Mapped[str] = mapped_column(Text, default="")
+    model_used: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    response_language: Mapped[str] = mapped_column(String(16), default="en")
+    context_labels_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    tool_calls_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    sandbox_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class VerifiedFixPatch(Base):
+    """Sandbox-verified autofix patch synthesized for one or more ReviewFindings."""
+
+    __tablename__ = "verified_fix_patches"
+    __table_args__ = (
+        Index("ix_verified_fix_patches_repo_pr_created", "repository_id", "pr_number", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True
+    )
+    review_run_id: Mapped[str] = mapped_column(
+        ForeignKey("review_runs.id", ondelete="CASCADE"), index=True
+    )
+    pr_number: Mapped[int] = mapped_column(Integer, index=True)
+    head_sha: Mapped[str] = mapped_column(String(64), default="")
+    finding_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    target_files_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    git_apply_patch: Mapped[str] = mapped_column(Text, default="")
+    per_finding_suggestions_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    explanation_markdown: Mapped[str] = mapped_column(Text, default="")
+    verification_status: Mapped[str] = mapped_column(String(32), default="UNVERIFIED_NO_SANDBOX")
+    verification_commands_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    verification_log: Mapped[str] = mapped_column(Text, default="")
+    repair_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    applied_to_findings_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    pushed_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pushed_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    pushed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_login: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)

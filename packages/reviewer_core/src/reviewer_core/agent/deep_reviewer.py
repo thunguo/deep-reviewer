@@ -61,6 +61,10 @@ from reviewer_core.agent.finding_dedup import (
     dedup_static_and_llm_findings,
     suppress_waived_prior_findings,
 )
+from reviewer_core.agent.incremental_verifier import (
+    compute_round_incremental_diff,
+    verify_prior_findings_across_rounds,
+)
 from reviewer_core.agent.language import (
     build_publish_language_instruction,
     resolve_review_language,
@@ -1481,6 +1485,7 @@ class ReviewPipelineOrchestrator:
                     or (provider_preset or self.settings.llm_provider_preset) == "ollama"
                 )
             )
+            verification_llm: Any | None = None
             if should_call_llm:
                 fb_preset: str | None = None
                 fb_base: str | None = None
@@ -1519,6 +1524,10 @@ class ReviewPipelineOrchestrator:
                         {"primary": prim, "fallback": sec, "error": str(err)[:200]}
                     ),
                 )
+                try:
+                    verification_llm = model_router.build_model("static_auditor", temperature=0.0)
+                except Exception:
+                    verification_llm = None
                 composite = build_composite_backend(
                     sandbox_backend=sandbox_backend,
                     pack=pack,
@@ -2030,6 +2039,57 @@ class ReviewPipelineOrchestrator:
                     title=f"[{item.severity}] {item.title}",
                     payload={"rule_id": item.rule_id, "file_path": item.file_path, "line": item.line_start},
                 )
+
+            # Round-over-Round Incremental Verification & durable incremental diff persistence (v4.0)
+            if prev_completed_run is not None:
+                review_run.previous_run_id = prev_completed_run.id
+                review_run.previous_head_sha = prev_completed_run.head_sha
+                effective_inc_diff = incremental_scope.incremental_diff or compute_round_incremental_diff(
+                    merge_res.worktree_path,
+                    prev_completed_run.head_sha,
+                    merge_res.head_sha,
+                )
+                review_run.incremental_diff = effective_inc_diff
+                try:
+                    prior_verifications = await verify_prior_findings_across_rounds(
+                        prior_run_id=prev_completed_run.id,
+                        prior_findings=prev_open_findings,
+                        current_findings=merged_findings,
+                        incremental_diff=effective_inc_diff,
+                        current_full_diff=review_run.raw_diff or "",
+                        worktree_path=merge_res.worktree_path,
+                        review_threads=(pr_timeline or {}).get("review_threads"),
+                        llm=verification_llm,
+                        review_language=resolved_review_lang,
+                    )
+                    review_run.prior_verifications_json = prior_verifications
+                    if prior_verifications:
+                        fixed_cnt = sum(
+                            1 for v in prior_verifications if v.get("status") == "VERIFIED_FIXED"
+                        )
+                        still_cnt = sum(
+                            1 for v in prior_verifications if v.get("status") == "STILL_OPEN"
+                        )
+                        await self.event_bus.emit(
+                            session,
+                            review_run_id=review_run.id,
+                            tenant_id=review_run.tenant_id,
+                            event_type="stage",
+                            agent_name="chief_reviewer",
+                            title=(
+                                f"Round-over-Round verification: {fixed_cnt} fixed, "
+                                f"{still_cnt} still open out of {len(prior_verifications)} prior finding(s)"
+                            ),
+                            payload={
+                                "previous_run_id": prev_completed_run.id,
+                                "previous_head_sha": prev_completed_run.head_sha,
+                                "verified_fixed": fixed_cnt,
+                                "still_open": still_cnt,
+                                "total_checked": len(prior_verifications),
+                            },
+                        )
+                except Exception as ver_exc:
+                    logger.warning("Prior finding verification skipped: %s", ver_exc)
 
             review_run.merge_verdict = verdict.value
             review_run.scorecard_json = scorecard.model_dump()
