@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   AlertOctagon,
   FileCode2,
+  FlaskConical,
   Paperclip,
   RefreshCw,
   ShieldAlert,
@@ -37,11 +38,14 @@ interface CopilotComposerProps {
   sections: FilePatchSection[];
   ciSummary?: CISummary | null;
   canReReview: boolean;
+  sandboxEnabled: boolean;
+  sandboxCapable: boolean;
+  onToggleSandbox: () => void;
   onToggleContextItem: (item: CopilotContextItem) => void;
   onRemoveContextItem: (item: CopilotContextItem) => void;
   onSubmit: (value: string) => void;
   onTriggerSlashCommand: (
-    command: "explain" | "patch" | "tests" | "ci" | "re-review"
+    command: "explain" | "patch" | "tests" | "ci" | "verify" | "re-review"
   ) => void;
 }
 
@@ -54,6 +58,9 @@ export function CopilotComposer({
   sections,
   ciSummary,
   canReReview,
+  sandboxEnabled,
+  sandboxCapable,
+  onToggleSandbox,
   onToggleContextItem,
   onRemoveContextItem,
   onSubmit,
@@ -101,6 +108,13 @@ export function CopilotComposer({
       desc: t("v32.copilot.slashCiDesc"),
       icon: AlertOctagon,
       disabled: false,
+    },
+    {
+      id: "verify" as const,
+      cmd: "/verify",
+      desc: t("v4.copilot.slashVerifyDesc"),
+      icon: FlaskConical,
+      disabled: !sandboxCapable,
     },
     {
       id: "re-review" as const,
@@ -321,6 +335,27 @@ export function CopilotComposer({
                 icon={<Slash className="h-3.5 w-3.5" />}
               />
             </Popover>
+
+            {sandboxCapable && (
+              <Button
+                size="sm"
+                variant={sandboxEnabled ? "secondary" : "ghost"}
+                label={
+                  sandboxEnabled
+                    ? t("v4.copilot.sandboxOn")
+                    : t("v4.copilot.sandboxOff")
+                }
+                tooltip={t("v4.copilot.sandboxTooltip")}
+                icon={
+                  <FlaskConical
+                    className={`h-3.5 w-3.5 ${
+                      sandboxEnabled ? "text-[var(--ai-accent)]" : ""
+                    }`}
+                  />
+                }
+                onClick={onToggleSandbox}
+              />
+            )}
           </div>
         }
       />

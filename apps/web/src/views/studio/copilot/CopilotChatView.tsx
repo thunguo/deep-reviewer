@@ -5,11 +5,16 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookmarkPlus,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FileCode2,
   Play,
   Sparkles,
+  Wrench,
   X,
+  XCircle,
 } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import {
@@ -34,6 +39,8 @@ import { useNotify } from "@/lib/notify";
 import type {
   CISummary,
   ConflictItem,
+  CopilotMessageItem,
+  CopilotToolCallItem,
   PullRequestItem,
   ReviewRunDetail,
   TraceEventItem,
@@ -56,6 +63,7 @@ interface CopilotChatViewProps {
   conflicts: ConflictItem[];
   sections: FilePatchSection[];
   traceEvents: TraceEventItem[];
+  persistedMessages?: CopilotMessageItem[];
   localTurns: LocalCopilotTurn[];
   isAskBusy: boolean;
   isReviewBusy: boolean;
@@ -78,8 +86,10 @@ interface DisplayMessage {
   body: string;
   contextLabels?: string[];
   model?: string;
+  toolCalls?: CopilotToolCallItem[];
   createdAt?: string;
   pending?: boolean;
+  streaming?: boolean;
 }
 
 export function CopilotChatView({
@@ -90,6 +100,7 @@ export function CopilotChatView({
   conflicts,
   sections,
   traceEvents,
+  persistedMessages = [],
   localTurns,
   isAskBusy,
   isReviewBusy,
@@ -109,6 +120,7 @@ export function CopilotChatView({
   const [saveFile, setSaveFile] = useState("");
   const [saveLine, setSaveLine] = useState("1");
   const [savingFinding, setSavingFinding] = useState(false);
+  const [expandedToolsForId, setExpandedToolsForId] = useState<Record<string, boolean>>({});
 
   const isRunning = detail
     ? detail.status === "QUEUED" || detail.status === "RUNNING"
@@ -126,40 +138,69 @@ export function CopilotChatView({
       ? executionSteps[executionSteps.length - 1]?.title
       : "";
 
-  // Merge persisted trace Q&A with optimistic / unreviewed local session turns
+  // Merge persisted multi-turn Copilot messages (preferred) or legacy trace Q&A with live streaming turns
   const messages = useMemo<DisplayMessage[]>(() => {
     const out: DisplayMessage[] = [];
+    const seenIds = new Set<string>();
     const seenQuestions = new Set<string>();
 
-    for (let i = 0; i < traceEvents.length; i++) {
-      const ev = traceEvents[i];
-      if (ev.event_type === "user_question") {
-        const text = ev.title || "";
-        seenQuestions.add(text.trim());
-        out.push({
-          id: `ev-${ev.id ?? i}`,
-          sender: "user",
-          body: text,
-          contextLabels: extractContextLabels(ev),
-          createdAt: ev.created_at,
-        });
-      } else if (ev.event_type === "agent_reply") {
-        out.push({
-          id: `ev-${ev.id ?? i}`,
-          sender: "assistant",
-          body: extractAnswerMarkdown(ev),
-          model:
-            typeof ev.payload?.model === "string"
-              ? ev.payload.model
-              : ev.agent_name || undefined,
-          createdAt: ev.created_at,
-        });
+    if (persistedMessages.length > 0) {
+      for (const pm of persistedMessages) {
+        seenIds.add(pm.id);
+        if (pm.role === "user") {
+          seenQuestions.add((pm.content_markdown || "").trim());
+          out.push({
+            id: `pm-${pm.id}`,
+            sender: "user",
+            body: pm.content_markdown,
+            contextLabels: pm.context_labels,
+            createdAt: pm.created_at,
+          });
+        } else {
+          out.push({
+            id: `pm-${pm.id}`,
+            sender: "assistant",
+            body: pm.content_markdown,
+            model: pm.model_used || undefined,
+            toolCalls: pm.tool_calls,
+            createdAt: pm.created_at,
+          });
+        }
+      }
+    } else {
+      for (let i = 0; i < traceEvents.length; i++) {
+        const ev = traceEvents[i];
+        if (ev.event_type === "user_question") {
+          const text = ev.title || "";
+          seenQuestions.add(text.trim());
+          out.push({
+            id: `ev-${ev.id ?? i}`,
+            sender: "user",
+            body: text,
+            contextLabels: extractContextLabels(ev),
+            createdAt: ev.created_at,
+          });
+        } else if (ev.event_type === "agent_reply") {
+          const rawTools = Array.isArray(ev.payload?.tool_calls)
+            ? (ev.payload.tool_calls as CopilotToolCallItem[])
+            : undefined;
+          out.push({
+            id: `ev-${ev.id ?? i}`,
+            sender: "assistant",
+            body: extractAnswerMarkdown(ev),
+            model:
+              typeof ev.payload?.model === "string"
+                ? ev.payload.model
+                : ev.agent_name || undefined,
+            toolCalls: rawTools,
+            createdAt: ev.created_at,
+          });
+        }
       }
     }
 
     for (const turn of localTurns) {
-      // Skip local turns already persisted into traceEvents
-      if (!turn.pending && detail && seenQuestions.has(turn.question.trim())) {
+      if (!turn.pending && !turn.streaming && seenQuestions.has(turn.question.trim())) {
         continue;
       }
       out.push({
@@ -169,26 +210,28 @@ export function CopilotChatView({
         contextLabels: turn.contextLabels,
         createdAt: turn.createdAt,
       });
-      if (turn.pending) {
+      if (turn.pending && !turn.answerMarkdown && !(turn.toolCalls && turn.toolCalls.length > 0)) {
         out.push({
           id: `local-p-${turn.id}`,
           sender: "assistant",
           body: "",
           pending: true,
         });
-      } else if (turn.answerMarkdown) {
+      } else {
         out.push({
           id: `local-a-${turn.id}`,
           sender: "assistant",
-          body: turn.answerMarkdown,
+          body: turn.answerMarkdown || "",
           model: turn.model,
+          toolCalls: turn.toolCalls,
           createdAt: turn.createdAt,
+          streaming: turn.streaming || turn.pending,
         });
       }
     }
 
     return out;
-  }, [traceEvents, localTurns, detail]);
+  }, [persistedMessages, traceEvents, localTurns]);
 
   const starters = useMemo(
     () => buildCopilotStarters({ pr, detail, ciSummary, conflicts, t }),
@@ -430,15 +473,92 @@ export function CopilotChatView({
                   />
                 }
               >
+                {/* Collapsible Codebase & Sandbox Tool Execution Strip (v4.0) */}
+                {msg.toolCalls && msg.toolCalls.length > 0 && (
+                  <div className="mb-2.5 rounded-lg border border-border/75 bg-rail/30">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedToolsForId((prev) => ({
+                          ...prev,
+                          [msg.id]: !prev[msg.id],
+                        }))
+                      }
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        {expandedToolsForId[msg.id] ? (
+                          <ChevronDown className="h-3 w-3" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3" />
+                        )}
+                        <Wrench className="h-3 w-3 text-[var(--ai-accent)]" />
+                        <span>
+                          {t("v4.copilot.toolStepsLabel", {
+                            count: msg.toolCalls.length,
+                          })}
+                        </span>
+                      </span>
+                      {msg.toolCalls.some((tc) => tc.status === "running") && (
+                        <Spinner size="sm" />
+                      )}
+                    </button>
+                    {expandedToolsForId[msg.id] && (
+                      <div className="divide-y divide-border/50 border-t border-border/60 px-2.5 py-1">
+                        {msg.toolCalls.map((tc) => (
+                          <div
+                            key={tc.call_id || `${tc.tool}-${tc.summary}`}
+                            className="space-y-1 py-1.5 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex min-w-0 items-center gap-1.5 font-mono-code text-foreground">
+                                {tc.status === "running" ? (
+                                  <Spinner size="sm" />
+                                ) : tc.status === "ok" ? (
+                                  <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--tone-emerald-fg)]" />
+                                ) : (
+                                  <XCircle className="h-3 w-3 shrink-0 text-[var(--tone-rose-fg)]" />
+                                )}
+                                <span className="truncate">{tc.summary}</span>
+                              </span>
+                              <span className="shrink-0 font-mono-code text-[10px] tabular-nums text-muted-foreground">
+                                {tc.status === "running"
+                                  ? t("v4.copilot.toolRunning")
+                                  : typeof tc.duration_ms === "number"
+                                    ? `${tc.duration_ms}ms`
+                                    : tc.status}
+                              </span>
+                            </div>
+                            {tc.output_preview && (
+                              <pre className="max-h-24 overflow-auto rounded bg-secondary/50 px-2 py-1 font-mono-code text-[10px] leading-snug text-muted-foreground whitespace-pre-wrap">
+                                {tc.output_preview}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Borderless Editorial Astryx Markdown Prose */}
                 <div className="w-full min-w-0 text-[13px] leading-relaxed text-foreground">
-                  <Markdown
-                    density="compact"
-                    headingLevelStart={4}
-                    contentWidth="100%"
-                  >
-                    {msg.body}
-                  </Markdown>
+                  {msg.body ? (
+                    <Markdown
+                      density="compact"
+                      headingLevelStart={4}
+                      contentWidth="100%"
+                    >
+                      {msg.body}
+                    </Markdown>
+                  ) : msg.streaming ? (
+                    <div className="flex items-center gap-2 py-1 text-xs">
+                      <Spinner size="sm" />
+                      <span className="dr-shimmer-text font-medium">
+                        {t("v32.copilot.thinking")}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
 
                 {/* Clickable Bidirectional File:Line Citation Chips */}

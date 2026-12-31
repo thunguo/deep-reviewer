@@ -618,8 +618,15 @@ class CopilotAgentService:
             if verify_preflight_output:
                 extra_notes.append(verify_preflight_output)
 
-            # Inspect focused file(s) from real worktree so offline/fallback still demonstrates grounded reads
-            for fp in list(context_files)[:2]:
+            # Inspect focused file(s) (or files referenced by focused findings) from real worktree
+            fallback_files: list[str] = list(context_files)
+            if not fallback_files and context_finding_ids:
+                f_map = {str(getattr(f, "id", "")): f for f in findings}
+                for fid in context_finding_ids:
+                    fp_cand = getattr(f_map.get(fid), "file_path", None)
+                    if fp_cand and fp_cand not in fallback_files:
+                        fallback_files.append(str(fp_cand))
+            for fp in fallback_files[:2]:
                 async def _read_focused(target_fp: str = fp) -> tuple[str, str]:
                     return await asyncio.to_thread(toolkit.read_repo_file, target_fp, 1, 80)
 

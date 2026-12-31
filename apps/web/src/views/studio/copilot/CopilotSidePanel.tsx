@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Sparkles, X } from "lucide-react";
+import { Sparkles, Trash2, X } from "lucide-react";
 import { Button } from "@astryxdesign/core/Button";
 import {
   SegmentedControl,
@@ -9,12 +9,14 @@ import {
 } from "@astryxdesign/core/SegmentedControl";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import type { FilePatchSection } from "@/components/DiffReviewPanel";
-import { API_BASE, getStoredToken } from "@/lib/api";
+import { API_BASE, api, getStoredToken } from "@/lib/api";
 import { formatPrNumber } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import type {
   CISummary,
   ConflictItem,
+  CopilotMessageItem,
+  CopilotToolCallItem,
   PullRequestItem,
   ReviewRunDetail,
   TraceEventItem,
@@ -81,21 +83,41 @@ export function CopilotSidePanel({
   onCreateManualFinding,
   onNotify,
 }: CopilotSidePanelProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [lens, setLens] = useState<CopilotLensId>("chat");
   const [draft, setDraft] = useState("");
   const [events, setEvents] = useState<TraceEventItem[]>(detail?.traces || []);
+  const [persistedMessages, setPersistedMessages] = useState<CopilotMessageItem[]>([]);
+  const [sandboxCapable, setSandboxCapable] = useState(false);
+  const [sandboxEnabled, setSandboxEnabled] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const [localTurns, setLocalTurns] = useState<LocalCopilotTurn[]>([]);
   const [manualContext, setManualContext] = useState<CopilotContextItem[]>([]);
   const [dismissedAutoKey, setDismissedAutoKey] = useState<string | null>(null);
 
-  // Reset local session state when switching PRs
+  // Reset local session state & hydrate persisted multi-turn history when switching PRs
   useEffect(() => {
     setEvents(detail?.traces || []);
     setLocalTurns([]);
     setManualContext([]);
     setDismissedAutoKey(null);
     setLens("chat");
+    let cancelled = false;
+    void api
+      .listCopilotMessages(pr.id)
+      .then((res) => {
+        if (cancelled) return;
+        setPersistedMessages(res.messages || []);
+        setSandboxCapable(Boolean(res.sandbox_capable));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPersistedMessages([]);
+        setSandboxCapable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [pr.id, detail?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Merge fresh traces whenever PR detail refreshes
@@ -226,41 +248,152 @@ export function CopilotSidePanel({
 
     const turnId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
+    const effectiveAllowSandbox =
+      sandboxEnabled || trimmed.toLowerCase().startsWith("/verify ");
+
     setLocalTurns((prev) => [
       ...prev,
       {
         id: turnId,
         question: trimmed,
         contextLabels: labels,
+        toolCalls: [],
+        answerMarkdown: "",
         createdAt: nowIso,
         pending: true,
+        streaming: true,
       },
     ]);
+    setIsStreaming(true);
 
-    const res = await onAskQuestion({
-      question: trimmed,
-      contextFindingIds: findingIds,
-      contextFiles: files,
-      contextCiChecks: ciChecks,
-      contextLabels: labels,
-    });
+    try {
+      let streamedText = "";
+      const activeTools: CopilotToolCallItem[] = [];
+      let completedUserMsg: CopilotMessageItem | undefined;
+      let completedAssistantMsg: CopilotMessageItem | undefined;
 
-    if (res) {
-      setLocalTurns((prev) =>
-        prev.map((turn) =>
-          turn.id === turnId
-            ? {
-                ...turn,
-                pending: false,
-                answerMarkdown: res.answer_markdown,
-                model: res.model,
-              }
-            : turn
-        )
+      await api.streamCopilotAsk(
+        pr.id,
+        {
+          question: trimmed,
+          run_id: detail?.id || null,
+          response_language: locale === "zh-CN" ? "zh" : "en",
+          context_finding_ids: findingIds,
+          context_files: files,
+          context_ci_checks: ciChecks,
+          allow_sandbox: effectiveAllowSandbox,
+        },
+        {
+          onToolStart: (tool) => {
+            activeTools.push(tool);
+            setLocalTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === turnId
+                  ? { ...turn, pending: false, toolCalls: [...activeTools] }
+                  : turn
+              )
+            );
+          },
+          onToolEnd: (tool) => {
+            const idx = activeTools.findIndex((tItem) => tItem.call_id === tool.call_id);
+            if (idx >= 0) activeTools[idx] = tool;
+            else activeTools.push(tool);
+            setLocalTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === turnId
+                  ? { ...turn, pending: false, toolCalls: [...activeTools] }
+                  : turn
+              )
+            );
+          },
+          onToken: (delta) => {
+            streamedText += delta;
+            setLocalTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === turnId
+                  ? {
+                      ...turn,
+                      pending: false,
+                      streaming: true,
+                      answerMarkdown: streamedText,
+                    }
+                  : turn
+              )
+            );
+          },
+          onDone: (doneData) => {
+            completedUserMsg = doneData.user_message;
+            completedAssistantMsg = doneData.assistant_message;
+            setLocalTurns((prev) =>
+              prev.map((turn) =>
+                turn.id === turnId
+                  ? {
+                      ...turn,
+                      pending: false,
+                      streaming: false,
+                      answerMarkdown: doneData.answer_markdown || streamedText,
+                      model: doneData.model,
+                      toolCalls: doneData.tool_calls || activeTools,
+                      sandboxUsed: doneData.sandbox_used,
+                    }
+                  : turn
+              )
+            );
+          },
+          onError: (errDetail) => {
+            onNotify(errDetail);
+          },
+        }
       );
-    } else {
-      // Remove failed pending turn cleanly
-      setLocalTurns((prev) => prev.filter((turn) => turn.id !== turnId));
+
+      if (completedUserMsg && completedAssistantMsg) {
+        setPersistedMessages((prev) => [
+          ...prev,
+          completedUserMsg!,
+          completedAssistantMsg!,
+        ]);
+        setLocalTurns((prev) => prev.filter((tItem) => tItem.id !== turnId));
+      }
+    } catch {
+      // Fallback to non-streaming handler if SSE proxy is unavailable
+      const res = await onAskQuestion({
+        question: trimmed,
+        contextFindingIds: findingIds,
+        contextFiles: files,
+        contextCiChecks: ciChecks,
+        contextLabels: labels,
+        allowSandbox: effectiveAllowSandbox,
+      });
+      if (res) {
+        setLocalTurns((prev) =>
+          prev.map((turn) =>
+            turn.id === turnId
+              ? {
+                  ...turn,
+                  pending: false,
+                  streaming: false,
+                  answerMarkdown: res.answer_markdown,
+                  model: res.model,
+                }
+              : turn
+          )
+        );
+      } else {
+        setLocalTurns((prev) => prev.filter((turn) => turn.id !== turnId));
+      }
+    } finally {
+      setIsStreaming(false);
+    }
+  };
+
+  const handleClearThread = async () => {
+    try {
+      await api.clearCopilotMessages(pr.id);
+      setPersistedMessages([]);
+      setLocalTurns([]);
+      onNotify(t("v4.copilot.clearedThread"));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Failed to clear thread");
     }
   };
 
@@ -273,11 +406,16 @@ export function CopilotSidePanel({
   };
 
   const handleSlashCommand = (
-    cmd: "explain" | "patch" | "tests" | "ci" | "re-review"
+    cmd: "explain" | "patch" | "tests" | "ci" | "verify" | "re-review"
   ) => {
     if (cmd === "re-review") {
       if (pr.can_re_review) onStartOrReReview();
       else onNotify(pr.re_review_gate_reason);
+      return;
+    }
+    if (cmd === "verify") {
+      setSandboxEnabled(true);
+      setDraft("/verify ");
       return;
     }
     const promptMap = {
@@ -333,15 +471,29 @@ export function CopilotSidePanel({
           </span>
         </div>
 
-        <Button
-          size="sm"
-          variant="ghost"
-          isIconOnly
-          label={t("v32.copilot.closeTooltip")}
-          tooltip={t("v32.copilot.closeTooltip")}
-          icon={<X className="h-3.5 w-3.5" />}
-          onClick={onClose}
-        />
+        <div className="flex shrink-0 items-center gap-0.5">
+          {(persistedMessages.length > 0 || localTurns.length > 0) && (
+            <Button
+              size="sm"
+              variant="ghost"
+              isIconOnly
+              label={t("v4.copilot.clearThread")}
+              tooltip={t("v4.copilot.clearThread")}
+              icon={<Trash2 className="h-3.5 w-3.5" />}
+              isDisabled={isStreaming || isAskBusy}
+              onClick={() => void handleClearThread()}
+            />
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            isIconOnly
+            label={t("v32.copilot.closeTooltip")}
+            tooltip={t("v32.copilot.closeTooltip")}
+            icon={<X className="h-3.5 w-3.5" />}
+            onClick={onClose}
+          />
+        </div>
       </div>
 
       {/* 3-Lens Mode Switcher (Chat | Trace | Rubric) */}
@@ -384,8 +536,9 @@ export function CopilotSidePanel({
             conflicts={conflicts}
             sections={sections}
             traceEvents={events}
+            persistedMessages={persistedMessages}
             localTurns={localTurns}
-            isAskBusy={isAskBusy}
+            isAskBusy={isAskBusy || isStreaming}
             isReviewBusy={isReviewBusy}
             onStartReview={onStartOrReReview}
             onInspectTrace={() => setLens("trace")}
@@ -396,12 +549,15 @@ export function CopilotSidePanel({
           <CopilotComposer
             draft={draft}
             onChangeDraft={setDraft}
-            isBusy={isAskBusy}
+            isBusy={isAskBusy || isStreaming}
             contextItems={activeContextItems}
             findings={findings}
             sections={sections}
             ciSummary={ciSummary}
             canReReview={Boolean(pr.can_re_review)}
+            sandboxEnabled={sandboxEnabled}
+            sandboxCapable={sandboxCapable}
+            onToggleSandbox={() => setSandboxEnabled((v) => !v)}
             onToggleContextItem={toggleManualContext}
             onRemoveContextItem={removeContextItem}
             onSubmit={(val) => void dispatchQuestion(val)}

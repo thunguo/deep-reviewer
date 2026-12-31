@@ -28,10 +28,12 @@ import {
 } from "@/components/DiffReviewPanel";
 import { PRSemanticDigestCard } from "@/components/PRSemanticDigestCard";
 import { RichMarkdown } from "@/components/ui/rich-markdown";
+import { RoundVerificationCard } from "@/views/studio/RoundVerificationCard";
 import { useI18n } from "@/lib/i18n";
 import type {
   FindingResolutionStatus,
   PRSemanticDigest,
+  PriorFindingVerificationItem,
   PullRequestItem,
   ReviewFindingItem,
   ReviewRunDetail,
@@ -82,6 +84,11 @@ interface CodeDiffStageProps {
     body_markdown: string;
     suggested_code?: string;
   }) => Promise<void>;
+  onVerifyFix?: (findingId: string) => void;
+  priorVerifications?: PriorFindingVerificationItem[];
+  isAcceptingVerifications?: boolean;
+  onAcceptPriorVerifications?: (findingIds: string[]) => Promise<void>;
+  onResolveThread?: (threadId: string, resolved: boolean) => Promise<void>;
 }
 
 export function CodeDiffStage({
@@ -109,6 +116,11 @@ export function CodeDiffStage({
   onResolveFinding,
   onEditFinding,
   onCreateManualFinding,
+  onVerifyFix,
+  priorVerifications = [],
+  isAcceptingVerifications = false,
+  onAcceptPriorVerifications,
+  onResolveThread,
 }: CodeDiffStageProps) {
   const { t } = useI18n();
   const isRunActive = detail
@@ -326,6 +338,21 @@ export function CodeDiffStage({
         </div>
       )}
 
+      {/* ── Round-over-Round Incremental Verification Matrix (v4.0) ── */}
+      {!readOnlyPreview &&
+        priorVerifications.length > 0 &&
+        onAcceptPriorVerifications && (
+          <RoundVerificationCard
+            previousHeadSha={detail?.previous_head_sha}
+            currentHeadSha={detail?.head_sha || pr.head_sha}
+            verifications={priorVerifications}
+            isAccepting={isAcceptingVerifications}
+            onAcceptFindings={onAcceptPriorVerifications}
+            onResolveThread={onResolveThread}
+            onJumpToFile={onJumpToFile}
+          />
+        )}
+
       {/* ── PR-Level Findings (no file anchor) ── */}
       {!readOnlyPreview && prLevelFindings.length > 0 && (
         <div className="space-y-3 border-b border-border/70 bg-rail/25 px-6 py-4">
@@ -395,6 +422,7 @@ export function CodeDiffStage({
                       onToggleSelect={() => onToggleSelectFinding(f.id)}
                       onResolveFinding={onResolveFinding}
                       onEditFinding={onEditFinding}
+                      onVerifyFix={onVerifyFix}
                     />
                   ))}
 
@@ -478,6 +506,7 @@ export function CodeDiffStage({
                         onToggleSelect={() => onToggleSelectFinding(f.id)}
                         onResolveFinding={onResolveFinding}
                         onEditFinding={onEditFinding}
+                        onVerifyFix={onVerifyFix}
                       />
                     ))}
                   </div>

@@ -550,12 +550,17 @@ export const api = {
       contextFindingIds?: string[];
       contextFiles?: string[];
       contextCiChecks?: string[];
+      allowSandbox?: boolean;
     }
   ) =>
     apiFetch<{
       ok: boolean;
       model: string;
       answer_markdown: string;
+      tool_calls?: import("./types").CopilotToolCallItem[];
+      sandbox_used?: boolean;
+      user_message?: import("./types").CopilotMessageItem;
+      assistant_message?: import("./types").CopilotMessageItem;
       question_event: import("./types").TraceEventItem | null;
       reply_event: import("./types").TraceEventItem | null;
     }>(`/api/prs/${prId}/ask`, {
@@ -567,6 +572,206 @@ export const api = {
         context_finding_ids: options?.contextFindingIds ?? [],
         context_files: options?.contextFiles ?? [],
         context_ci_checks: options?.contextCiChecks ?? [],
+        allow_sandbox: Boolean(options?.allowSandbox),
+      }),
+    }),
+  listCopilotMessages: (prId: string) =>
+    apiFetch<{
+      messages: import("./types").CopilotMessageItem[];
+      worktree_available: boolean;
+      sandbox_capable: boolean;
+    }>(`/api/prs/${prId}/copilot/messages`),
+  clearCopilotMessages: (prId: string) =>
+    apiFetch<{ ok: boolean; archived_count: number }>(
+      `/api/prs/${prId}/copilot/messages`,
+      { method: "DELETE" }
+    ),
+  streamCopilotAsk: async (
+    prId: string,
+    payload: {
+      question: string;
+      run_id?: string | null;
+      response_language?: "zh" | "en" | null;
+      context_finding_ids?: string[];
+      context_files?: string[];
+      context_ci_checks?: string[];
+      allow_sandbox?: boolean;
+    },
+    handlers: {
+      onMeta?: (data: {
+        model?: string;
+        sandbox_enabled?: boolean;
+        worktree_available?: boolean;
+      }) => void;
+      onToolStart?: (tool: import("./types").CopilotToolCallItem) => void;
+      onToolEnd?: (tool: import("./types").CopilotToolCallItem) => void;
+      onToken?: (delta: string) => void;
+      onDone?: (data: {
+        answer_markdown: string;
+        model?: string;
+        tool_calls?: import("./types").CopilotToolCallItem[];
+        sandbox_used?: boolean;
+        user_message?: import("./types").CopilotMessageItem;
+        assistant_message?: import("./types").CopilotMessageItem;
+      }) => void;
+      onError?: (detail: string) => void;
+    }
+  ) => {
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/api/prs/${prId}/ask/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok || !res.body) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const j = (await res.json()) as { detail?: string };
+        if (j.detail) detail = j.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let currentEvent = "message";
+
+    const flushFrame = (frame: string) => {
+      const lines = frame.split(/\r?\n/);
+      let evName = currentEvent;
+      const dataLines: string[] = [];
+      for (const ln of lines) {
+        if (ln.startsWith("event:")) {
+          evName = ln.slice(6).trim();
+        } else if (ln.startsWith("data:")) {
+          dataLines.push(ln.slice(5).trimStart());
+        }
+      }
+      if (!dataLines.length) return;
+      const rawData = dataLines.join("\n");
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawData) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (evName === "copilot_meta") {
+        handlers.onMeta?.(parsed as { model?: string; sandbox_enabled?: boolean; worktree_available?: boolean });
+      } else if (evName === "tool_start") {
+        handlers.onToolStart?.({
+          call_id: String(parsed.call_id || ""),
+          tool: String(parsed.tool || ""),
+          summary: String(parsed.summary || ""),
+          status: "running",
+        });
+      } else if (evName === "tool_end") {
+        handlers.onToolEnd?.(parsed as unknown as import("./types").CopilotToolCallItem);
+      } else if (evName === "token") {
+        handlers.onToken?.(String(parsed.delta || ""));
+      } else if (evName === "done") {
+        handlers.onDone?.(
+          parsed as unknown as {
+            answer_markdown: string;
+            model?: string;
+            tool_calls?: import("./types").CopilotToolCallItem[];
+            sandbox_used?: boolean;
+            user_message?: import("./types").CopilotMessageItem;
+            assistant_message?: import("./types").CopilotMessageItem;
+          }
+        );
+      } else if (evName === "error") {
+        handlers.onError?.(String(parsed.detail || "Copilot stream error"));
+      }
+      currentEvent = "message";
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx = buffer.indexOf("\n\n");
+      while (sepIdx !== -1) {
+        const frame = buffer.slice(0, sepIdx).trim();
+        buffer = buffer.slice(sepIdx + 2);
+        if (frame) flushFrame(frame);
+        sepIdx = buffer.indexOf("\n\n");
+      }
+    }
+    if (buffer.trim()) {
+      flushFrame(buffer.trim());
+    }
+  },
+  acceptPriorVerifications: (
+    prId: string,
+    findingIds: string[],
+    runId?: string | null,
+    note = ""
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      accepted_count: number;
+      accepted_finding_ids: string[];
+      prior_verifications: import("./types").PriorFindingVerificationItem[];
+    }>(`/api/prs/${prId}/verifications/accept`, {
+      method: "POST",
+      body: JSON.stringify({
+        finding_ids: findingIds,
+        run_id: runId || null,
+        note,
+      }),
+    }),
+  listAutofixPatches: (prId: string) =>
+    apiFetch<{ patches: import("./types").VerifiedFixPatchItem[] }>(
+      `/api/prs/${prId}/autofix`
+    ),
+  verifyAutofix: (
+    prId: string,
+    findingIds: string[],
+    runId?: string | null,
+    allowSandbox = true
+  ) =>
+    apiFetch<{ ok: boolean; patch: import("./types").VerifiedFixPatchItem }>(
+      `/api/prs/${prId}/autofix/verify`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          finding_ids: findingIds,
+          run_id: runId || null,
+          allow_sandbox: allowSandbox,
+        }),
+      }
+    ),
+  applyAutofixSuggestions: (prId: string, patchId: string) =>
+    apiFetch<{
+      ok: boolean;
+      updated_finding_ids: string[];
+      suggestion_verified: boolean;
+      patch: import("./types").VerifiedFixPatchItem;
+    }>(`/api/prs/${prId}/autofix/${patchId}/apply-suggestions`, {
+      method: "POST",
+    }),
+  pushAutofixBranch: (
+    prId: string,
+    patchId: string,
+    confirmPush: boolean,
+    commitMessage?: string
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      commit_sha: string;
+      patch: import("./types").VerifiedFixPatchItem;
+    }>(`/api/prs/${prId}/autofix/${patchId}/push-branch`, {
+      method: "POST",
+      body: JSON.stringify({
+        confirm_push: confirmPush,
+        commit_message: commitMessage || null,
       }),
     }),
   simulatePush: (prId: string) =>

@@ -204,6 +204,9 @@ export interface ReviewFindingItem {
   line_end?: number | null;
   side: "RIGHT" | "LEFT";
   suggested_code?: string | null;
+  suggestion_verified?: boolean;
+  suggestion_verified_patch_id?: string | null;
+  suggestion_verification_summary?: string | null;
   evidence?: string | null;
   source_agent: string;
   status: "PENDING" | "PUBLISHED" | "FALSE_POSITIVE" | "DISMISSED";
@@ -432,11 +435,99 @@ export interface ReviewRunSummary {
   created_at: string;
 }
 
+export type PriorVerificationStatus =
+  | "VERIFIED_FIXED"
+  | "PARTIALLY_ADDRESSED"
+  | "STILL_OPEN"
+  | "OUTDATED_REMOVED";
+
+export interface PriorFindingVerificationItem {
+  prior_finding_id: string;
+  prior_run_id: string;
+  rule_id: string;
+  severity: string;
+  title: string;
+  file_path?: string | null;
+  line_start?: number | null;
+  status: PriorVerificationStatus;
+  confidence: number;
+  evidence_summary: string;
+  current_file_path?: string | null;
+  current_line_start?: number | null;
+  matched_thread_id?: string | null;
+  matched_thread_resolved?: boolean;
+  prior_resolution_status?: string;
+  verification_method?: string;
+}
+
+export interface CopilotToolCallItem {
+  call_id: string;
+  tool: string;
+  summary: string;
+  status: "running" | "ok" | "error" | "blocked" | string;
+  duration_ms?: number;
+  output_preview?: string;
+}
+
+export interface CopilotMessageItem {
+  id: string;
+  repository_id?: string;
+  pr_number?: number;
+  review_run_id?: string | null;
+  role: "user" | "assistant";
+  author_login: string;
+  content_markdown: string;
+  model_used?: string | null;
+  response_language?: string;
+  context_labels?: string[];
+  tool_calls?: CopilotToolCallItem[];
+  sandbox_used?: boolean;
+  created_at?: string;
+}
+
+export interface VerifiedFixPatchItem {
+  id: string;
+  repository_id: string;
+  review_run_id: string;
+  pr_number: number;
+  head_sha: string;
+  finding_ids: string[];
+  target_files: string[];
+  git_apply_patch: string;
+  per_finding_suggestions: Record<
+    string,
+    {
+      file_path?: string | null;
+      line_start?: number | null;
+      line_end?: number | null;
+      suggested_code: string;
+    }
+  >;
+  explanation_markdown: string;
+  verification_status:
+    | "VERIFIED_PASSED"
+    | "VERIFICATION_FAILED"
+    | "UNVERIFIED_NO_SANDBOX";
+  verification_commands: string[];
+  verification_log: string;
+  repair_attempts: number;
+  applied_to_findings_at?: string | null;
+  pushed_commit_sha?: string | null;
+  pushed_by_login?: string | null;
+  pushed_at?: string | null;
+  created_by_login: string;
+  created_at: string;
+}
+
 export interface ReviewRunDetail extends ReviewRunSummary {
   pr_body: string;
   pr_digest?: PRSemanticDigest | null;
   summary_markdown: string;
   raw_diff: string;
+  previous_run_id?: string | null;
+  previous_head_sha?: string | null;
+  incremental_diff?: string;
+  prior_verifications?: PriorFindingVerificationItem[];
   e2e_summary: Record<string, unknown>;
   rubric_evaluations: RubricEvaluationItem[];
   trace_url?: string | null;

@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FlaskConical,
   GitBranch,
   GitMerge,
   GitPullRequest,
@@ -73,15 +74,18 @@ import type { StudioLensId, StudioTabId } from "@/lib/routes";
 import type {
   ConflictItem,
   FindingResolutionStatus,
+  PriorFindingVerificationItem,
   PullRequestItem,
   ReviewFindingItem,
   ReviewRunDetail,
   UserProfile,
+  VerifiedFixPatchItem,
 } from "@/lib/types";
 import { useReviewKeyboard } from "@/hooks/useReviewKeyboard";
 import type { CIDiagnosisResult } from "@/components/ConflictsStudio";
 import { splitMultiFileDiff } from "@/components/DiffReviewPanel";
 import { KeyboardShortcutsModal } from "@/components/KeyboardShortcutsModal";
+import { AutofixDrawer } from "@/views/studio/AutofixDrawer";
 import { ChecksActivityView } from "@/views/studio/ChecksActivityView";
 import { CodeDiffStage } from "@/views/studio/CodeDiffStage";
 import { CopilotSidePanel } from "@/views/studio/copilot/CopilotSidePanel";
@@ -262,7 +266,18 @@ export function ZenReviewStudio({
   const { locale, t } = useI18n();
   const [navRailOpen, setNavRailOpen] = useState(true);
   const [scopeMode, setScopeMode] = useState<"focused" | "all">("all");
+  const [diffScope, setDiffScope] = useState<"full" | "delta">("full");
   const [diffMode, setDiffMode] = useState<"unified" | "split">("unified");
+  const [autofixDrawerOpen, setAutofixDrawerOpen] = useState(false);
+  const [autofixPatches, setAutofixPatches] = useState<VerifiedFixPatchItem[]>([]);
+  const [activePatchId, setActivePatchId] = useState<string | null>(null);
+  const [isVerifyingAutofix, setIsVerifyingAutofix] = useState(false);
+  const [isApplyingAutofix, setIsApplyingAutofix] = useState(false);
+  const [isPushingAutofix, setIsPushingAutofix] = useState(false);
+  const [priorVerificationsOverride, setPriorVerificationsOverride] = useState<
+    PriorFindingVerificationItem[] | null
+  >(null);
+  const [isAcceptingVerifications, setIsAcceptingVerifications] = useState(false);
   const [briefUserState, setBriefUserState] = useState<boolean | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [focusedFindingId, setFocusedFindingId] = useState<string | null>(null);
@@ -321,7 +336,128 @@ export function ZenReviewStudio({
     [findingList]
   );
 
-  const rawDiffToRender = detail?.raw_diff || pr.raw_diff_preview || "";
+  useEffect(() => {
+    setDiffScope("full");
+    setPriorVerificationsOverride(null);
+    setActivePatchId(null);
+    let cancelled = false;
+    void api
+      .listAutofixPatches(pr.id)
+      .then((res) => {
+        if (!cancelled) setAutofixPatches(res.patches || []);
+      })
+      .catch(() => {
+        if (!cancelled) setAutofixPatches([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pr.id, detail?.id]);
+
+  const hasIncrementalDiff = Boolean(detail?.incremental_diff?.trim());
+  const effectiveDiffScope = hasIncrementalDiff ? diffScope : "full";
+  const rawDiffToRender =
+    effectiveDiffScope === "delta" && detail?.incremental_diff
+      ? detail.incremental_diff
+      : detail?.raw_diff || pr.raw_diff_preview || "";
+  const effectivePriorVerifications = useMemo(
+    () => priorVerificationsOverride ?? detail?.prior_verifications ?? [],
+    [priorVerificationsOverride, detail?.prior_verifications]
+  );
+
+  const handleVerifyAutofix = useCallback(
+    async (targetFindingIds: string[]) => {
+      if (!targetFindingIds.length) return;
+      setAutofixDrawerOpen(true);
+      setIsVerifyingAutofix(true);
+      try {
+        const res = await api.verifyAutofix(
+          pr.id,
+          targetFindingIds,
+          detail?.id || null,
+          true
+        );
+        setAutofixPatches((prev) => [
+          res.patch,
+          ...prev.filter((p) => p.id !== res.patch.id),
+        ]);
+        setActivePatchId(res.patch.id);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Autofix verification failed");
+      } finally {
+        setIsVerifyingAutofix(false);
+      }
+    },
+    [pr.id, detail?.id, onNotify]
+  );
+
+  const handleApplyAutofixSuggestions = useCallback(
+    async (patchId: string) => {
+      setIsApplyingAutofix(true);
+      try {
+        const res = await api.applyAutofixSuggestions(pr.id, patchId);
+        setAutofixPatches((prev) =>
+          prev.map((p) => (p.id === patchId ? res.patch : p))
+        );
+        onNotify(
+          t("v4.autofix.appliedSuggestions", {
+            count: res.updated_finding_ids.length,
+          })
+        );
+        onRefreshFromGitHub();
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Failed to apply suggestions");
+      } finally {
+        setIsApplyingAutofix(false);
+      }
+    },
+    [pr.id, onNotify, onRefreshFromGitHub, t]
+  );
+
+  const handlePushAutofixBranch = useCallback(
+    async (patchId: string, commitMessage?: string) => {
+      setIsPushingAutofix(true);
+      try {
+        const res = await api.pushAutofixBranch(pr.id, patchId, true, commitMessage);
+        setAutofixPatches((prev) =>
+          prev.map((p) => (p.id === patchId ? res.patch : p))
+        );
+        onNotify(
+          t("v4.autofix.pushedCommit", { sha: res.commit_sha.slice(0, 7) })
+        );
+        onRefreshFromGitHub();
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Failed to push fix commit");
+      } finally {
+        setIsPushingAutofix(false);
+      }
+    },
+    [pr.id, onNotify, onRefreshFromGitHub, t]
+  );
+
+  const handleAcceptPriorVerifications = useCallback(
+    async (targetFindingIds: string[]) => {
+      if (!targetFindingIds.length) return;
+      setIsAcceptingVerifications(true);
+      try {
+        const res = await api.acceptPriorVerifications(
+          pr.id,
+          targetFindingIds,
+          detail?.id || null
+        );
+        setPriorVerificationsOverride(res.prior_verifications || []);
+        onNotify(
+          t("v4.round.acceptedBatch", { count: res.accepted_count })
+        );
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Failed to accept verifications");
+      } finally {
+        setIsAcceptingVerifications(false);
+      }
+    },
+    [pr.id, detail?.id, onNotify, t]
+  );
+
   const allSections = useMemo(
     () => splitMultiFileDiff(rawDiffToRender),
     [rawDiffToRender]
@@ -644,6 +780,17 @@ export function ZenReviewStudio({
       });
     }
     items.push({ type: "divider" });
+    if (detail) {
+      items.push({
+        id: "autofix-patches",
+        label:
+          autofixPatches.length > 0
+            ? `${t("v4.autofix.viewPatchesMenu")} (${autofixPatches.length})`
+            : t("v4.autofix.viewPatchesMenu"),
+        icon: <FlaskConical className="h-3.5 w-3.5" />,
+        onClick: () => setAutofixDrawerOpen(true),
+      });
+    }
     items.push({
       id: "shortcuts",
       label: t("studio.shortcutsBtn"),
@@ -662,6 +809,7 @@ export function ZenReviewStudio({
     }
     return items;
   }, [
+    autofixPatches.length,
     detail,
     exportingFmt,
     handleCopyShareLink,
@@ -899,32 +1047,51 @@ export function ZenReviewStudio({
                       />
                     )}
 
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      width="100%"
-                      isLoading={isPublishing || isApprovingPr}
-                      icon={
-                        publishEvent === "APPROVE" ? (
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                        ) : (
-                          <Send className="h-3.5 w-3.5" />
-                        )
-                      }
-                      label={t("v31.studio.publishSubmitBtn", {
-                        login: user?.github_login || "me",
-                      })}
-                      onClick={() => {
-                        setPublishPopoverOpen(false);
-                        if (publishEvent === "APPROVE") {
-                          const msg = approveBody.trim();
-                          setApproveBody("");
-                          onApprovePullRequest(msg);
-                        } else {
-                          onPublishSelected(publishEvent);
-                        }
-                      }}
-                    />
+                    <div className="flex items-center gap-2">
+                      {selectedFindingIds.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          isLoading={isVerifyingAutofix}
+                          icon={<FlaskConical className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                          label={t("v4.autofix.verifySelectedBtn", {
+                            count: selectedFindingIds.length,
+                          })}
+                          onClick={() => {
+                            setPublishPopoverOpen(false);
+                            void handleVerifyAutofix(selectedFindingIds);
+                          }}
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          width="100%"
+                          isLoading={isPublishing || isApprovingPr}
+                          icon={
+                            publishEvent === "APPROVE" ? (
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                            ) : (
+                              <Send className="h-3.5 w-3.5" />
+                            )
+                          }
+                          label={t("v31.studio.publishSubmitBtn", {
+                            login: user?.github_login || "me",
+                          })}
+                          onClick={() => {
+                            setPublishPopoverOpen(false);
+                            if (publishEvent === "APPROVE") {
+                              const msg = approveBody.trim();
+                              setApproveBody("");
+                              onApprovePullRequest(msg);
+                            } else {
+                              onPublishSelected(publishEvent);
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
                   </div>
                 }
               >
@@ -1190,6 +1357,24 @@ export function ZenReviewStudio({
                   )
                 }
               />
+            )}
+
+            {activeLens === "code" && hasIncrementalDiff && (
+              <SegmentedControl
+                label="Diff Scope"
+                value={effectiveDiffScope}
+                onChange={(val) => setDiffScope(val as "full" | "delta")}
+                size="sm"
+              >
+                <SegmentedControlItem
+                  value="full"
+                  label={t("v4.round.diffScopeFull")}
+                />
+                <SegmentedControlItem
+                  value="delta"
+                  label={t("v4.round.diffScopeDelta")}
+                />
+              </SegmentedControl>
             )}
 
             {activeLens === "code" && (
@@ -1506,6 +1691,11 @@ export function ZenReviewStudio({
                 onResolveFinding={onResolveFinding}
                 onEditFinding={onEditFinding}
                 onCreateManualFinding={onCreateManualFinding}
+                onVerifyFix={(fid) => void handleVerifyAutofix([fid])}
+                priorVerifications={effectivePriorVerifications}
+                isAcceptingVerifications={isAcceptingVerifications}
+                onAcceptPriorVerifications={handleAcceptPriorVerifications}
+                onResolveThread={onResolveThread}
               />
             ) : (
               <ChecksActivityView
@@ -1555,6 +1745,20 @@ export function ZenReviewStudio({
           {copilotElement}
         </Drawer>
       )}
+
+      <AutofixDrawer
+        isOpen={autofixDrawerOpen}
+        onClose={() => setAutofixDrawerOpen(false)}
+        pr={pr}
+        patches={autofixPatches}
+        activePatchId={activePatchId}
+        onSelectPatch={setActivePatchId}
+        isVerifying={isVerifyingAutofix}
+        isApplying={isApplyingAutofix}
+        isPushing={isPushingAutofix}
+        onApplySuggestions={handleApplyAutofixSuggestions}
+        onPushBranch={handlePushAutofixBranch}
+      />
 
       <KeyboardShortcutsModal
         open={shortcutsOpen}

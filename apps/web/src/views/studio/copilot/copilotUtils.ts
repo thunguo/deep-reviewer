@@ -3,6 +3,7 @@ import type { I18nKey } from "@/lib/i18n/zh-CN";
 import type {
   CISummary,
   ConflictItem,
+  CopilotToolCallItem,
   PullRequestItem,
   ReviewFindingItem,
   ReviewRunDetail,
@@ -25,6 +26,7 @@ export interface CopilotAskPayload {
   contextFiles: string[];
   contextCiChecks: string[];
   contextLabels: string[];
+  allowSandbox?: boolean;
 }
 
 export interface CopilotStarter {
@@ -49,8 +51,11 @@ export interface LocalCopilotTurn {
   contextLabels: string[];
   answerMarkdown?: string;
   model?: string;
+  toolCalls?: CopilotToolCallItem[];
+  sandboxUsed?: boolean;
   createdAt: string;
   pending?: boolean;
+  streaming?: boolean;
 }
 
 export type TraceCategory = "tools" | "sandbox" | "subagents" | "other";

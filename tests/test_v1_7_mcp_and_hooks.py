@@ -58,6 +58,8 @@ async def test_mcp_server_registers_all_6_safe_tools_and_no_merge_or_publish(tmp
         "doctor_environment",
         "list_remote_prs",
         "get_pr_findings",
+        "get_round_verifications",
+        "get_verified_patches",
         "trigger_remote_review",
         "cancel_remote_review",
         "submit_finding_feedback",

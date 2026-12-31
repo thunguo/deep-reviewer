@@ -9,6 +9,7 @@ import {
   Eye,
   FileCode2,
   Flag,
+  FlaskConical,
   FolderTree,
   MessageSquarePlus,
   MessageSquareReply,
@@ -143,6 +144,7 @@ interface FindingCardProps {
       severity: "P0" | "P1" | "P2";
     }
   ) => Promise<void> | void;
+  onVerifyFix?: (findingId: string) => void;
   onJumpToFile?: (filePath: string) => void;
 }
 
@@ -155,6 +157,7 @@ export function FindingCard({
   onToggleSelect,
   onResolveFinding,
   onEditFinding,
+  onVerifyFix,
   onJumpToFile,
 }: FindingCardProps) {
   const { locale, t } = useI18n();
@@ -244,6 +247,18 @@ export function FindingCard({
               {isPublished && (
                 <Badge variant="success" label={t("finding.published")} />
               )}
+              {finding.suggestion_verified && (
+                <span
+                  title={
+                    finding.suggestion_verification_summary ||
+                    t("v4.autofix.verifiedBadge")
+                  }
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--tone-emerald-fg)]"
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>{t("v4.autofix.verifiedBadge")}</span>
+                </span>
+              )}
               {isResolved && (
                 <Badge
                   variant={resStatus === "ADDRESSED" ? "success" : "neutral"}
@@ -309,6 +324,17 @@ export function FindingCard({
                   />
                 )}
               </>
+            )}
+            {onVerifyFix && finding.file_path && !isResolved && (
+              <Button
+                variant="ghost"
+                size="sm"
+                isIconOnly
+                icon={<FlaskConical className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                label={t("v4.autofix.verifyBtn")}
+                tooltip={t("v4.autofix.verifyBtn")}
+                onClick={() => onVerifyFix(finding.id)}
+              />
             )}
             {onEditFinding && isPending && (
               <Button
@@ -436,6 +462,17 @@ export function FindingCard({
               </>
             )}
 
+            {onVerifyFix && finding.file_path && !isResolved && (
+              <Button
+                variant="ghost"
+                size="sm"
+                isIconOnly
+                icon={<FlaskConical className="h-3.5 w-3.5 text-[var(--ai-accent)]" />}
+                label={t("v4.autofix.verifyBtn")}
+                tooltip={t("v4.autofix.verifyBtn")}
+                onClick={() => onVerifyFix(finding.id)}
+              />
+            )}
             {onEditFinding && isPending && (
               <Button
                 variant="ghost"
