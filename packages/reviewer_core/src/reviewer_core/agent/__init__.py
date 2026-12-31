@@ -7,6 +7,11 @@ from reviewer_core.agent.auto_reviewer import (
     run_proactive_auto_review_batch,
     sync_open_prs_for_repository,
 )
+from reviewer_core.agent.autofix_engine import (
+    AutofixResult,
+    push_verified_fix_to_pr_branch,
+    synthesize_and_verify_autofix,
+)
 from reviewer_core.agent.budget_guard import (
     BudgetSnapshot,
     check_contributor_daily_quota,
@@ -113,6 +118,7 @@ __all__ = [
     "RepoBootstrapWorkflow",
     "build_deepreviewer_zip",
     "AgentRole",
+    "AutofixResult",
     "BudgetSnapshot",
     "ChunkedObservationMaskingMiddleware",
     "CopilotAgentService",
@@ -171,6 +177,7 @@ __all__ = [
     "parse_model_spec_with_effort",
     "preserve_fresh_diagnosis",
     "push_conflict_draft_to_pr_branch",
+    "push_verified_fix_to_pr_branch",
     "reconcile_closed_or_merged_prs",
     "resolve_best_repo_github_token",
     "resolve_effective_repo_role",
@@ -178,6 +185,7 @@ __all__ = [
     "run_deterministic_pack_audit",
     "run_proactive_auto_review_batch",
     "serialize_provider_presets",
+    "synthesize_and_verify_autofix",
     "validate_sandbox_verify_command",
     "verify_prior_findings_across_rounds",
     "strip_generated_diff_noise",

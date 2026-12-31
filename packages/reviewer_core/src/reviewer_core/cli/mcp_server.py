@@ -297,6 +297,44 @@ class RemoteDeepReviewerClient:
             "status": active.get("status", "RUNNING"),
         }
 
+    async def get_round_verifications(
+        self,
+        pr_id: str,
+        *,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"run_id": run_id} if run_id else None
+        async with self._client() as client:
+            resp = await client.get(f"/api/prs/{pr_id}", params=params)
+            resp.raise_for_status()
+            data = resp.json()
+        active = data.get("active_review") or {}
+        verifications = list(active.get("prior_verifications") or [])
+        return {
+            "ok": True,
+            "pr_id": pr_id,
+            "review_run_id": active.get("id"),
+            "previous_run_id": active.get("previous_run_id"),
+            "previous_head_sha": active.get("previous_head_sha"),
+            "head_sha": active.get("head_sha"),
+            "has_incremental_diff": bool(str(active.get("incremental_diff") or "").strip()),
+            "count": len(verifications),
+            "prior_verifications": verifications,
+        }
+
+    async def get_verified_patches(self, pr_id: str) -> dict[str, Any]:
+        async with self._client() as client:
+            resp = await client.get(f"/api/prs/{pr_id}/autofix")
+            resp.raise_for_status()
+            data = resp.json()
+        patches = list(data.get("patches") or [])
+        return {
+            "ok": True,
+            "pr_id": pr_id,
+            "count": len(patches),
+            "patches": patches,
+        }
+
     async def submit_finding_feedback(
         self,
         pr_id: str,
@@ -582,6 +620,33 @@ def build_mcp_server(
         return await client.submit_finding_feedback(
             pr_id, finding_id, resolution_status=resolution_status, note=note
         )
+
+    @server.tool(
+        description=(
+            "Fetch Round-over-Round incremental finding verifications (VERIFIED_FIXED, "
+            "PARTIALLY_ADDRESSED, STILL_OPEN, OUTDATED_REMOVED) for a remote PR/MR."
+        )
+    )
+    async def get_round_verifications(
+        pr_id: str,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        client = _get_remote()
+        if client is None:
+            return _unconfigured_remote_error()
+        return await client.get_round_verifications(pr_id, run_id=run_id)
+
+    @server.tool(
+        description=(
+            "Retrieve sandbox-verified autofix patches (`git_apply_patch`, verification status, "
+            "and test logs) for a remote PR/MR so you can inspect or apply proven fixes locally."
+        )
+    )
+    async def get_verified_patches(pr_id: str) -> dict[str, Any]:
+        client = _get_remote()
+        if client is None:
+            return _unconfigured_remote_error()
+        return await client.get_verified_patches(pr_id)
 
     @server.tool(
         description=(

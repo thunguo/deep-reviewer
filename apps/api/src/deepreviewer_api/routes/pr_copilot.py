@@ -262,7 +262,11 @@ async def _load_copilot_context(
                     await arun_runtime_call(container.runtime.suspend, handle)
             return int(res.exit_code or 0), str(res.output or "")
         if wt_path is not None:
-            sb = LocalWorktreeSandbox(workspace_id=f"copilot-{pr.id[:8]}", worktree_path=wt_path)
+            sb = LocalWorktreeSandbox(
+                workspace_id=f"copilot-{pr.id[:8]}",
+                worktree_path=wt_path,
+                extra_env={"HOME": str(wt_path.parent)},
+            )
             res = await arun_runtime_call(sb.execute, cmd, timeout=timeout_s)
             return int(res.exit_code or 0), str(res.output or "")
         return 1, "No warm worktree or sandbox is available for this PR."
