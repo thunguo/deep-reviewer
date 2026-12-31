@@ -24,6 +24,14 @@ from reviewer_core.agent.conflict_resolver import (
     generate_semantic_conflict_draft,
     push_conflict_draft_to_pr_branch,
 )
+from reviewer_core.agent.copilot_agent import (
+    CopilotAgentService,
+    CopilotToolRecord,
+    CopilotTurnResult,
+    CopilotWorktreeToolkit,
+    format_sse_event,
+    validate_sandbox_verify_command,
+)
 from reviewer_core.agent.cost_middleware import (
     ChunkedObservationMaskingMiddleware,
     SandboxOutputSlimmerMiddleware,
@@ -107,6 +115,10 @@ __all__ = [
     "AgentRole",
     "BudgetSnapshot",
     "ChunkedObservationMaskingMiddleware",
+    "CopilotAgentService",
+    "CopilotToolRecord",
+    "CopilotTurnResult",
+    "CopilotWorktreeToolkit",
     "FindingItem",
     "IncrementalReviewScope",
     "LLMTier",
@@ -146,6 +158,7 @@ __all__ = [
     "evaluate_instance_budget",
     "extract_pr_digest_from_llm_markdown",
     "format_preflight_facts_block",
+    "format_sse_event",
     "generate_pr_digest_and_persist",
     "generate_pr_semantic_digest",
     "generate_semantic_conflict_draft",
@@ -165,6 +178,7 @@ __all__ = [
     "run_deterministic_pack_audit",
     "run_proactive_auto_review_batch",
     "serialize_provider_presets",
+    "validate_sandbox_verify_command",
     "verify_prior_findings_across_rounds",
     "strip_generated_diff_noise",
     "sync_open_prs_for_repository",
