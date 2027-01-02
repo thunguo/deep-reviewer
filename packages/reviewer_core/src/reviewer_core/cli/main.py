@@ -225,6 +225,40 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Review output language (default: auto).",
     )
+
+    ev_cmd = sub.add_parser(
+        "eval",
+        help="Run Golden Eval Precision/Recall/F1 quality regression locally ($0 dataset) or against a remote workbench.",
+    )
+    ev_cmd.add_argument(
+        "--dataset",
+        default=None,
+        help="Path to local Golden Eval JSON dataset file (runs $0 offline policy eval).",
+    )
+    ev_cmd.add_argument(
+        "--checks-yaml",
+        default=None,
+        help="Optional candidate .deepreviewer/checks.yaml path for evaluation.",
+    )
+    ev_cmd.add_argument(
+        "--remote-repo-id",
+        default=None,
+        help="Remote repository ID (uses DEEPREVIEWER_URL + DEEPREVIEWER_API_TOKEN).",
+    )
+    ev_cmd.add_argument(
+        "--mode",
+        choices=("policy_zero_cost", "llm_replay"),
+        default="policy_zero_cost",
+        help="Evaluation mode (default: policy_zero_cost).",
+    )
+    ev_cmd.add_argument(
+        "--format",
+        choices=("terminal", "json", "markdown"),
+        default="terminal",
+        help="Report output format (default: terminal).",
+    )
+    ev_cmd.add_argument("--url", default=None, help="Optional remote DeepReviewer URL.")
+    ev_cmd.add_argument("--token", default=None, help="Optional remote API token (drv_...).")
     return parser
 
 
@@ -298,6 +332,58 @@ def main(argv: list[str] | None = None) -> int:
         for item in results:
             print(f"{item.hook_name}: {item.action} ({item.hook_path})")
         return 0
+    if args.command == "eval":
+        import httpx
+
+        from reviewer_core.agent.golden_eval import (
+            format_eval_report,
+            run_local_golden_eval_file,
+        )
+        from reviewer_core.cli.mcp_server import resolve_remote_connection
+
+        if args.dataset:
+            try:
+                summary = run_local_golden_eval_file(
+                    Path(args.dataset).expanduser().resolve(),
+                    checks_yaml_path=(
+                        Path(args.checks_yaml).expanduser().resolve() if args.checks_yaml else None
+                    ),
+                )
+            except Exception as exc:
+                print(f"deepreviewer eval error: {exc}", file=sys.stderr)
+                return 2
+            sys.stdout.write(format_eval_report(summary, output_format=args.format))
+            return 0
+        if args.remote_repo_id:
+            url, tok = resolve_remote_connection(args.url, args.token)
+            if not url or not tok:
+                print(
+                    "deepreviewer eval error: set DEEPREVIEWER_URL and DEEPREVIEWER_API_TOKEN (or --url/--token).",
+                    file=sys.stderr,
+                )
+                return 2
+            checks_txt = (
+                Path(args.checks_yaml).read_text(encoding="utf-8") if args.checks_yaml else None
+            )
+            try:
+                resp = httpx.post(
+                    f"{url}/api/repos/{args.remote_repo_id}/eval/run",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    json={"mode": args.mode, "checks_yaml": checks_txt},
+                    timeout=60.0,
+                )
+                resp.raise_for_status()
+                run_data = resp.json().get("run") or {}
+            except Exception as exc:
+                print(f"deepreviewer remote eval error: {exc}", file=sys.stderr)
+                return 2
+            sys.stdout.write(format_eval_report(run_data, output_format=args.format))
+            return 0
+        print(
+            "deepreviewer eval error: provide either --dataset <file.json> or --remote-repo-id <repo_id>.",
+            file=sys.stderr,
+        )
+        return 2
     if args.command != "review":
         parser.print_help()
         return 0

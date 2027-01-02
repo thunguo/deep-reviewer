@@ -7,6 +7,12 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from reviewer_core.agent.golden_eval import (
+    DEFAULT_LLM_EVAL_BUDGET_USD,
+    curate_golden_eval_cases,
+    run_golden_eval_suite,
+)
+from reviewer_core.agent.model_router import ModelRouterFactory
 from reviewer_core.agent.team_learning import (
     mine_merged_prs_for_team_memories,
     preview_check_promotion_dry_run,
@@ -15,8 +21,11 @@ from reviewer_core.agent.team_learning import (
     sync_active_memories_to_store,
 )
 from reviewer_core.persistence import (
+    GoldenEvalCase,
+    GoldenEvalRun,
     Repository,
     TeamMemoryEntry,
+    TenantSetting,
     User,
     record_audit_event,
 )
@@ -58,6 +67,72 @@ class PreviewPromotionRequest(BaseModel):
 
 class PromoteCheckRequest(BaseModel):
     candidate_check_yaml: str | None = Field(default=None, max_length=8000)
+
+
+class UpdateGoldenCaseRequest(BaseModel):
+    is_pinned: bool
+
+
+class RunGoldenEvalRequest(BaseModel):
+    mode: Literal["policy_zero_cost", "llm_replay"] = "policy_zero_cost"
+    candidate_label: str = Field(default="Current Policy", max_length=160)
+    checks_yaml: str | None = Field(default=None, max_length=40000)
+    rubric_md: str | None = Field(default=None, max_length=20000)
+    llm_tier: Literal["economy", "balanced", "deep"] = "balanced"
+    max_budget_usd: float = Field(default=DEFAULT_LLM_EVAL_BUDGET_USD, ge=0.05, le=2.0)
+    max_cases: int = Field(default=5, ge=1, le=10)
+
+
+def serialize_golden_case(c: GoldenEvalCase) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "repository_id": c.repository_id,
+        "pr_number": c.pr_number,
+        "pr_title": c.pr_title,
+        "source_run_id": c.source_run_id,
+        "expected_tp_count": len(c.expected_tp_json or []),
+        "expected_fp_count": len(c.expected_fp_json or []),
+        "expected_tp": list(c.expected_tp_json or []),
+        "expected_fp": list(c.expected_fp_json or []),
+        "is_pinned": bool(c.is_pinned),
+        "created_by_login": c.created_by_login,
+        "created_at": c.created_at.isoformat(),
+    }
+
+
+def serialize_golden_run(r: GoldenEvalRun) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "repository_id": r.repository_id,
+        "mode": r.mode,
+        "candidate_label": r.candidate_label,
+        "config_snapshot": dict(r.config_snapshot_json or {}),
+        "case_count": r.case_count,
+        "tp_hits": r.tp_hits,
+        "fp_hits": r.fp_hits,
+        "fn_misses": r.fn_misses,
+        "precision": r.precision,
+        "recall": r.recall,
+        "f1_score": r.f1_score,
+        "baseline_precision": r.baseline_precision,
+        "baseline_recall": r.baseline_recall,
+        "baseline_f1": r.baseline_f1,
+        "delta_precision": (
+            round(r.precision - r.baseline_precision, 4)
+            if r.baseline_precision is not None
+            else None
+        ),
+        "delta_recall": (
+            round(r.recall - r.baseline_recall, 4) if r.baseline_recall is not None else None
+        ),
+        "delta_f1": (
+            round(r.f1_score - r.baseline_f1, 4) if r.baseline_f1 is not None else None
+        ),
+        "estimated_cost_usd": r.estimated_cost_usd,
+        "case_results": list(r.case_results_json or []),
+        "created_by_login": r.created_by_login,
+        "created_at": r.created_at.isoformat(),
+    }
 
 
 def serialize_memory_entry(e: TeamMemoryEntry) -> dict[str, Any]:
@@ -303,3 +378,168 @@ async def mine_repository_merged_prs(
         "mined_count": len(mined),
         "entries": [serialize_memory_entry(e) for e in mined],
     }
+
+
+@router.get("/{repo_id}/eval/cases")
+async def list_golden_eval_cases(
+    repo_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    repo = await _load_repo_for_learning(repo_id, user, session)
+    rows = list(
+        (
+            await session.execute(
+                select(GoldenEvalCase)
+                .where(GoldenEvalCase.repository_id == repo.id)
+                .order_by(GoldenEvalCase.is_pinned.desc(), GoldenEvalCase.pr_number.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"cases": [serialize_golden_case(r) for r in rows]}
+
+
+@router.post("/{repo_id}/eval/curate")
+async def curate_repository_golden_cases(
+    repo_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    repo = await _load_repo_for_learning(repo_id, user, session, require_maintainer=True)
+    curated = await curate_golden_eval_cases(
+        session, repository=repo, actor_login=user.github_login
+    )
+    return {
+        "ok": True,
+        "curated_count": len(curated),
+        "cases": [serialize_golden_case(c) for c in curated],
+    }
+
+
+@router.patch("/{repo_id}/eval/cases/{case_id}")
+async def update_golden_eval_case(
+    repo_id: str,
+    case_id: str,
+    req: UpdateGoldenCaseRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    repo = await _load_repo_for_learning(repo_id, user, session, require_maintainer=True)
+    case = await session.get(GoldenEvalCase, case_id)
+    if case is None or case.repository_id != repo.id:
+        raise HTTPException(status_code=404, detail="Golden eval case not found")
+    case.is_pinned = req.is_pinned
+    await session.flush()
+    return {"ok": True, "case": serialize_golden_case(case)}
+
+
+@router.delete("/{repo_id}/eval/cases/{case_id}")
+async def delete_golden_eval_case(
+    repo_id: str,
+    case_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    repo = await _load_repo_for_learning(repo_id, user, session, require_maintainer=True)
+    case = await session.get(GoldenEvalCase, case_id)
+    if case is None or case.repository_id != repo.id:
+        raise HTTPException(status_code=404, detail="Golden eval case not found")
+    await session.delete(case)
+    await session.flush()
+    return {"ok": True}
+
+
+@router.get("/{repo_id}/eval/runs")
+async def list_golden_eval_runs(
+    repo_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    repo = await _load_repo_for_learning(repo_id, user, session)
+    rows = list(
+        (
+            await session.execute(
+                select(GoldenEvalRun)
+                .where(GoldenEvalRun.repository_id == repo.id)
+                .order_by(GoldenEvalRun.created_at.desc())
+                .limit(20)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"runs": [serialize_golden_run(r) for r in rows]}
+
+
+@router.post("/{repo_id}/eval/run")
+async def execute_golden_eval_run(
+    repo_id: str,
+    req: RunGoldenEvalRequest,
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    container: Annotated[AppContainer, Depends(get_container)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> dict[str, Any]:
+    """Run `$0` Policy Eval or budget-capped LLM Replay Eval against repository Golden Cases."""
+    repo = await _load_repo_for_learning(repo_id, user, session, require_maintainer=True)
+
+    llm: Any | None = None
+    if req.mode == "llm_replay":
+        t_setting = (
+            await session.execute(
+                select(TenantSetting).where(TenantSetting.user_id == repo.tenant_id)
+            )
+        ).scalar_one_or_none()
+        custom_key = (
+            container.cipher.decrypt(
+                t_setting.encrypted_sub2api_key, associated_data=repo.tenant_id
+            )
+            if t_setting and t_setting.encrypted_sub2api_key
+            else None
+        )
+        if bool(custom_key or container.settings.has_live_llm_key):
+            rf = ModelRouterFactory.from_settings(
+                container.settings,
+                tenant_base_url=t_setting.sub2api_base_url if t_setting else None,
+                tenant_api_key=custom_key,
+                role_overrides=t_setting.model_overrides_json if t_setting else None,
+                llm_tier=req.llm_tier,
+            )
+            llm = rf.build_model("chief_reviewer", temperature=0.0)
+
+    try:
+        run_row = await run_golden_eval_suite(
+            session,
+            repository=repo,
+            mode=req.mode,
+            candidate_label=req.candidate_label,
+            checks_yaml_override=req.checks_yaml,
+            rubric_md_override=req.rubric_md,
+            llm=llm,
+            llm_tier=req.llm_tier,
+            max_budget_usd=req.max_budget_usd,
+            max_cases=req.max_cases,
+            actor_login=user.github_login,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    await record_audit_event(
+        session,
+        actor=user,
+        action="golden_eval_run",
+        resource_type="repository",
+        resource_id=repo.id,
+        summary=f"Ran {req.mode} Golden Eval ({run_row.case_count} cases, F1={run_row.f1_score:.2f}) on {repo.full_name}",
+        metadata={
+            "mode": req.mode,
+            "precision": run_row.precision,
+            "recall": run_row.recall,
+            "f1_score": run_row.f1_score,
+            "cost_usd": run_row.estimated_cost_usd,
+        },
+        ip_address=request.client.host if request.client else None,
+    )
+    return {"ok": True, "run": serialize_golden_run(run_row)}
