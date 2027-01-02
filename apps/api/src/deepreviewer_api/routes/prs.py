@@ -23,6 +23,7 @@ from reviewer_core.agent import (
     reconcile_closed_or_merged_prs,
     run_proactive_auto_review_batch,
 )
+from reviewer_core.agent.context_intelligence import user_matches_codeowners
 from reviewer_core.agent.language import resolve_review_language
 from reviewer_core.forge import (
     GitLabForgeProvider,
@@ -1215,6 +1216,11 @@ def _serialize_pr_item(
         "timeline": pr.timeline_json or {},
         "pr_digest": effective_digest,
         "labels": pr.labels_json or [],
+        "linked_issues": pr.linked_issues_json or [],
+        "codeowners": pr.codeowners_json or [],
+        "owned_by_viewer": user_matches_codeowners(pr.codeowners_json, user.github_login),
+        "git_hotspots": pr.git_hotspots_json or [],
+        "external_alerts": pr.external_alerts_json or [],
         "merged_by_login": pr.merged_by_login,
         "merged_at": pr.merged_at.isoformat() if pr.merged_at else None,
         "updated_at": pr.updated_at.isoformat(),
@@ -1250,6 +1256,7 @@ async def list_pull_requests(
     container: Annotated[AppContainer, Depends(get_container)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     repository_id: str | None = Query(default=None),
+    owned_by_me: bool = Query(default=False),
     page: int | None = Query(default=None, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     x_ui_language: Annotated[str | None, Header(alias="X-UI-Language")] = None,
@@ -1277,6 +1284,8 @@ async def list_pull_requests(
     for pr in all_prs:
         repo = repo_map[pr.repository_id]
         if not can_access_pr_for_user(user, repo, pr.author_login):
+            continue
+        if owned_by_me and not user_matches_codeowners(pr.codeowners_json, user.github_login):
             continue
 
         runs = list(
@@ -1964,6 +1973,8 @@ async def get_pull_request_detail(
             "previous_head_sha": selected_run.previous_head_sha,
             "incremental_diff": selected_run.incremental_diff or "",
             "prior_verifications": selected_run.prior_verifications_json or [],
+            "issue_compliance": selected_run.issue_compliance_json or [],
+            "context_signals": selected_run.context_signals_json or {},
             "e2e_summary": selected_run.e2e_summary_json or {},
             "rubric_evaluations": selected_run.rubric_evaluations_json or [],
             "trace_url": selected_run.trace_url,

@@ -226,6 +226,10 @@ class PullRequestRecord(Base):
     timeline_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     pr_digest_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     labels_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    linked_issues_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    codeowners_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    git_hotspots_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    external_alerts_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     raw_diff_cache: Mapped[str] = mapped_column(Text, default="")
     merged_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
     merged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -307,6 +311,8 @@ class ReviewRun(Base):
     previous_head_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     incremental_diff: Mapped[str] = mapped_column(Text, default="")
     prior_verifications_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    issue_compliance_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    context_signals_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     published_review_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     published_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -638,5 +644,100 @@ class VerifiedFixPatch(Base):
     pushed_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pushed_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
     pushed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_login: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class TeamMemoryEntry(Base):
+    """Structured human-reviewed repository learning entry (PROPOSED -> ACTIVE / PROMOTED_TO_CHECK / ARCHIVED)."""
+
+    __tablename__ = "team_memory_entries"
+    __table_args__ = (
+        Index("ix_team_memory_repo_status", "repository_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), default="team_convention")
+    title: Mapped[str] = mapped_column(String(240), default="")
+    rule_summary: Mapped[str] = mapped_column(Text, default="")
+    path_glob: Mapped[str] = mapped_column(String(240), default="**")
+    source_kind: Mapped[str] = mapped_column(String(32), default="fp_feedback")
+    evidence_count: Mapped[int] = mapped_column(Integer, default=1)
+    evidence_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    candidate_check_yaml: Mapped[str] = mapped_column(Text, default="")
+    promoted_check_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="PROPOSED", index=True)
+    reviewed_by_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class GoldenEvalCase(Base):
+    """Curated or pinned Golden PR benchmark case derived from real human-triaged reviews."""
+
+    __tablename__ = "golden_eval_cases"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "pr_number", name="uq_golden_case_repo_pr"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True
+    )
+    pr_number: Mapped[int] = mapped_column(Integer, index=True)
+    pr_title: Mapped[str] = mapped_column(String(500), default="")
+    source_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("review_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    raw_diff: Mapped[str] = mapped_column(Text, default="")
+    expected_tp_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    expected_fp_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by_login: Mapped[str] = mapped_column(String(120), default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class GoldenEvalRun(Base):
+    """Persisted Precision/Recall/F1 quality regression evaluation run against GoldenEvalCases."""
+
+    __tablename__ = "golden_eval_runs"
+    __table_args__ = (
+        Index("ix_golden_eval_runs_repo_created", "repository_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    tenant_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    repository_id: Mapped[str] = mapped_column(
+        ForeignKey("repositories.id", ondelete="CASCADE"), index=True
+    )
+    mode: Mapped[str] = mapped_column(String(32), default="policy_zero_cost")
+    candidate_label: Mapped[str] = mapped_column(String(160), default="Current Policy")
+    config_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    case_count: Mapped[int] = mapped_column(Integer, default=0)
+    tp_hits: Mapped[int] = mapped_column(Integer, default=0)
+    fp_hits: Mapped[int] = mapped_column(Integer, default=0)
+    fn_misses: Mapped[int] = mapped_column(Integer, default=0)
+    precision: Mapped[float] = mapped_column(Float, default=0.0)
+    recall: Mapped[float] = mapped_column(Float, default=0.0)
+    f1_score: Mapped[float] = mapped_column(Float, default=0.0)
+    baseline_precision: Mapped[float | None] = mapped_column(Float, nullable=True)
+    baseline_recall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    baseline_f1: Mapped[float | None] = mapped_column(Float, nullable=True)
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    case_results_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     created_by_login: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)

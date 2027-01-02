@@ -50,6 +50,14 @@ from pack_sdk import (
     validate_release_note_block,
     validate_wip_title,
 )
+from reviewer_core.agent.context_intelligence import (
+    compute_git_hotspots,
+    evaluate_issue_compliance,
+    external_alerts_to_finding_items,
+    fetch_github_check_run_annotations,
+    fetch_linked_issues,
+    match_codeowners_for_paths,
+)
 from reviewer_core.agent.cost_middleware import (
     ChunkedObservationMaskingMiddleware,
     FinalTurnSynthesisMiddleware,
@@ -1925,6 +1933,83 @@ class ReviewPipelineOrchestrator:
             ).scalar_one_or_none()
             if pr_record is not None and extracted_digest:
                 pr_record.pr_digest_json = extracted_digest
+
+            # v5.0 Engineering Context Intelligence: CODEOWNERS, Git 90d Hotspots, Linked Issue Compliance & External CI/SARIF Alerts
+            ctx_codeowners = match_codeowners_for_paths(
+                changed_paths=changed_paths, worktree_path=merge_res.worktree_path
+            )
+            ctx_hotspots = compute_git_hotspots(
+                worktree_path=merge_res.worktree_path, changed_paths=changed_paths
+            )
+            ctx_linked_issues: list[dict[str, Any]] = list(
+                (pr_record.linked_issues_json if pr_record is not None else []) or []
+            )
+            if not ctx_linked_issues and (review_run.pr_title or review_run.pr_body):
+                try:
+                    ctx_linked_issues = await fetch_linked_issues(
+                        pr_title=review_run.pr_title,
+                        pr_body=review_run.pr_body,
+                        repo_full_name=repository.full_name,
+                        forge_type=getattr(repository, "forge_type", "github") or "github",
+                        access_token=effective_git_token,
+                        api_base_url=getattr(repository, "forge_api_base_url", None),
+                        ca_bundle=self.settings.forge_ca_bundle or None,
+                    )
+                except Exception as iss_exc:
+                    logger.debug("Linked issue fetch skipped in review run: %s", iss_exc)
+
+            ctx_external_alerts: list[dict[str, Any]] = list(
+                (pr_record.external_alerts_json if pr_record is not None else []) or []
+            )
+            if (getattr(repository, "forge_type", "github") or "github").lower() != "gitlab" and ci_summary:
+                try:
+                    ann_alerts = await fetch_github_check_run_annotations(
+                        owner=repository.owner,
+                        repo=repository.name,
+                        ci_summary=ci_summary,
+                        access_token=effective_git_token,
+                        api_base_url=getattr(repository, "forge_api_base_url", None),
+                        ca_bundle=self.settings.forge_ca_bundle or None,
+                    )
+                    if ann_alerts:
+                        seen_ext = {
+                            (a.get("source_agent"), a.get("file_path"), a.get("line_start"), a.get("rule_id"))
+                            for a in ctx_external_alerts
+                            if isinstance(a, dict)
+                        }
+                        for a in ann_alerts:
+                            k = (a.get("source_agent"), a.get("file_path"), a.get("line_start"), a.get("rule_id"))
+                            if k not in seen_ext:
+                                ctx_external_alerts.append(a)
+                                seen_ext.add(k)
+                except Exception as ann_exc:
+                    logger.debug("Check run annotation fetch skipped in review run: %s", ann_exc)
+
+            issue_checklist, missing_issue_findings = await evaluate_issue_compliance(
+                linked_issues=ctx_linked_issues,
+                pr_title=review_run.pr_title,
+                raw_diff=review_run.raw_diff or "",
+                changed_paths=changed_paths,
+                llm=verification_llm,
+                review_language=resolved_review_lang,
+            )
+            review_run.issue_compliance_json = issue_checklist
+            review_run.context_signals_json = {
+                "linked_issues_count": len(ctx_linked_issues),
+                "codeowners_count": len(ctx_codeowners),
+                "hotspots_count": len(ctx_hotspots),
+                "external_alerts_count": len(ctx_external_alerts),
+            }
+            if pr_record is not None:
+                if ctx_codeowners:
+                    pr_record.codeowners_json = ctx_codeowners
+                if ctx_hotspots:
+                    pr_record.git_hotspots_json = ctx_hotspots
+                if ctx_linked_issues:
+                    pr_record.linked_issues_json = ctx_linked_issues
+                if ctx_external_alerts:
+                    pr_record.external_alerts_json = ctx_external_alerts[:60]
+
             # When live LLM audited the PR, keep ONLY zero-ambiguity hard deterministic findings + LLM-confirmed findings.
             # Heuristic regex suspects (e.g. SEATA-TX-*) were fed into `<precomputed_facts>` for AI verification:
             # if disproved by AI (omitted from `review-findings-json`), they are NOT forced into the final findings list!
@@ -1934,6 +2019,12 @@ class ReviewPipelineOrchestrator:
                 ]
             else:
                 base_findings = list(static_findings)
+
+            # Merge ingested external CI/SAST alerts & missing linked-issue findings before dedup so AI never duplicates them
+            if ctx_external_alerts:
+                base_findings.extend(external_alerts_to_finding_items(ctx_external_alerts))
+            if missing_issue_findings:
+                base_findings.extend(missing_issue_findings)
 
             # Layer 1: Deterministic static vs LLM deduplication
             merged_findings, dup_suppressed = dedup_static_and_llm_findings(

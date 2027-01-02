@@ -400,6 +400,8 @@ async def get_review_detail(
             "previous_head_sha": run.previous_head_sha,
             "incremental_diff": run.incremental_diff or "",
             "prior_verifications": run.prior_verifications_json or [],
+            "issue_compliance": run.issue_compliance_json or [],
+            "context_signals": run.context_signals_json or {},
             "e2e_summary": run.e2e_summary_json or {},
             "rubric_evaluations": run.rubric_evaluations_json or [],
             "trace_url": run.trace_url,

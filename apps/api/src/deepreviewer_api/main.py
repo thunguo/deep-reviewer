@@ -26,6 +26,7 @@ from deepreviewer_api.routes import (
     metrics,
     notifications,
     pr_autofix,
+    pr_context,
     pr_copilot,
     prs,
     repo_profiles,
@@ -252,6 +253,7 @@ def create_app(
     app.include_router(analytics.router)
     app.include_router(pr_copilot.router)
     app.include_router(pr_autofix.router)
+    app.include_router(pr_context.router)
     app.include_router(prs.router)
     app.include_router(settings_routes.router)
     app.include_router(repositories.router)

@@ -335,6 +335,21 @@ class RemoteDeepReviewerClient:
             "patches": patches,
         }
 
+    async def get_pr_context_signals(self, pr_id: str) -> dict[str, Any]:
+        async with self._client() as client:
+            resp = await client.get(f"/api/prs/{pr_id}/context")
+            resp.raise_for_status()
+            data = resp.json()
+        return {
+            "ok": True,
+            "pr_id": pr_id,
+            "linked_issues": list(data.get("linked_issues") or []),
+            "issue_compliance": list(data.get("issue_compliance") or []),
+            "codeowners": list(data.get("codeowners") or []),
+            "git_hotspots": list(data.get("git_hotspots") or []),
+            "external_alerts": list(data.get("external_alerts") or []),
+        }
+
     async def submit_finding_feedback(
         self,
         pr_id: str,
@@ -647,6 +662,18 @@ def build_mcp_server(
         if client is None:
             return _unconfigured_remote_error()
         return await client.get_verified_patches(pr_id)
+
+    @server.tool(
+        description=(
+            "Retrieve engineering context signals for a remote PR/MR: linked Issue requirement "
+            "checklists, CODEOWNERS matches, 90-day Git churn hotspots, and ingested external CI/SARIF alerts."
+        )
+    )
+    async def get_pr_context_signals(pr_id: str) -> dict[str, Any]:
+        client = _get_remote()
+        if client is None:
+            return _unconfigured_remote_error()
+        return await client.get_pr_context_signals(pr_id)
 
     @server.tool(
         description=(
