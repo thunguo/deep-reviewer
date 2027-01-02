@@ -123,6 +123,16 @@ from reviewer_core.agent.schemas import (
     ReviewReportOutput,
     SixDimensionScorecard,
 )
+from reviewer_core.agent.team_learning import (
+    derive_path_glob,
+    draft_candidate_check_yaml,
+    mine_merged_prs_for_team_memories,
+    preview_check_promotion_dry_run,
+    promote_entry_to_checks_yaml,
+    propose_memory_entry,
+    render_active_memories_to_agents_md,
+    sync_active_memories_to_store,
+)
 
 __all__ = [
     "PROVIDER_PRESETS",
@@ -175,6 +185,8 @@ __all__ = [
     "compute_round_incremental_diff",
     "compute_verdict_and_scorecard",
     "diagnose_pr_ci_and_persist",
+    "derive_path_glob",
+    "draft_candidate_check_yaml",
     "evaluate_instance_budget",
     "evaluate_issue_compliance",
     "external_alerts_to_finding_items",
@@ -185,8 +197,14 @@ __all__ = [
     "format_context_signals_for_prompt",
     "format_preflight_facts_block",
     "match_codeowners_for_paths",
+    "mine_merged_prs_for_team_memories",
     "parse_codeowners_text",
     "parse_sarif_2_1_0_alerts",
+    "preview_check_promotion_dry_run",
+    "promote_entry_to_checks_yaml",
+    "propose_memory_entry",
+    "render_active_memories_to_agents_md",
+    "sync_active_memories_to_store",
     "user_matches_codeowners",
     "format_sse_event",
     "generate_pr_digest_and_persist",

@@ -25,6 +25,7 @@ from reviewer_core.agent import (
 )
 from reviewer_core.agent.context_intelligence import user_matches_codeowners
 from reviewer_core.agent.language import resolve_review_language
+from reviewer_core.agent.team_learning import derive_path_glob, propose_memory_entry
 from reviewer_core.forge import (
     GitLabForgeProvider,
     build_httpx_ssl_verify,
@@ -2603,7 +2604,43 @@ async def resolve_or_feedback_finding(
             finding=finding,
             reviewer_note=req.note or f"Marked false positive by @{user.github_login}",
         )
+        await propose_memory_entry(
+            session,
+            tenant_id=repo.tenant_id,
+            repository_id=repo.id,
+            kind="suppress_fp",
+            title=f"Avoid false positive: {finding.title[:160]}",
+            rule_summary=(
+                req.note.strip()
+                or f"Maintainer @{user.github_login} marked `{finding.rule_id}` ({finding.title}) as a false positive."
+            ),
+            path_glob=derive_path_glob(finding.file_path),
+            source_kind="fp_feedback",
+            evidence_item={
+                "finding_id": finding.id,
+                "rule_id": finding.rule_id,
+                "pr_number": pr.pr_number,
+                "by": user.github_login,
+            },
+        )
         memory_updated = True
+    elif req.resolution_status == FindingResolutionStatus.WONT_FIX.value and req.note.strip():
+        await propose_memory_entry(
+            session,
+            tenant_id=repo.tenant_id,
+            repository_id=repo.id,
+            kind="suppress_fp",
+            title=f"Won't fix convention: {finding.title[:160]}",
+            rule_summary=f"Maintainer @{user.github_login} noted WONT_FIX: {req.note.strip()}",
+            path_glob=derive_path_glob(finding.file_path),
+            source_kind="fp_feedback",
+            evidence_item={
+                "finding_id": finding.id,
+                "rule_id": finding.rule_id,
+                "pr_number": pr.pr_number,
+                "by": user.github_login,
+            },
+        )
 
     await session.flush()
     return {
@@ -2646,6 +2683,8 @@ async def update_pr_finding(
             detail="Published findings cannot be edited; add a new manual comment instead.",
         )
 
+    orig_title = finding.title
+    orig_body = finding.body_markdown
     if req.title is not None:
         finding.title = req.title.strip()
     if req.body_markdown is not None:
@@ -2654,6 +2693,30 @@ async def update_pr_finding(
         finding.suggested_code = req.suggested_code.strip() or None
     if req.severity is not None:
         finding.severity = req.severity
+
+    # v5.0 Signal Stream #2: capture substantial pre-publish human edits into PROPOSED team memory
+    if (finding.title != orig_title or finding.body_markdown != orig_body) and not (
+        finding.source_agent or ""
+    ).startswith("human:"):
+        await propose_memory_entry(
+            session,
+            tenant_id=repo.tenant_id,
+            repository_id=repo.id,
+            kind="team_convention",
+            title=f"Refined rule guidance: {finding.title[:160]}",
+            rule_summary=(
+                f"Maintainer @{user.github_login} refined AI finding `{finding.rule_id}` before publishing: "
+                f"{finding.body_markdown[:400]}"
+            ),
+            path_glob=derive_path_glob(finding.file_path),
+            source_kind="human_edit",
+            evidence_item={
+                "finding_id": finding.id,
+                "pr_number": pr.pr_number,
+                "original_title": orig_title[:120],
+                "edited_by": user.github_login,
+            },
+        )
 
     await session.flush()
     return {
@@ -2751,6 +2814,23 @@ async def create_manual_pr_finding(
     )
     session.add(finding)
     await session.flush()
+
+    # v5.0 Signal Stream #3: capture human-authored manual review finding into PROPOSED team memory
+    await propose_memory_entry(
+        session,
+        tenant_id=repo.tenant_id,
+        repository_id=repo.id,
+        kind="team_convention",
+        title=finding.title[:200],
+        rule_summary=finding.body_markdown[:600],
+        path_glob=derive_path_glob(finding.file_path),
+        source_kind="manual_finding",
+        evidence_item={
+            "finding_id": finding.id,
+            "pr_number": pr.pr_number,
+            "author": user.github_login,
+        },
+    )
 
     return {
         "ok": True,
