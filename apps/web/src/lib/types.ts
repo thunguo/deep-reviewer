@@ -519,6 +519,123 @@ export interface VerifiedFixPatchItem {
   created_at: string;
 }
 
+export interface LinkedIssueItem {
+  number: number;
+  repo_full_name?: string;
+  title: string;
+  body?: string;
+  state?: string;
+  html_url?: string;
+  labels?: string[];
+}
+
+export interface IssueComplianceItem {
+  issue_number: number;
+  issue_title?: string;
+  issue_url?: string;
+  criterion: string;
+  status: "MET" | "PARTIAL" | "MISSING";
+  evidence?: string;
+  related_files?: string[];
+}
+
+export interface CodeownerMatchItem {
+  owner: string;
+  matched_files: string[];
+  matched_count: number;
+  patterns?: string[];
+}
+
+export interface GitHotspotItem {
+  file_path: string;
+  commits_90d: number;
+  fix_commits_90d?: number;
+  revert_commits_90d: number;
+  fix_ratio?: number;
+  risk_score?: number;
+  level: "high" | "medium" | string;
+}
+
+export interface ExternalAlertItem {
+  tool: string;
+  source_agent: string;
+  rule_id: string;
+  severity: string;
+  category?: string;
+  title: string;
+  body_markdown?: string;
+  file_path?: string | null;
+  line_start?: number | null;
+  line_end?: number | null;
+}
+
+export interface TeamMemoryEntryItem {
+  id: string;
+  repository_id: string;
+  kind: "suppress_fp" | "team_convention" | "security_invariant" | string;
+  title: string;
+  rule_summary: string;
+  path_glob: string;
+  source_kind: string;
+  evidence_count: number;
+  evidence: Record<string, unknown>[];
+  candidate_check_yaml: string;
+  promoted_check_id?: string | null;
+  status: "PROPOSED" | "ACTIVE" | "PROMOTED_TO_CHECK" | "ARCHIVED" | string;
+  reviewed_by_login?: string | null;
+  reviewed_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoldenEvalCaseItem {
+  id: string;
+  repository_id: string;
+  pr_number: number;
+  pr_title: string;
+  source_run_id?: string | null;
+  expected_tp_count: number;
+  expected_fp_count: number;
+  is_pinned: boolean;
+  created_by_login: string;
+  created_at: string;
+}
+
+export interface GoldenEvalRunItem {
+  id: string;
+  repository_id: string;
+  mode: "policy_zero_cost" | "llm_replay" | string;
+  candidate_label: string;
+  config_snapshot: Record<string, unknown>;
+  case_count: number;
+  tp_hits: number;
+  fp_hits: number;
+  fn_misses: number;
+  precision: number;
+  recall: number;
+  f1_score: number;
+  baseline_precision?: number | null;
+  baseline_recall?: number | null;
+  baseline_f1?: number | null;
+  delta_precision?: number | null;
+  delta_recall?: number | null;
+  delta_f1?: number | null;
+  estimated_cost_usd: number;
+  case_results: {
+    case_id?: string;
+    pr_number: number;
+    pr_title: string;
+    is_pinned?: boolean;
+    tp_hits: number;
+    fp_hits: number;
+    fn_misses: number;
+    predicted_count: number;
+    expected_tp_count: number;
+  }[];
+  created_by_login: string;
+  created_at: string;
+}
+
 export interface ReviewRunDetail extends ReviewRunSummary {
   pr_body: string;
   pr_digest?: PRSemanticDigest | null;
@@ -528,6 +645,8 @@ export interface ReviewRunDetail extends ReviewRunSummary {
   previous_head_sha?: string | null;
   incremental_diff?: string;
   prior_verifications?: PriorFindingVerificationItem[];
+  issue_compliance?: IssueComplianceItem[];
+  context_signals?: Record<string, unknown>;
   e2e_summary: Record<string, unknown>;
   rubric_evaluations: RubricEvaluationItem[];
   trace_url?: string | null;
@@ -577,6 +696,11 @@ export interface PullRequestItem {
   timeline?: PRTimelineData;
   pr_digest?: PRSemanticDigest | null;
   labels: string[];
+  linked_issues?: LinkedIssueItem[];
+  codeowners?: CodeownerMatchItem[];
+  owned_by_viewer?: boolean;
+  git_hotspots?: GitHotspotItem[];
+  external_alerts?: ExternalAlertItem[];
   merged_by_login?: string | null;
   merged_at?: string | null;
   updated_at: string;

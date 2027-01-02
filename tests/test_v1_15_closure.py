@@ -207,7 +207,7 @@ async def test_v1_15_alembic_0009_repo_commit_status_mode_and_llm_rate_limit_api
     LLM_RATE_LIMITER.reset()
 
     mig = run_safe_migrate(SA_V115)
-    assert mig.current_revision == "0010_v4_closed_loop_review"
+    assert mig.current_revision == "0011_v5_self_evolving_context"
 
     settings = Settings(
         database_url=SA_V115,
@@ -303,7 +303,7 @@ async def test_v1_15_mcp_new_tools_cancel_dry_run_and_doctor(tmp_path: Path) -> 
     server = build_mcp_server(default_repo_path=str(repo))
     tools = {t.name for t in await server.list_tools()}
     assert {"cancel_remote_review", "dry_run_checks", "doctor_environment"}.issubset(tools)
-    assert len(tools) == 11
+    assert len(tools) == 12
     for forbidden in ("merge", "publish", "approve"):
         assert not any(forbidden in name for name in tools)
 

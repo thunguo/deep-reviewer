@@ -182,9 +182,9 @@ async def test_round_over_round_verifier_deterministic_and_llm(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_alembic_0010_and_accept_verifications_api(tmp_path: Path) -> None:
-    # Verify Alembic 0010 safe migration is idempotent on live PostgreSQL
+    # Verify Alembic safe migration is idempotent on live PostgreSQL
     res = run_safe_migrate(database_url=PG_URL)
-    assert res.current_revision == "0010_v4_closed_loop_review"
+    assert res.current_revision == "0011_v5_self_evolving_context"
 
     settings = Settings(
         database_url=PG_URL,

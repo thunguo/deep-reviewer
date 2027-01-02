@@ -376,7 +376,8 @@ export function WorkbenchApp() {
             (f) =>
               f.status === "PENDING" &&
               f.resolution_status !== "FALSE_POSITIVE" &&
-              !f.has_existing_github_thread
+              !f.has_existing_github_thread &&
+              !(f.source_agent || "").startsWith("external:")
           )
           .map((f) => f.id)
       );

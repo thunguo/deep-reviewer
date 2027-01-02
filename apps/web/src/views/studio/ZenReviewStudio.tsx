@@ -330,7 +330,9 @@ export function ZenReviewStudio({
       findingList
         .filter(
           (f) =>
-            f.status === "PENDING" && f.resolution_status !== "FALSE_POSITIVE"
+            f.status === "PENDING" &&
+            f.resolution_status !== "FALSE_POSITIVE" &&
+            !(f.source_agent || "").startsWith("external:")
         )
         .map((f) => f.id),
     [findingList]

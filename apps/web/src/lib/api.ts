@@ -774,6 +774,142 @@ export const api = {
         commit_message: commitMessage || null,
       }),
     }),
+
+  // v5.0 Engineering Context Intelligence
+  getPrContextSignals: (prId: string) =>
+    apiFetch<{
+      ok: boolean;
+      linked_issues: import("./types").LinkedIssueItem[];
+      issue_compliance: import("./types").IssueComplianceItem[];
+      codeowners: import("./types").CodeownerMatchItem[];
+      owned_by_viewer: boolean;
+      git_hotspots: import("./types").GitHotspotItem[];
+      external_alerts: import("./types").ExternalAlertItem[];
+    }>(`/api/prs/${prId}/context`),
+  refreshPrContextSignals: (prId: string) =>
+    apiFetch<{
+      ok: boolean;
+      linked_issues: import("./types").LinkedIssueItem[];
+      issue_compliance: import("./types").IssueComplianceItem[];
+      codeowners: import("./types").CodeownerMatchItem[];
+      owned_by_viewer: boolean;
+      git_hotspots: import("./types").GitHotspotItem[];
+      external_alerts: import("./types").ExternalAlertItem[];
+    }>(`/api/prs/${prId}/context/refresh`, { method: "POST" }),
+
+  // v5.0 Team Self-Evolution Memory & $0 checks.yaml Promotion
+  listTeamMemoryEntries: (repoId: string) =>
+    apiFetch<{
+      entries: import("./types").TeamMemoryEntryItem[];
+      counts: { proposed: number; active: number; promoted: number; archived: number };
+    }>(`/api/repos/${repoId}/memory/entries`),
+  reviewTeamMemoryEntry: (
+    repoId: string,
+    entryId: string,
+    payload: {
+      action: "approve" | "archive" | "reopen";
+      title?: string;
+      rule_summary?: string;
+      path_glob?: string;
+      candidate_check_yaml?: string;
+    }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      entry: import("./types").TeamMemoryEntryItem;
+      rendered_agents_md_chars: number;
+    }>(`/api/repos/${repoId}/memory/entries/${entryId}/review`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  previewMemoryPromotion: (
+    repoId: string,
+    entryId: string,
+    candidateCheckYaml?: string
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      valid_yaml: boolean;
+      validation_error: string | null;
+      parsed_rule_id: string | null;
+      normalized_rule_yaml: string;
+      prs_scanned: number;
+      matched_prs_count: number;
+      total_matches: number;
+      sample_matches: {
+        pr_number: number;
+        pr_title: string;
+        rule_id: string;
+        severity: string;
+        file_path: string;
+        line: number;
+        title: string;
+      }[];
+    }>(`/api/repos/${repoId}/memory/entries/${entryId}/preview-promotion`, {
+      method: "POST",
+      body: JSON.stringify({
+        candidate_check_yaml: candidateCheckYaml || null,
+        max_prs: 25,
+      }),
+    }),
+  promoteMemoryToCheck: (
+    repoId: string,
+    entryId: string,
+    candidateCheckYaml?: string
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      promoted_check_id: string;
+      checks_yaml: string;
+      entry: import("./types").TeamMemoryEntryItem;
+    }>(`/api/repos/${repoId}/memory/entries/${entryId}/promote-check`, {
+      method: "POST",
+      body: JSON.stringify({
+        candidate_check_yaml: candidateCheckYaml || null,
+      }),
+    }),
+  mineMergedPrsForMemory: (repoId: string) =>
+    apiFetch<{
+      ok: boolean;
+      mined_count: number;
+      entries: import("./types").TeamMemoryEntryItem[];
+    }>(`/api/repos/${repoId}/memory/mine-prs`, { method: "POST" }),
+
+  // v5.0 Dual-Mode Golden Eval Harness
+  listGoldenEvalCases: (repoId: string) =>
+    apiFetch<{ cases: import("./types").GoldenEvalCaseItem[] }>(
+      `/api/repos/${repoId}/eval/cases`
+    ),
+  curateGoldenEvalCases: (repoId: string) =>
+    apiFetch<{
+      ok: boolean;
+      curated_count: number;
+      cases: import("./types").GoldenEvalCaseItem[];
+    }>(`/api/repos/${repoId}/eval/curate`, { method: "POST" }),
+  updateGoldenEvalCase: (repoId: string, caseId: string, isPinned: boolean) =>
+    apiFetch<{ ok: boolean; case: import("./types").GoldenEvalCaseItem }>(
+      `/api/repos/${repoId}/eval/cases/${caseId}`,
+      { method: "PATCH", body: JSON.stringify({ is_pinned: isPinned }) }
+    ),
+  listGoldenEvalRuns: (repoId: string) =>
+    apiFetch<{ runs: import("./types").GoldenEvalRunItem[] }>(
+      `/api/repos/${repoId}/eval/runs`
+    ),
+  runGoldenEval: (
+    repoId: string,
+    payload: {
+      mode: "policy_zero_cost" | "llm_replay";
+      candidate_label?: string;
+      checks_yaml?: string | null;
+      llm_tier?: "economy" | "balanced" | "deep";
+      max_budget_usd?: number;
+      max_cases?: number;
+    }
+  ) =>
+    apiFetch<{ ok: boolean; run: import("./types").GoldenEvalRunItem }>(
+      `/api/repos/${repoId}/eval/run`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
   simulatePush: (prId: string) =>
     apiFetch<PullRequestDetailResponse>(`/api/prs/${prId}/simulate-push`, {
       method: "POST",

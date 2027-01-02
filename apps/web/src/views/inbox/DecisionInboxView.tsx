@@ -134,6 +134,7 @@ export function DecisionInboxView({
   const canBatchSelect = isMaintainerOrAdmin && Boolean(onBatchReview);
 
   const [query, setQuery] = useState("");
+  const [onlyOwnedByMe, setOnlyOwnedByMe] = useState(false);
   const [onlyConflict, setOnlyConflict] = useState(false);
   const [onlyCiFail, setOnlyCiFail] = useState(false);
   const [onlyDraft, setOnlyDraft] = useState(false);
@@ -234,6 +235,7 @@ export function DecisionInboxView({
       if (activeQueue === "patrol" && !isPrPatrolRisk(p, patrolRiskNumbers))
         return false;
       if (activeQueue === "merged" && p.state !== "merged") return false;
+      if (onlyOwnedByMe && !p.owned_by_viewer) return false;
       if (onlyConflict && !p.has_conflict) return false;
       if (onlyCiFail && p.ci_status !== "failing" && p.ci_status !== "failure")
         return false;
@@ -268,6 +270,7 @@ export function DecisionInboxView({
     prs,
     activeQueue,
     patrolRiskNumbers,
+    onlyOwnedByMe,
     onlyConflict,
     onlyCiFail,
     onlyDraft,
@@ -530,6 +533,12 @@ export function DecisionInboxView({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 py-1">
+            <Button
+              size="sm"
+              variant={onlyOwnedByMe ? "secondary" : "ghost"}
+              label={t("v5.inbox.ownedByMe")}
+              onClick={() => setOnlyOwnedByMe((v) => !v)}
+            />
             <Popover
               label={t("v31.inbox.filters")}
               isOpen={filterPopoverOpen}

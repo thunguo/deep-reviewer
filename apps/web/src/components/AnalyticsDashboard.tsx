@@ -28,6 +28,7 @@ import { Text } from "@astryxdesign/core/Text";
 import type { AnalyticsSummaryData, RepositoryItem } from "@/lib/types";
 import { getVerdictMeta } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { GoldenEvalPanel } from "@/views/repositories/GoldenEvalPanel";
 import { useNotify } from "@/lib/notify";
 
 interface AnalyticsDashboardProps {
@@ -757,6 +758,11 @@ export function AnalyticsDashboard({
               </div>
             )}
           </section>
+
+          {/* Golden Eval Regression Benchmark (v5.0) */}
+          <GoldenEvalPanel
+            repoId={selectedRepoId && selectedRepoId !== "__all__" ? selectedRepoId : null}
+          />
 
           {/* By Repository Table */}
           {data?.by_repository && data.by_repository.length > 0 && (

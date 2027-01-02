@@ -169,6 +169,10 @@ export function FindingCard({
 
   const isPending = finding.status === "PENDING";
   const isPublished = finding.status === "PUBLISHED";
+  const isExternalAlert = (finding.source_agent || "").startsWith("external:");
+  const externalToolName = isExternalAlert
+    ? (finding.source_agent || "").slice("external:".length) || "CI"
+    : "";
   const resStatus: FindingResolutionStatus =
     (finding.resolution_status as FindingResolutionStatus) || "OPEN";
   const resMeta = getResolutionMeta(resStatus, locale);
@@ -246,6 +250,14 @@ export function FindingCard({
               )}
               {isPublished && (
                 <Badge variant="success" label={t("finding.published")} />
+              )}
+              {isExternalAlert && (
+                <span
+                  title={t("v5.studio.externalNoSpamHint")}
+                  className="inline-flex items-center rounded border border-border/80 bg-secondary/70 px-1.5 py-0.5 font-mono-code text-[10.5px] text-muted-foreground"
+                >
+                  {t("v5.studio.externalToolBadge", { tool: externalToolName })}
+                </span>
               )}
               {finding.suggestion_verified && (
                 <span

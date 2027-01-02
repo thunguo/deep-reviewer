@@ -3,6 +3,7 @@
 import { useState } from "react";
 import {
   Eye,
+  Flame,
   MessageSquarePlus,
   Play,
   RefreshCw,
@@ -28,6 +29,7 @@ import {
 } from "@/components/DiffReviewPanel";
 import { PRSemanticDigestCard } from "@/components/PRSemanticDigestCard";
 import { RichMarkdown } from "@/components/ui/rich-markdown";
+import { IssueComplianceCard } from "@/views/studio/IssueComplianceCard";
 import { RoundVerificationCard } from "@/views/studio/RoundVerificationCard";
 import { useI18n } from "@/lib/i18n";
 import type {
@@ -154,6 +156,9 @@ export function CodeDiffStage({
       prLevelFindings.push(f);
     }
   }
+  const hotspotByFile = new Map(
+    (pr.git_hotspots || []).map((h) => [h.file_path, h])
+  );
 
   const handleSubmitManual = async () => {
     if (!composerAnchor || !manualTitle.trim()) return;
@@ -338,6 +343,16 @@ export function CodeDiffStage({
         </div>
       )}
 
+      {/* ── Linked Issue Requirement Completeness Checklist (v5.0) ── */}
+      {!readOnlyPreview &&
+        detail?.issue_compliance &&
+        detail.issue_compliance.length > 0 && (
+          <IssueComplianceCard
+            items={detail.issue_compliance}
+            onJumpToFile={onJumpToFile}
+          />
+        )}
+
       {/* ── Round-over-Round Incremental Verification Matrix (v4.0) ── */}
       {!readOnlyPreview &&
         priorVerifications.length > 0 &&
@@ -493,6 +508,29 @@ export function CodeDiffStage({
                 data-diff-file={sec.filePath}
                 className="space-y-2"
               >
+                {hotspotByFile.get(sec.filePath) && (
+                  <div className="flex items-center gap-2 px-1 text-[11px]">
+                    <span
+                      title={t("v5.studio.hotspotTooltip", {
+                        commits:
+                          hotspotByFile.get(sec.filePath)?.commits_90d ?? 0,
+                        reverts:
+                          hotspotByFile.get(sec.filePath)?.revert_commits_90d ??
+                          0,
+                      })}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-amber-bg)] px-2 py-0.5 font-medium text-[var(--tone-amber-fg)]"
+                    >
+                      <Flame className="h-3 w-3" />
+                      <span>{t("v5.studio.hotspotBadge")}</span>
+                      <span className="font-mono-code tabular-nums opacity-85">
+                        · {hotspotByFile.get(sec.filePath)?.commits_90d ?? 0}c /{" "}
+                        {hotspotByFile.get(sec.filePath)?.revert_commits_90d ??
+                          0}
+                        r
+                      </span>
+                    </span>
+                  </div>
+                )}
                 {fileTopFindings.length > 0 && !readOnlyPreview && (
                   <div className="space-y-2">
                     {fileTopFindings.map((f) => (

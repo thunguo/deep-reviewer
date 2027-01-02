@@ -35,6 +35,7 @@ import { api } from "@/lib/api";
 import { formatPrNumber } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { useNotify } from "@/lib/notify";
+import { TeamMemoryPanel } from "@/views/repositories/TeamMemoryPanel";
 import type {
   PullRequestItem,
   RepoSkillEntry,
@@ -676,14 +677,26 @@ export function RepoProfileEditor({
             </Section>
           </div>
         ) : (
-          <TextArea
-            label={t("profile.memoryDesc")}
-            value={memoryMd}
-            onChange={setMemoryMd}
-            rows={16}
-            placeholder={t("profile.memoryPlaceholder")}
-            width="100%"
-          />
+          <div className="space-y-5">
+            <TeamMemoryPanel
+              repoId={repoId}
+              onPromotedCheckYaml={(newYaml) => setChecksYaml(newYaml)}
+              onMemorySynced={() => {
+                void api
+                  .getRepoMemory(repoId)
+                  .then((m) => setMemoryMd(m.content || ""))
+                  .catch(() => {});
+              }}
+            />
+            <TextArea
+              label={t("profile.memoryDesc")}
+              value={memoryMd}
+              onChange={setMemoryMd}
+              rows={12}
+              placeholder={t("profile.memoryPlaceholder")}
+              width="100%"
+            />
+          </div>
         )}
       </div>
 
